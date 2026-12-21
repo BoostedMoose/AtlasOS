@@ -1,6 +1,9 @@
 // Todos (optionally attached to a project) and reminders with a due time. A due reminder becomes an
 // attention item of kind `reminder` and a push notification; "In 1 hour" on it sets it again.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Json } from '@atlas/protocol';
+import { DATA_DIR, ROOT } from '../../kernel/config.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
@@ -22,6 +25,38 @@ function setupTodos(ctx: ModuleContext) {
        state TEXT NOT NULL, attention TEXT, project TEXT, fired_at INTEGER);
      CREATE INDEX reminders_state ON reminders (state, due);`,
   ]);
+
+  // Todos and reminders are the owner's content, so they also live in a plain file next to the settings.
+  // The database is only the working copy: an empty database is refilled from the file.
+  // a server running on a separate data folder (tests) keeps its file there and never touches the owner's
+  const file = process.env.ATLAS_TODOS ?? join(process.env.ATLAS_DATA ? DATA_DIR : ROOT, 'todos.json');
+  const TODO_COLS = ['id', 'text', 'project', 'done', 'created', 'done_at'];
+  const REMINDER_COLS = ['id', 'text', 'due', 'created', 'state', 'attention', 'project', 'fired_at'];
+  const empty = !db.get('SELECT 1 FROM todos LIMIT 1') && !db.get('SELECT 1 FROM reminders LIMIT 1');
+  if (empty && existsSync(file)) {
+    try {
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { todos?: Record<string, unknown>[]; reminders?: Record<string, unknown>[] };
+      db.tx(() => {
+        for (const t of saved.todos ?? []) db.run(`INSERT OR IGNORE INTO todos (${TODO_COLS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?)`, ...TODO_COLS.map((c) => t[c] ?? null));
+        // an attention item from before does not exist any more: a fired reminder comes due again
+        for (const r of saved.reminders ?? []) db.run(`INSERT OR IGNORE INTO reminders (${REMINDER_COLS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ...REMINDER_COLS.map((c) => (c === 'attention' ? null : c === 'state' && r[c] === 'fired' ? 'pending' : r[c] ?? null)));
+      });
+      ctx.log.info(`restored ${saved.todos?.length ?? 0} todos and ${saved.reminders?.length ?? 0} reminders from todos.json`);
+    } catch (e) {
+      store.notice('todos.json could not be read', `${(e as Error).message}. Todos and reminders start empty; the file is left as it is.`);
+    }
+  }
+  let written = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const saveFile = () => {
+    const text = JSON.stringify({
+      todos: db.all('SELECT * FROM todos ORDER BY created'),
+      reminders: db.all("SELECT * FROM reminders WHERE state IN ('pending', 'fired') ORDER BY due"),
+    }, null, 2) + '\n';
+    if (text === written) return;
+    try { writeFileSync(file, text); written = text; } catch (e) { ctx.log.warn('todos.json not written:', (e as Error).message); }
+  };
+  const saver = setInterval(saveFile, 5000);
+  ctx.onStop(() => { clearInterval(saver); saveFile(); });
 
   /** thing id of a project reference; null for none */
   function projectRef(ref: Json | undefined): string | null {

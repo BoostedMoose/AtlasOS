@@ -201,7 +201,10 @@ function create(ctx: ModuleContext): AgentRuntime {
     },
 
     async interrupt(id) {
-      await running.get(id)?.handle?.interrupt();
+      const r = running.get(id);
+      // a request that was waiting for the owner belongs to the turn that is being interrupted
+      if (r) for (const open of [...r.open]) store.withdrawAttention(open);
+      await r?.handle?.interrupt();
     },
 
     async stop(id) {

@@ -4,4 +4,5 @@ data/
 dist/
 *.log
 atlas.config.json
+todos.json
 mocks/**/*.png
