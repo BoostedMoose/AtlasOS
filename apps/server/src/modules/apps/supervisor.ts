@@ -87,6 +87,8 @@ export class AppSupervisor {
   defs = new Map<string, AppDef>();
   private live = new Map<string, Live>();
   private records = new Map<string, ProcRecord>();
+  /** times the local model server was restarted after a crash */
+  private crashRestarts: number[] = [];
   private reach = new Map<string, { reachable: boolean; how: string; at: number }>();
   private sampler = new MachineSampler();
   private timers: NodeJS.Timeout[] = [];
@@ -431,7 +433,7 @@ export class AppSupervisor {
     const managed = this.records.has(holder.id);
     const { item, answer } = this.store.ask({
       kind: 'question', title, thing: d.thing,
-      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}`,
+      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}${holder.builtin === 'local-model' ? ' Stopping the local model ends its server: Core and the local agent then stop working, or run on the Claude fallback if one is set, until the model is started again. Loading it again takes a few minutes.' : ''}`,
       options: [
         { id: 'stop', label: `Stop ${who}, start ${d.name}`, style: 'primary' },
         { id: 'anyway', label: 'Start anyway', style: 'danger' },
@@ -503,7 +505,26 @@ export class AppSupervisor {
       l.exitCode = code;
       appendLine(log, `── ${new Date().toISOString()} ${d.name} ended${code !== null ? ` with exit code ${code}` : ''}`);
       const cur = this.defs.get(d.id);
+      const crashed = l.phase !== 'stopping' && l.everUp && code !== 0 && code !== null;
       if (cur && this.records.get(d.id) === rec) this.evaluate(cur);
+      // the local model server is what Core runs on: bring it back after a crash, a few times an hour at most
+      if (cur && crashed && cur.builtin === 'local-model' && cur.start) {
+        const hourAgo = Date.now() - 3_600_000;
+        this.crashRestarts = this.crashRestarts.filter((t) => t > hourAgo);
+        if (this.crashRestarts.length >= 3) {
+          this.store.notice('The local model keeps crashing', `It ended ${this.crashRestarts.length + 1} times within an hour (last exit code ${code}); AtlasOS stopped restarting it. Its output is in ${log}.`, cur.thing);
+        } else {
+          this.crashRestarts.push(Date.now());
+          this.store.emit('app.restarting', { thing: cur.thing, text: `The local model crashed (exit code ${code}); starting it again`, data: { exitCode: code } });
+          setTimeout(() => {
+            const now = this.defs.get(d.id);
+            if (!now?.start) return;
+            if (this.records.get(d.id) === rec) this.dropRecord(now, rec);
+            if (this.records.has(d.id) || this.liveOf(now).phase) return;
+            this.launch(now, 'system').catch((e) => this.store.notice('The local model could not be restarted', (e as Error).message, now.thing));
+          }, 3000);
+        }
+      }
     });
     this.evaluate(d);
     setTimeout(() => void this.refreshTrees(), 4000);

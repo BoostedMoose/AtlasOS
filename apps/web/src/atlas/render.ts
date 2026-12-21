@@ -7,7 +7,7 @@
 // The camera never jumps: every move is a new target for one critically damped spring.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Layer } from './api.ts';
-import { Labels, pri, PRI, type Box, type Label } from './labels.ts';
+import { Labels, pri, PRI, splitName, type Box, type Label } from './labels.ts';
 import {
   ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, PITCH, PLOT_Z0, PS, restOf,
   type AgentN, type DriveN, type LandmarkN, type LinkN, type MachineN, type P3, type PlaceN, type PlotN, type Rect, type Scene, type TileN,
@@ -1068,7 +1068,9 @@ export class AtlasRenderer {
       if (M.pad) this.drawPad(M, dim);
       const lp = this.pr(M.x0, 0, M.z1);
       const sub = off ? (M.thing?.state === 'offline' ? 'offline' : 'not reachable') + (M.sub ? ' · ' + M.sub : '') : M.sub;
-      if (lp.v) this.push({ primary: true, pri: PRI.frame + 40, x: lp.x + 2, y: lp.y + 8, a: dim, t1: M.name, f1: '600 11px ' + F_SANS, h1: 15, c1: C.text2, t2: PH ? '' : sub, f2: '11px ' + F_MONO, h2: 14, c2: off ? C.warn : C.muted, tries: [[0, 0], [0, 10], [16, 0]] });
+      // on the phone the machine switcher (HTML, over the map) already names the machines; only a problem is written
+      const switcher = PH && this.scene.machines.length > 1;
+      if (lp.v && !(switcher && !off)) this.push({ primary: true, pri: PRI.frame + 40, x: lp.x + 2, y: lp.y + 8, a: dim, t1: switcher ? sub ?? '' : M.name, f1: '600 11px ' + F_SANS, h1: 15, c1: switcher ? C.warn : C.text2, t2: PH ? '' : sub, f2: '11px ' + F_MONO, h2: 14, c2: off ? C.warn : C.muted, tries: [[0, 0], [0, 10], [16, 0]] });
     }
     for (const d of this.scene.drives) this.drawDrive(d);
     const places = this.scene.places.slice().sort((a, b) => (this.OA.get('sk:' + a.id) ?? 0) - (this.OA.get('sk:' + b.id) ?? 0));
@@ -1819,11 +1821,16 @@ export class AtlasRenderer {
       }
     }
     const lx = b.x + (PH ? 14 : 22);
+    const f1 = (PH ? '600 11px ' : '600 12px ') + F_SANS;
+    const maxW = sel ? 320 : Math.max(30, room.v ? room.x - lx - 8 : 120);
+    // on the phone's estate a name wider than its slot goes on to a second line instead of being cut off
+    let name = sel ? l.thing.name : nm.name, rest = '';
+    if (PH && S.mode === 'estate' && !sel) [name, rest] = splitName((s, f) => this.labels.measure(s, f), name, maxW, f1);
     this.push({
       primary: S.mode === 'estate' || W >= 1 || mark, pri: pri({ sel: mark, running: on }, 50), x: lx, y: b.y - 6, a: Math.max(W, 0.5),
-      t1: sel ? l.thing.name : nm.name, f1: (PH ? '600 11px ' : '600 12px ') + F_SANS, h1: 15, c1: C.text, t2: PH && S.mode === 'estate' ? tell : sub, f2: '11px ' + F_MONO, h2: 14,
+      t1: name, f1, h1: 15, c1: C.text, t2: PH && S.mode === 'estate' ? [rest, tell].filter(Boolean).join(' · ') : sub, f2: '11px ' + F_MONO, h2: 14,
       c2: down ? C.bad : on ? C.teal : starting ? C.warn : C.muted,
-      maxW: sel ? 320 : Math.max(30, room.v ? room.x - lx - 8 : 120), tries: [[0, 0], [0, 6], [0, -6], [0, 12]],
+      maxW, tries: [[0, 0], [0, 6], [0, -6], [0, 12]],
     });
   }
 

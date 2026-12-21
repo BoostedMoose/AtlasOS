@@ -69,14 +69,26 @@ for (const p of config.problems) store.notice('Settings', p);
 await http.listen();
 store.emit('server.started', { text: `AtlasOS ${http.version}` });
 
+/** Exit code that start.cmd and start.sh answer with a new start. */
+const RESTART = 75;
 let stopping = false;
-async function stop() {
+async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
   await modules.stopAll();
   await http.close().catch(() => {});
-  process.exit(0);
+  process.exit(code);
 }
-process.on('SIGINT', stop);
-process.on('SIGTERM', stop);
+actions.register('kernel', {
+  name: 'server.restart',
+  description: 'Restart the AtlasOS server (owner only), e.g. after a new module was accepted. Works when AtlasOS was started with start.cmd or start.sh; started by hand it only stops.',
+  audience: 'owner',
+  handler: () => {
+    store.emit('server.restarting', { text: 'AtlasOS restarts' });
+    setTimeout(() => void stop(RESTART), 300);
+    return { restarting: true };
+  },
+});
+process.on('SIGINT', () => void stop());
+process.on('SIGTERM', () => void stop());
 process.on('unhandledRejection', (e) => console.error('[unhandled]', e));

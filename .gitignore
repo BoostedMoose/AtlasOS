@@ -6,3 +6,5 @@ dist/
 atlas.config.json
 todos.json
 mocks/**/*.png
+# task reports and sheets the harness writes into this checkout
+.atlas/

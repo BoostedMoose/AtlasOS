@@ -3,7 +3,7 @@
 // an agent runs the same from the command line inside its worktree:
 //   node apps/server/src/modules/selfimprove/check.ts --base <commit>
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -230,6 +230,29 @@ function run(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, t
     child.on('error', (e) => { out += `\n${e.message}`; finish(null); });
     child.on('close', (code) => finish(code));
   });
+}
+
+/**
+ * Rebuild the web app of a checkout and put the result into apps/web/dist.
+ * It builds into a scratch folder first, so a failed build leaves the served app as it was.
+ */
+export async function buildWeb(root: string, timeoutMs = 5 * 60_000): Promise<{ ok: boolean; seconds: number; output?: string }> {
+  const vite = findUp(root, join('node_modules', 'vite', 'bin', 'vite.js'));
+  if (!vite) return { ok: false, seconds: 0, output: 'vite was not found (node_modules is missing)' };
+  const scratch = mkdtempSync(join(tmpdir(), 'atlas-web-'));
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' };
+    const r = await run(process.execPath, [vite, 'build', '--outDir', scratch, '--emptyOutDir', '--logLevel', 'warn'], join(root, 'apps', 'web'), env, timeoutMs);
+    if (r.code !== 0 || !existsSync(join(scratch, 'index.html'))) return { ok: false, seconds: r.seconds, output: tail(r.output) };
+    const dist = join(root, 'apps', 'web', 'dist');
+    cpSync(scratch, dist, { recursive: true, force: true });
+    // hashed files of the build before are no longer referenced
+    const fresh = new Set(existsSync(join(scratch, 'assets')) ? readdirSync(join(scratch, 'assets')) : []);
+    if (existsSync(join(dist, 'assets'))) for (const f of readdirSync(join(dist, 'assets'))) if (!fresh.has(f)) rmSync(join(dist, 'assets', f), { recursive: true, force: true });
+    return { ok: true, seconds: r.seconds };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 /** Environment for code from the branch: its own data, config, harness and memory folders, never the server's. */

@@ -62,7 +62,35 @@ export function AccessPage() {
         {restart && <Note level="warn">Saved. Restart AtlasOS (close its window and start it again) for the new port or HTTPS setting to apply.</Note>}
         <SaveBar dirty={server.dirty} saving={server.saving} onSave={() => void save()} onDiscard={server.discard} />
       </Card>
+
+      <RestartCard />
     </Page>
+  );
+}
+
+function RestartCard() {
+  const restart = useAction<{ restarting?: boolean }>('server.restart');
+  const [sent, setSent] = useState(false);
+  return (
+    <Card title="Restart">
+      {!restart.available ? <Unavailable /> : (
+        <>
+          <p className="m-0 text-[12.5px] leading-snug text-muted">
+            Stops AtlasOS and starts it again, for example after a new module was accepted or a port was changed. It works when AtlasOS was started with start.cmd or start.sh; started by hand, it only stops.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <ConfirmButton
+              label="Restart AtlasOS"
+              confirm="Restart now? This page reconnects on its own."
+              busy={restart.busy}
+              onConfirm={() => void restart.run().then((r) => { if (r !== undefined) setSent(true); })}
+            />
+          </div>
+          {sent && <Note>AtlasOS is restarting. This page reconnects when it is back.</Note>}
+          {restart.error && <Note level="bad">{restart.error}</Note>}
+        </>
+      )}
+    </Card>
   );
 }
 

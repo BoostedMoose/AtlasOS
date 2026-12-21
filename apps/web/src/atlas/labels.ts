@@ -214,6 +214,22 @@ export function fitWith(measure: Measure, s: string, maxW: number, font: string)
   return s.slice(0, lo).replace(/[\s.,_·-]+$/, '') + '…';
 }
 
+/**
+ * A name that does not fit on one line, broken after a space or dash so that its first part fits in maxW:
+ * "Local model" becomes ["Local", "model"]. A name with no such break (or that fits) is returned whole.
+ */
+export function splitName(measure: Measure, s: string, maxW: number, font: string): [string, string] {
+  if (measure(s, font) <= maxW) return [s, ''];
+  for (let i = s.length - 1; i >= 3; i--) {
+    const c = s[i - 1];
+    const brk = c === ' ' || c === '-' || c === '_' || c === '.' || s[i] === ' ';
+    if (!brk) continue;
+    const head = s.slice(0, i).trimEnd();
+    if (head.length >= 3 && measure(head, font) <= maxW) return [head, s.slice(i).trim()];
+  }
+  return [s, ''];
+}
+
 export interface Placed { L: Label; t1: string; t1b: string; t2: string; x: number; y: number; r: Box }
 
 /**

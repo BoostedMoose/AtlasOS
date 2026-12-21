@@ -5,7 +5,7 @@ import { baseName, saveSection, slugFor, useSaving, useSettings } from '../model
 import type { PlaceCfg, Zone } from '../model.ts';
 import { useNav } from '../nav.ts';
 import { FolderIcon, FolderPicker } from '../picker.tsx';
-import { Button, Card, Choice, ConfirmButton, Editor, Field, ItemRow, Note, Origin, Page, SaveText, Select, Tag, TextInput } from '../ui.tsx';
+import { Button, Card, Choice, ConfirmButton, Editor, Field, ItemRow, Note, Origin, Page, SaveText, Select, Switch, Tag, TextInput } from '../ui.tsx';
 import { KINDS, ZONES, zoneName } from '../words.ts';
 
 const samePath = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
@@ -73,6 +73,7 @@ export function PlacesPage() {
                   <>
                     <Tag>{p.kind === 'files' ? 'files' : 'projects'}</Tag>
                     <Tag tone={p.zone === 'work' ? 'teal' : p.zone === 'request' ? 'warn' : 'plain'}>{zoneName(p.zone)}</Tag>
+                    {p.contentSearch === true && <Tag>searches documents</Tag>}
                     {p.machine && <Tag>{machines.find((m) => m.id === p.machine)?.name ?? p.machine}</Tag>}
                     {problemsOf(p).length > 0 && <Tag tone="bad">missing</Tag>}
                   </>
@@ -124,6 +125,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
   const [zone, setZone] = useState<Zone>(start?.zone ?? 'work');
   const [zoned, setZoned] = useState(!!start?.zone);
   const [machine, setMachine] = useState(start?.machine ?? '');
+  const [contentSearch, setContentSearch] = useState(start?.contentSearch === true);
 
   const others = places.filter((p) => p.id !== initial?.id);
   const twin = path ? others.find((p) => samePath(p.path, path)) : undefined;
@@ -143,6 +145,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
             id: initial?.id ?? slugFor(name, others.map((p) => p.id)),
             name: name.trim(), path: path.trim(), kind, zone,
             ...(machine ? { machine } : {}),
+            ...(contentSearch ? { contentSearch: true } : {}),
           })}>
             {initial ? 'Save place' : 'Add place'}
           </Button>
@@ -165,6 +168,12 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
       <Field label="What agents may do here">
         <Choice value={zone} options={ZONES} columns onChange={(z) => { setZone(z); setZoned(true); }} />
       </Field>
+      <Switch
+        checked={contentSearch}
+        onChange={setContentSearch}
+        label="Search inside documents"
+        help="Reads the text of documents here (text files, PDF and the like) so searches also find words inside them. Off by default."
+      />
       {(machines.length > 0 || machine) && (
         <Field label="Machine" help="For a folder of another machine, reached here through a mapped drive or a mount.">
           <Select value={machine} onChange={setMachine} options={[{ value: '', label: 'This machine' }, ...machines.map((m) => ({ value: m.id, label: m.name }))]} />

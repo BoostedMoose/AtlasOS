@@ -11,7 +11,7 @@ export type Obj = Record<string, unknown>;
 /** one empty list, so store selectors return the same value each time */
 export const NONE: never[] = [];
 
-export interface PlaceCfg { id: string; name: string; path: string; kind: 'projects' | 'files'; zone: Zone; machine?: string }
+export interface PlaceCfg { id: string; name: string; path: string; kind: 'projects' | 'files'; zone: Zone; machine?: string; contentSearch?: boolean }
 export interface AppCfg {
   id: string; name: string; url?: string; start?: string; stop?: string; cwd?: string; health?: string;
   gpu?: boolean; machine?: string; project?: string;
@@ -32,7 +32,7 @@ export interface Cfg {
     codex: { enabled: boolean; path: string; model: string };
     local: { enabled: boolean; baseUrl: string; model: string; start: string; contextTokens: number };
   };
-  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string };
+  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string };
   knowledge: { kiwixServe: string; port: number; sources: SourceCfg[] };
   editor: string;
   git: string;

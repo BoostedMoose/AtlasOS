@@ -200,7 +200,7 @@ button.dmini:hover .nm { color: var(--tealT); }
 .fmeta div { display: flex; flex-direction: column; min-width: 0; }
 .fmeta .cap { font-size: 10px; }
 .fmeta span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--tx2); }
-.danger { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--l2); }
+.danger:not(.btn) { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--l2); }
 .danger .acts { margin-top: 6px; }
 .needs { font: 600 9px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--warn); margin-left: 2px; }
 .cfm { margin-top: 10px; border: 1px solid var(--warnL); background: color-mix(in srgb, var(--color-warn) 6%, transparent); border-radius: 10px; padding: 9px 11px; font-size: 12.5px; }

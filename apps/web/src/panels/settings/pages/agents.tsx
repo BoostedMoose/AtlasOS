@@ -74,6 +74,7 @@ export function AgentsPage() {
   const provider = core.field<'local' | 'claude'>(['provider']);
   const fallback = core.field<'claude' | 'none'>(['fallback']);
   const language = core.field<string>(['language']);
+  const fallbackModel = core.field<string>(['fallbackModel']);
 
   const candidates = detect.result === undefined ? undefined : (Array.isArray(detect.result) ? detect.result : [detect.result]).filter(Boolean);
   const modelNames = useMemo(() => {
@@ -172,6 +173,13 @@ export function AgentsPage() {
             { value: 'claude', label: 'Use Claude', help: 'For example while ComfyUI holds the GPU.' },
             { value: 'none', label: 'Wait', help: 'Core answers again once the local model is back.' },
           ]} />
+        </Field>
+        <Field label="Claude model for Core" field={fallbackModel as FieldState<unknown>}
+          help="The Claude model Core uses when it runs on Claude, for example while the local model is down. Empty means Haiku. To have no fallback at all, choose Wait above.">
+          <TextInput value={fallbackModel.value ?? ''} onChange={fallbackModel.change} mono list="atlas-core-claude-models" placeholder="haiku" />
+          <datalist id="atlas-core-claude-models">
+            {CLAUDE_MODELS.filter((m) => m.value).map((m) => <option key={m.value} value={m.value} />)}
+          </datalist>
         </Field>
         <Field label="Language" field={language as FieldState<unknown>} help="The language Core answers in.">
           <Select value={language.value} onChange={language.change} options={languages} />

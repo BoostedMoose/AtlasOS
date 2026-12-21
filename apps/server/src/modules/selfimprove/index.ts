@@ -9,7 +9,7 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Caller } from '../../kernel/actions.ts';
 import { ROOT } from '../../kernel/config.ts';
-import { CHECK_SCRIPT, findUp, linkDeps, moduleDirs, passed, removeLink, runChecks, unlinkInside } from './check.ts';
+import { buildWeb, CHECK_SCRIPT, findUp, linkDeps, moduleDirs, passed, removeLink, runChecks, unlinkInside } from './check.ts';
 import { Git } from './git.ts';
 import { create, move, parse, serialize, STATUS_LABEL, titleKey, toPublic, TransitionError } from './proposal.ts';
 import type { Proposal, Review, Status } from './proposal.ts';
@@ -378,9 +378,13 @@ function setup(ctx: ModuleContext) {
     const changed = r.files.map((f) => f.file);
     const server = changed.some((f) => /^(modules\/|apps\/server\/|packages\/)/.test(f));
     const web = changed.some((f) => /^(apps\/web\/|packages\/)/.test(f));
-    const live = server && web
-      ? 'It goes live after a restart: stop AtlasOS, rebuild the web app (npm run build), start it again. A running web dev server shows the panel right away.'
-      : web ? 'The panel goes live after the web app is rebuilt and AtlasOS restarted: stop AtlasOS, run npm run build, start it again. A running web dev server shows it right away.'
+    // the server looks files of the web app up per request, so a rebuild goes live without a restart
+    const built = web && m.how !== 'already merged' ? await buildWeb(SELF) : undefined;
+    const webLine = !web ? '' : built?.ok ? 'The web app was rebuilt; reload the page to see it.'
+      : built ? `The web app could not be rebuilt (${(built.output ?? '').split('\n').filter(Boolean).pop() ?? 'unknown error'}); the old one is still served. Run npm run build by hand.`
+      : 'Rebuild the web app (npm run build) if it is not up to date.';
+    const live = server && web ? `${webLine} The server part goes live when AtlasOS restarts (it loads modules at start).`
+      : web ? webLine
       : server ? 'It goes live when AtlasOS restarts (the server loads modules at start).'
       : 'Nothing that runs changed; there is nothing to restart.';
     p.merged = m.commit;

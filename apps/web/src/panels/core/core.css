@@ -10,6 +10,9 @@
 .msg.me { align-self: flex-end; max-width: 80%; background: var(--c3); border: 1px solid var(--l2); border-radius: 12px 12px 4px 12px; padding: 7px 11px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.core { align-self: flex-start; max-width: 94%; display: grid; grid-template-columns: 22px minmax(0,1fr); gap: 8px; }
 .msg.core .av { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--tealL); display: grid; place-items: center; margin-top: 1px; color: var(--tealT); }
+.msg.core .body { min-width: 0; }
+.msg.core .via { display: block; margin-top: 2px; font: 10.5px var(--mono); color: var(--mu); }
+.msg.note { align-self: center; max-width: 94%; text-align: center; font-size: 11.5px; line-height: 1.4; color: var(--mu); overflow-wrap: anywhere; }
 .msg.act { align-self: flex-start; display: grid; grid-template-columns: 22px minmax(0,1fr) auto; gap: 8px; align-items: center; width: 100%; max-width: 94%; border: 1px solid var(--l1); background: var(--g1); border-radius: 10px; padding: 5px 9px 5px 6px; font: 11.5px var(--mono); color: var(--tx2); }
 .msg.act .ic { width: 22px; display: grid; place-items: center; color: var(--tealT); }
 .msg.act .ic.bad { color: var(--bad); }

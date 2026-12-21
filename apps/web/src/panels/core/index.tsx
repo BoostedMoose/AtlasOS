@@ -56,10 +56,14 @@ function ActionRow({ m }: { m: CoreMessage }) {
 function Message({ m }: { m: CoreMessage }) {
   if (m.role === 'owner') return <div className="msg me" title={new Date(m.ts).toLocaleString()}>{m.text}</div>;
   if (m.role === 'action') return <ActionRow m={m} />;
+  if (m.notice) return <div className="msg note" role="status">{m.text}</div>;
   return (
     <div className="msg core">
       <span className="av"><svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg></span>
-      {m.text ? <Md text={m.text} /> : <div className="typing" aria-label="Core is writing"><span /><span /><span /></div>}
+      <div className="body">
+        {m.text ? <Md text={m.text} /> : <div className="typing" aria-label="Core is writing"><span /><span /><span /></div>}
+        {m.via === 'claude' && m.text && <span className="via" title="The local model was not available, so Claude answered">via Claude</span>}
+      </div>
     </div>
   );
 }

@@ -224,9 +224,11 @@ function MachineSwitch({ bottom }: { bottom: number }) {
     for (let i = 0; t && i < 10; i++) { if (t.kind === 'machine') return t.id; t = t.parent ? things[t.parent] : undefined; }
     return null;
   }, [selected, things]);
+  // the switcher appears once the machines are known: have the map measure its insets again
+  useEffect(() => { dispatchEvent(new Event('resize')); }, [machines.length, bottom]);
   if (machines.length < 2) return null;
   return (
-    <div className="machsw" role="group" aria-label="Machine" style={{ bottom: bottom + 10 }}>
+    <div className="machsw" data-inset="bottom" role="group" aria-label="Machine" style={{ bottom: bottom + 10 }}>
       {machines.map((m) => <button key={m.id} className={cx(current === m.id && 'on')} onClick={() => go(m.id)}>{m.name}</button>)}
     </div>
   );

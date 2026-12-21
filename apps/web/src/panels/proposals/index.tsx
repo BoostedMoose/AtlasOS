@@ -207,12 +207,14 @@ function CheckRow({ c }: { c: Check }) {
 function ReviewBox({ p, r }: { p: Full; r: Review }) {
   const [confirm, setConfirm] = useState<'accept' | 'dismiss' | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  const [restart, setRestart] = useState<'offer' | 'going' | null>(null);
   const added = r.files.reduce((s, f) => s + f.added, 0);
   const deleted = r.files.reduce((s, f) => s + f.deleted, 0);
   const failed = r.checks.filter((c) => c.level === 'fail');
   const accept = async () => {
-    const res = await call<{ message: string }>('proposal.accept', { id: p.id, force: !r.passed }, 'Merged');
+    const res = await call<{ message: string; restart?: boolean }>('proposal.accept', { id: p.id, force: !r.passed }, 'Merged');
     setResult(res?.message ?? null);
+    if (res?.restart) setRestart('offer');
     setConfirm(null);
   };
   return (
@@ -246,7 +248,18 @@ function ReviewBox({ p, r }: { p: Full; r: Review }) {
         {p.session && <Btn sm kind="ghost" onClick={() => openRun(p.session)}>Open the agent's run</Btn>}
         <Btn sm kind="ghost" onClick={() => call('proposal.check', { id: p.id }, 'Checks done').catch(() => undefined)}>Run the checks again</Btn>
       </div>
-      {result ? <div className="pp-note">{result}</div> : (
+      {result ? (
+        <>
+          <div className="pp-note">{result}</div>
+          {restart && (
+            <div className="acts" style={{ marginTop: 8 }}>
+              <Btn kind="pri" onClick={() => { setRestart('going'); call('server.restart', {}, 'AtlasOS restarts').catch(() => setRestart('offer')); }}>
+                {restart === 'going' ? 'Restarting…' : 'Restart AtlasOS now'}
+              </Btn>
+            </div>
+          )}
+        </>
+      ) : (
         <div className="danger">
           <div className="acts">
             <Btn kind={r.passed ? 'pri' : 'warn'} onClick={() => setConfirm('accept')}>{r.passed ? 'Accept' : 'Accept anyway'}</Btn>
@@ -254,7 +267,7 @@ function ReviewBox({ p, r }: { p: Full; r: Review }) {
           </div>
           {confirm === 'accept' && (
             <Confirm label={r.passed ? 'Merge' : 'Merge anyway'} onCancel={() => setConfirm(null)} onGo={() => accept().catch(() => undefined)}
-              text={<>Merge <code>{r.branch}</code> into the current branch of AtlasOS? It goes live after a restart{r.files.some((f) => f.file.startsWith('apps/web/')) ? ' and a rebuild of the web app' : ''}.</>}>
+              text={<>Merge <code>{r.branch}</code> into the current branch of AtlasOS? {r.files.some((f) => f.file.startsWith('apps/web/')) ? 'The web app is rebuilt right after. ' : ''}Server code goes live with a restart, which you can start from here.</>}>
               {!r.passed && <div className="pp-note bad">The checks failed ({failed.map((c) => c.name).join(', ')}). The merged code may not start or may break other parts.</div>}
             </Confirm>
           )}

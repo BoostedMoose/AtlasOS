@@ -6,4 +6,9 @@ if [ ! -f apps/web/dist/index.html ]; then
   echo "Building the web app once..."
   npm run build || exit 1
 fi
-exec node apps/server/src/index.ts
+# exit code 75 means: AtlasOS asked for a restart (Settings or after an accepted proposal)
+while :; do
+  node apps/server/src/index.ts
+  code=$?
+  [ "$code" -eq 75 ] || exit "$code"
+done
