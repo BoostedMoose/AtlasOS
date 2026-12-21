@@ -11,6 +11,11 @@ export interface AtlasView {
   pulse(event: AtlasEvent): void;
   /** Fly to a thing and mark it selected; null returns to the estate view. */
   focus(thing: string | null): void;
+  /**
+   * Light a thing up without selecting it or moving the camera, e.g. while a sheet element that stands for it is
+   * hovered elsewhere in the UI. A thing that is not drawn itself lights up its nearest drawn ancestor. null clears.
+   */
+  highlight(thing: string | null): void;
   setLayers(layers: Partial<Record<Layer, boolean>>): void;
   /** select: the owner clicked a thing (or empty space: null). zoom: the semantic zoom level changed. */
   on(event: 'select', fn: (thing: string | null) => void): void;

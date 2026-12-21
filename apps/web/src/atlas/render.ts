@@ -7,13 +7,13 @@
 // The camera never jumps: every move is a new target for one critically damped spring.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Layer } from './api.ts';
-import { Labels, type Box, type Label } from './labels.ts';
+import { Labels, pri, PRI, type Box, type Label } from './labels.ts';
 import {
-  ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, PS,
+  ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, PITCH, PLOT_Z0, PS, restOf,
   type AgentN, type DriveN, type LandmarkN, type LinkN, type MachineN, type P3, type PlaceN, type PlotN, type Rect, type Scene, type TileN,
 } from './scene.ts';
 import {
-  agoShort, bytesOf, C, clamp, ease, F_MONO, F_SANS, fmtAgo, fmtDisk, fmtDur, fmtSize, hashStr, lastOf, lerp, num, RGB, smooth, sprite, str,
+  agoShort, bytesOf, C, clamp, ease, F_MONO, F_SANS, fmtAgo, fmtDisk, fmtDur, fmtSize, hashStr, lastOf, lerp, num, RGB, shortName as shortLabel, smooth, sprite, str,
 } from './util.ts';
 
 export type Mode = 'estate' | 'machine' | 'drive' | 'place' | 'project' | 'folder' | 'file' | 'agent' | 'app';
@@ -109,6 +109,13 @@ export class AtlasRenderer {
   private layers: Record<Layer, boolean> = { projects: true, agents: true, apps: true, memory: true, links: true, files: true };
 
   private S: Sel = { ...NOSEL };
+  /** highlighted from elsewhere in the UI: the thing asked for, and what is drawn for it */
+  private hlId: string | null = null;
+  private hl: string | null = null;
+  private hlA = 0;
+  private hlQ: { x: number; y: number }[] | null = null;
+  /** links that are drawn at all: the more there are, the fainter the ones nobody is looking at */
+  private linkN = 0;
   private pendingFocus: string | null | undefined = undefined;
   private lastZoom = '';
 
@@ -129,7 +136,9 @@ export class AtlasRenderer {
   private MX = 0; private MY = 0; private FPM = 0; private FPX = -9999; private FPY = -9999;
   private drag: { x: number; y: number; sx: number; sy: number; moved: boolean; orbit: boolean } | null = null;
   private ptrs = new Map<number, { x: number; y: number }>();
-  private pinch0 = 0; private pinchMid: { x: number; y: number } | null = null;
+  private pinch0 = 0; private pinchMid: { x: number; y: number } | null = null; private pinchStep = false;
+  /** the owner moved the camera by hand: data updates leave it where it is until the next navigation */
+  private free = false;
   private HOVC: Hov | null = null; private NEARC: { id: string; d: number } | null = null;
   private HOVK = ''; private HOVQ: { x: number; y: number }[] | null = null; private HOVFROM: { x: number; y: number }[] | null = null; private HOVT = 0; private HOVA = 0;
   private hoverPlot: string | null = null; private hoverLink: string | null = null;
@@ -182,6 +191,8 @@ export class AtlasRenderer {
     this.scene = buildScene(things, relations, this.mem, now);
     this.rels = relations;
     this.kidsCache.clear();
+    this.hl = this.hlId ? drawnAncestor(this.scene, this.hlId) : null;
+    this.linkN = this.scene.links.filter((L) => !L.own).length;
     const first = !this.loaded;
     this.loaded = true;
     // things that arrive later grow in; things that leave fade out
@@ -217,7 +228,7 @@ export class AtlasRenderer {
       this.camTo = { ...this.LVL };
     } else {
       this.LVL = this.goal();
-      if (!this.drag) this.camGo(this.LVL);
+      if (!this.drag && !this.free) this.camGo(this.LVL);
     }
     this.fitCache.k = '';
     this.emitZoom();
@@ -272,6 +283,13 @@ export class AtlasRenderer {
     this.fly(now);
   }
 
+  /** light a thing up without selecting it (a sheet element hovered elsewhere); null clears */
+  highlight(id: string | null) {
+    this.hlId = id;
+    this.hl = id ? drawnAncestor(this.scene, id) : null;
+    this.kick();
+  }
+
   setLayers(l: Partial<Record<Layer, boolean>>) {
     Object.assign(this.layers, l);
     this.kick();
@@ -289,7 +307,7 @@ export class AtlasRenderer {
 
   /** for tests and screenshots: the current level and what is selected */
   get state() {
-    return { mode: this.S.mode, id: this.S.id, dist: this.cam.dist, flight: this.flight };
+    return { mode: this.S.mode, id: this.S.id, dist: this.cam.dist, tx: this.cam.tx, tz: this.cam.tz, yaw: this.cam.yaw, pitch: this.cam.pitch, flight: this.flight, phone: this.PHONE };
   }
 
   destroy() {
@@ -346,6 +364,7 @@ export class AtlasRenderer {
   }
 
   private fly(instant: boolean) {
+    this.free = false;
     this.setView();
     this.LVL = this.goal();
     if (this.navMode()) this.LVL.yaw = this.cam.yaw;
@@ -888,6 +907,7 @@ export class AtlasRenderer {
     this.drawSignals();
     this.drawFX();
     this.drawHover();
+    this.drawHighlight();
     if (this.S.mode === 'app' && this.S.l) this.drawLandmarkSurroundings(this.S.l);
     this.YOFF = 0;
     this.labels.place(this.sceneBox());
@@ -904,8 +924,9 @@ export class AtlasRenderer {
       if (A.spawn < 1) { A.spawn = Math.min(1, A.spawn + dt * 0.8); this.busy = true; }
       let tile = a.area;
       if (A.area && a.plot) tile = a.plot.tiles.find((t) => t.id === A.area) ?? tile;
-      const tx = tile ? tile.cx : a.plot ? a.plot.x + a.ox : (a.machine.x0 + a.machine.x1) / 2 + a.ox;
-      const tz = tile ? tile.cz : a.plot ? a.plot.z + a.oz : (a.machine.z0 + a.machine.z1) / 2 + a.oz;
+      const rest = restOf(a);
+      const tx = tile ? tile.cx : rest.x;
+      const tz = tile ? tile.cz : rest.z;
       const ty = (tile ? tile.h : 3) + 18 + (tile ? 0 : 5);
       const k = this.RM ? 1 : 1 - Math.exp(-dt * 2);
       const moving = Math.abs(tx - A.x) + Math.abs(ty - A.y) + Math.abs(tz - A.z) > 0.05;
@@ -1030,24 +1051,52 @@ export class AtlasRenderer {
         ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(d.x, d.y); ctx.stroke();
       }
       ctx.lineWidth = 1;
-      if (M.landmarks.length) {
+      if (M.landmarks.length || M.pad) {
         ctx.setLineDash([2, 6]);
         ctx.strokeStyle = `rgba(${RGB.muted},${0.25 * dim})`;
         const s0 = this.pr(M.x0 + 8, 0, M.stripZ), s1 = this.pr(M.x1 - 8, 0, M.stripZ);
         ctx.beginPath(); ctx.moveTo(s0.x, s0.y); ctx.lineTo(s1.x, s1.y); ctx.stroke();
         ctx.setLineDash([]);
-        if (!PH) {
-          const sp = this.pr(M.x0 + 16, 0, M.appZ + 2);
-          if (sp.v) { ctx.font = '10px ' + F_MONO; ctx.fillStyle = `rgba(${RGB.muted},${0.85 * dim})`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillText('apps', sp.x, sp.y); }
+        if (!PH && M.landmarks.length) {
+          const sp = this.pr((M.pad ? M.pad.x1 : M.x0) + 16, 0, M.appZ + 2);
+          if (sp.v) {
+            ctx.font = '10px ' + F_MONO; ctx.fillStyle = `rgba(${RGB.muted},${0.85 * dim})`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillText('apps', sp.x, sp.y);
+            this.pin({ x: sp.x - 2, y: sp.y - 7, w: 30, h: 14 });
+          }
         }
       }
+      if (M.pad) this.drawPad(M, dim);
       const lp = this.pr(M.x0, 0, M.z1);
       const sub = off ? (M.thing?.state === 'offline' ? 'offline' : 'not reachable') + (M.sub ? ' · ' + M.sub : '') : M.sub;
-      if (lp.v) this.push({ primary: true, pri: 40, x: lp.x + 2, y: lp.y + 8, a: dim, t1: M.name, f1: '600 11px ' + F_SANS, h1: 15, c1: C.text2, t2: PH ? '' : sub, f2: '11px ' + F_MONO, h2: 14, c2: off ? C.warn : C.muted, tries: [[0, 0], [0, 10], [16, 0]] });
+      if (lp.v) this.push({ primary: true, pri: PRI.frame + 40, x: lp.x + 2, y: lp.y + 8, a: dim, t1: M.name, f1: '600 11px ' + F_SANS, h1: 15, c1: C.text2, t2: PH ? '' : sub, f2: '11px ' + F_MONO, h2: 14, c2: off ? C.warn : C.muted, tries: [[0, 0], [0, 10], [16, 0]] });
     }
     for (const d of this.scene.drives) this.drawDrive(d);
     const places = this.scene.places.slice().sort((a, b) => (this.OA.get('sk:' + a.id) ?? 0) - (this.OA.get('sk:' + b.id) ?? 0));
     for (const q of places) this.drawPlaceGround(q);
+  }
+
+  /** agents that belong to no project rest on a plain pad at the front of their machine */
+  private drawPad(M: MachineN, dim: number) {
+    const P = M.pad!, ctx = this.ctx, S = this.S;
+    const q = this.rectPts(P.x0, P.z0, P.x1, P.z1, 0);
+    if (q.some((p) => !p.v)) return;
+    const a = dim * this.lw('agent') * (S.mode === 'estate' || S.m === M ? 1 : 0.5);
+    this.poly(q);
+    ctx.fillStyle = `rgba(${RGB.text2},${0.025 * a})`;
+    ctx.fill();
+    ctx.setLineDash([2, 4]);
+    ctx.strokeStyle = `rgba(${RGB.muted},${0.45 * a})`;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const n = M.loose.length, run = M.loose.filter((x) => x.thing.state === 'running' || x.thing.state === 'starting').length;
+    const w = M.loose.filter((x) => x.thing.state === 'waiting').length;
+    const lp = this.pr(P.x0 + 4, 0, P.z1);
+    if (lp.v) this.push({
+      primary: true, pri: pri({ waiting: w > 0, running: run > 0 }, 45), x: lp.x + 2, y: lp.y + 4, a: Math.max(a, 0.5),
+      t1: 'No project', f1: '600 12px ' + F_SANS, h1: 15, c1: C.text2,
+      t2: this.PHONE ? '' : w ? w + ' waiting' : run ? run + ' running · ' + n + ' sessions' : n + (n === 1 ? ' session' : ' sessions'), f2: '11px ' + F_MONO, h2: 14, c2: w ? C.warn : C.muted,
+      maxW: Math.max(70, this.pr(P.x1 + 10, 0, P.z1).x - lp.x), tries: [[0, 0], [0, 8], [0, 16]],
+    });
   }
 
   private drawDrive(d: DriveN) {
@@ -1090,7 +1139,7 @@ export class AtlasRenderer {
       const kind = str(d.thing.attrs.type) ?? str(d.thing.attrs.fsType) ?? '';
       const free = total > 0 ? fmtDisk(Math.max(0, total - used)) + ' free · ' : '';
       this.push({
-        primary: true, strict: 90, pri: 55, x: lp.x + 2, y: lp.y + 1, a: md,
+        primary: true, strict: 90, pri: PRI.frame + 55, x: lp.x + 2, y: lp.y + 1, a: md,
         t1: PH ? mount + ' ' + label : label + (mount ? ' · ' + mount : ''), f1: '600 11px ' + F_SANS, h1: 14, c1: sel ? C.teal : C.text2,
         t1b: PH ? '' : (kind ? kind + ' · ' : '') + free + n + ' place' + (n === 1 ? '' : 's'), f1b: '11px ' + F_MONO, c1b: C.muted,
         maxW: Math.max(50, (total > 0 && !PH ? rp.x : this.pr(bx1 - 6, 0, bz0 + 3).x) - lp.x), tries: [[0, 0], [0, 2]],
@@ -1135,7 +1184,7 @@ export class AtlasRenderer {
       ctx.setLineDash([2, 6]);
       ctx.strokeStyle = `rgba(${RGB.muted},${0.22 * dim})`;
       for (let r = 1; r < q.rows; r++) {
-        const z = q.z0 + 90 + r * 164 - 82;
+        const z = q.z0 + PLOT_Z0 + r * PITCH - PITCH / 2;
         const l0 = this.pr(q.x0 + 8, y, z), l1 = this.pr(q.x1 - 8, y, z);
         ctx.beginPath(); ctx.moveTo(l0.x, l0.y); ctx.lineTo(l1.x, l1.y); ctx.stroke();
       }
@@ -1197,7 +1246,7 @@ export class AtlasRenderer {
     if (lp.v && rp.v) {
       const path = str(q.thing?.attrs.path);
       this.push({
-        primary: true, strict: 70, pri: 60, x: lp.x + 4, y: lp.y + 3, a: dim * (q.kind === 'files' ? Math.max(fw, 0.4) : 1),
+        primary: true, strict: 70, pri: PRI.frame + 60, x: lp.x + 4, y: lp.y + 3, a: dim * (q.kind === 'files' ? Math.max(fw, 0.4) : 1),
         t1: q.name, f1: '600 12px ' + F_SANS, h1: 15, c1: q.kind === 'files' ? C.text2 : C.text,
         t1b: PH ? '' : (sel && path ? path + ' · ' : '') + this.placeAgg(q), f1b: '11px ' + F_MONO, c1b: C.muted,
         maxW: Math.max(60, rp.x - lp.x - 14), tries: [[0, 0], [0, 6], [10, 0]],
@@ -1263,7 +1312,7 @@ export class AtlasRenderer {
     if (ap0 <= 0.01) return;
     const fw = this.focusW(p);
     const W = this.lw('proj') * fw * ap0;
-    const sel = (S.p === p && S.mode === 'project') || this.hoverPlot === p.id;
+    const sel = (S.p === p && S.mode === 'project') || this.hoverPlot === p.id || this.hl === p.id;
     const { ag, w } = this.plotStatus(p);
     const line = sel ? `rgba(${RGB.teal},.95)` : p.thing ? `rgba(${RGB.muted},.62)` : `rgba(${RGB.muted},.45)`;
     const T = this.box(p.x - PS / 2, p.z - PS / 2, p.x + PS / 2, p.z + PS / 2, 0, 3, `rgba(${RGB.card},.96)`, C.ground, line, clamp(W * 1.1, 0, 1));
@@ -1378,7 +1427,7 @@ export class AtlasRenderer {
           if (ai?.ov) {
             this.strokeRect(t.x0, t.z0, t.x1, t.z1, h + 0.4, `rgba(${RGB.warn},.85)`, [4, 3], 1.3);
             const k = this.pr(t.x0, h, t.z1);
-            if (k.v) this.push({ primary: true, pri: 90, x: k.x - 150, y: k.y + 10, a: 1, lead: `rgba(${RGB.warn},.55)`, ax: k.x, ay: k.y, t1: 'overlap · ' + ai.ov.file, f1: '600 12px ' + F_SANS, h1: 15, c1: C.text, t2: ai.ov.agents.map((id) => this.scene.things.get(id)?.name ?? id).join(' + ') + ' both edit it', f2: '11px ' + F_MONO, h2: 14, c2: C.text2, tries: [[0, 0], [0, 16], [-30, 0], [0, 32], [40, 24], [0, -40]] });
+            if (k.v) this.push({ primary: true, pri: PRI.waiting + 90, x: k.x - 150, y: k.y + 10, a: 1, lead: `rgba(${RGB.warn},.55)`, ax: k.x, ay: k.y, t1: 'overlap · ' + ai.ov.file, f1: '600 12px ' + F_SANS, h1: 15, c1: C.text, t2: ai.ov.agents.map((id) => this.scene.things.get(id)?.name ?? id).join(' + ') + ' both edit it', f2: '11px ' + F_MONO, h2: 14, c2: C.text2, tries: [[0, 0], [0, 16], [-30, 0], [0, 32], [40, 24], [0, -40]] });
           }
         }
       }
@@ -1392,17 +1441,35 @@ export class AtlasRenderer {
       const byY = ql.slice().sort((a, b) => b.y - a.y);
       const b0 = byY[0], b1 = byY[1];
       const lx = Math.min(b0.x, b1.x), ly = Math.max(b0.y, b1.y) + 6;
-      const wdt = Math.abs(b0.x - b1.x) + 28;
-      const st2 = !p.thing ? 'not found' : ag.length ? ag.length + (ag.length === 1 ? ' agent' : ' agents') + (w ? ' · ' + w + ' waiting' : '') : 'idle · ' + fmtAgo(now - p.last);
+      const pw = Math.abs(b0.x - b1.x), wdt = pw + 28;
+      const run = ag.filter((a) => a.thing.state === 'running' || a.thing.state === 'starting').length;
+      const live = run + w;
+      const st2 = live ? live + (live === 1 ? ' agent' : ' agents') + (w ? ' · ' + w + ' waiting' : '')
+        : !p.thing ? (ag.length ? ag.length + (ag.length === 1 ? ' session' : ' sessions') : 'not scanned yet')
+        : 'idle · ' + fmtAgo(now - p.last);
       const ph = PH && S.mode === 'estate';
-      const f1 = (ph ? '600 11px ' : '600 12px ') + F_SANS;
-      const nm = ph ? (p.name.length <= 12 ? p.name : p.name.split('-')[0]) : this.shortName(p.name, Math.max(70, wdt), f1);
-      this.push({
-        // in a crowded estate small plots give way; a plot with someone waiting never does
-        primary: S.mode === 'estate' ? wdt - 28 >= 56 || w > 0 : fw === 1, pri: 80 + p.act * 10 + (w ? 8 : 0), x: lx, y: ly, a: clamp(Math.max(W, 0.45), 0, 1) * ap0,
-        t1: nm, f1, h1: ph ? 14 : 16, c1: C.text, t2: ph ? (w ? w + ' waiting' : '') : st2, f2: '11px ' + F_MONO, h2: 14, c2: w ? C.warn : C.muted,
-        maxW: ph ? Math.max(60, wdt + 8) : Math.max(70, wdt), tries: [[0, 0], [0, 12], [0, 24], [0, 36], [14, 4], [-14, 4], [28, 16], [-28, 16], [0, 50]],
-      });
+      const est = S.mode === 'estate' || S.mode === 'machine' || S.mode === 'drive';
+      const mark = sel || this.hl === p.id;
+      // a crowded estate: small plots show their name only, tiny ones none (it comes with zooming in), unless
+      // someone works or waits there or the plot is marked
+      const quiet = est && !mark && !live;
+      const small = quiet && pw < (ph ? 52 : 64), tiny = quiet && pw < (ph ? 34 : 44);
+      if (!tiny) {
+        const f1 = (ph || small ? '600 11px ' : '600 12px ') + F_SANS, h1 = ph || small ? 14 : 16;
+        const nm = this.shortName(p.name, Math.max(ph ? 56 : 64, wdt), f1);
+        const line2 = small ? '' : ph ? (w ? w + ' waiting' : '') : st2;
+        // the second line only where it stays clear of the next row's plots; otherwise it follows the name
+        const next = this.pr(p.x, 0, p.z + PITCH - PS / 2);
+        const two = !next.v || next.y - ly >= h1 + 14;
+        const y1 = two ? ly : ly - 6 + clamp((next.y - ly + 6 - h1) / 2, 1, 6);
+        this.push({
+          primary: !small, pri: pri({ sel: mark, waiting: w > 0, running: run > 0 }, 60 + p.act * 30), x: lx, y: y1, a: clamp(Math.max(W, 0.45), 0, 1) * ap0,
+          t1: nm, f1, h1, c1: C.text, t2: two ? line2 : '', f2: '11px ' + F_MONO, h2: 14, c2: w ? C.warn : C.muted,
+          t1b: two ? '' : line2, f1b: '11px ' + F_MONO, c1b: w ? C.warn : C.muted,
+          // no wider than the grid's pitch, so that the neighbour's label keeps its place
+          maxW: Math.max(56, (pw * PITCH) / PS - 8), tries: two ? [[0, 0], [0, 6], [12, 2], [-12, 2], [0, 12]] : [[0, 0], [12, 0], [-12, 0]],
+        });
+      }
     }
   }
 
@@ -1658,7 +1725,8 @@ export class AtlasRenderer {
       ctx.stroke(); ctx.lineWidth = 1;
     }
     // labels: waiting agents always; others when agents matter here
-    const show = waiting || this.isolated('agents') || (S.mode === 'project' && p === S.p) || (S.mode === 'agent' && W > 0.5);
+    const mark = S.a === a || this.hl === a.id;
+    const show = waiting || mark || this.isolated('agents') || (S.mode === 'project' && p === S.p) || (S.mode === 'agent' && W > 0.5);
     if (show && life > 0.3 && W > 0.05) {
       const started = num(a.thing.attrs.startedAt);
       const t2 = waiting
@@ -1666,7 +1734,7 @@ export class AtlasRenderer {
         : quiet ? a.thing.summary ?? (st === 'stopped' ? 'stopped' : 'standing by')
         : (A.cur || 'working') + (started ? ' · ' + fmtDur(now - started) : '');
       this.push({
-        primary: waiting || this.isolated('agents') || S.mode !== 'estate', pri: waiting ? 99 : S.a === a ? 95 : 60,
+        primary: waiting || mark || this.isolated('agents') || S.mode !== 'estate', pri: pri({ sel: mark, waiting, running }, 60),
         x: q.x + 16, y: q.y - (waiting && S.mode === 'estate' ? 58 : 36), a: Math.max(W, 0.5),
         lead: waiting ? `rgba(${RGB.warn},.6)` : `rgba(${RGB.text2},.45)`, ax: q.x, ay: q.y, box: waiting ? `rgba(${RGB.warn},.45)` : undefined,
         t1: waiting ? a.thing.name + (PH ? ' · waiting' : ' · waiting on you') : a.thing.name + (prov ? ' · ' + prov : ''), f1: '600 12px ' + F_SANS, h1: 15, c1: waiting ? C.warn : bad ? C.bad : C.text,
@@ -1730,13 +1798,32 @@ export class AtlasRenderer {
     if (l.plot && (sel || this.isolated('apps'))) this.polyline3([{ x: l.x, y: 1, z: l.z - 18 }, { x: l.plot.x, y: 1, z: l.plot.z + PS / 2 }], `rgba(${RGB.teal},.6)`, [2, 3]);
     const url = str(l.thing.attrs.url);
     const port = url ? (/:(\d+)/.exec(url.replace(/^\w+:\/\//, '')) ?? [])[1] : undefined;
+    // long names (model files, titles with a qualifier) are shortened; what is left out goes to the second line
+    const nm = shortLabel(l.thing.name, l.kind);
+    const size = num(l.thing.attrs.sizeGb);
     const sub = isApp ? (port ? ':' + port + ' · ' : '') + (down ? 'down' : st ?? 'unknown')
-      : l.kind === 'model' ? (on ? 'loaded' : 'not loaded') + (num(l.thing.attrs.vramGb) ? ' · ' + num(l.thing.attrs.vramGb) + ' GB' : '')
-      : (num(l.thing.attrs.sizeGb) ? fmtDisk(num(l.thing.attrs.sizeGb)!) : 'knowledge');
+      : l.kind === 'model' ? (on ? 'loaded' : 'not loaded') + (num(l.thing.attrs.vramGb) ? ' · ' + num(l.thing.attrs.vramGb) + ' GB' : '') + (nm.qual && sel ? ' · ' + nm.qual : '')
+      : [nm.qual, on ? (size ? fmtDisk(size) : 'knowledge') : 'off'].filter(Boolean).join(' · ');
+    // the label keeps to its slot on the strip: as wide as the slot is on screen
+    const room = this.pr(l.x + LM_INSET + l.room, 0, l.z);
+    const mark = sel || this.hl === l.id;
+    // a phone's estate shows names only; where two names on the strip are the same, the words that tell them apart
+    let tell = '';
+    if (PH && S.mode === 'estate') {
+      const twin = l.machine.landmarks.find((o) => o !== l && shortLabel(o.thing.name, o.kind).name === nm.name);
+      if (twin) {
+        const a = nm.qual.split(/\s+/), o = shortLabel(twin.thing.name, twin.kind).qual.split(/\s+/);
+        let i = 0;
+        while (i < a.length - 1 && a[i] === o[i]) i++;
+        tell = a.slice(i).join(' ');
+      }
+    }
+    const lx = b.x + (PH ? 14 : 22);
     this.push({
-      primary: S.mode === 'estate' || W >= 1, pri: 70, x: b.x + 22, y: b.y - 6, a: Math.max(W, 0.5),
-      t1: l.thing.name, f1: '600 12px ' + F_SANS, h1: 15, c1: C.text, t2: PH && S.mode === 'estate' ? '' : sub, f2: '11px ' + F_MONO, h2: 14,
+      primary: S.mode === 'estate' || W >= 1 || mark, pri: pri({ sel: mark, running: on }, 50), x: lx, y: b.y - 6, a: Math.max(W, 0.5),
+      t1: sel ? l.thing.name : nm.name, f1: (PH ? '600 11px ' : '600 12px ') + F_SANS, h1: 15, c1: C.text, t2: PH && S.mode === 'estate' ? tell : sub, f2: '11px ' + F_MONO, h2: 14,
       c2: down ? C.bad : on ? C.teal : starting ? C.warn : C.muted,
+      maxW: sel ? 320 : Math.max(30, room.v ? room.x - lx - 8 : 120), tries: [[0, 0], [0, 6], [0, -6], [0, 12]],
     });
   }
 
@@ -1759,7 +1846,7 @@ export class AtlasRenderer {
       for (let k = 0; k <= 48; k++) { const ang = (k / 48) * 6.283; ring.push({ x: l.x + Math.cos(ang) * R, y: 0, z: l.z + Math.sin(ang) * R }); }
       this.polyline3(ring, `rgba(${RGB.line2},.9)`, [], 2.4);
       if (v > 0) this.polyline3(ring.slice(0, Math.max(2, Math.round(48 * clamp(v, 0, 1)) + 1)), `rgba(${col},.95)`, [], 2.4);
-      this.push({ primary: true, pri: 88 - i, x: this.pr(l.x - 26 - (rings.length - 1) * 8 - 6, 0, l.z).x, y: b.y - 16 + i * 17, align: 'right', a: 1, t1: nm + ' ' + txt, f1: '600 11px ' + F_MONO, h1: 14, c1: `rgb(${col})`, tries: [[0, 0], [-10, 0], [-24, 0]] });
+      this.push({ primary: true, pri: PRI.selected + 88 - i, x: this.pr(l.x - 26 - (rings.length - 1) * 8 - 6, 0, l.z).x, y: b.y - 16 + i * 17, align: 'right', a: 1, t1: nm + ' ' + txt, f1: '600 11px ' + F_MONO, h1: 14, c1: `rgb(${col})`, tries: [[0, 0], [-10, 0], [-24, 0]] });
     });
     // who uses it: its relations, as arcs from the lantern
     let i = 0;
@@ -1776,7 +1863,7 @@ export class AtlasRenderer {
       if (e.v) { this.ctx.fillStyle = C.teal; this.ctx.beginPath(); this.ctx.arc(e.x, e.y, 3, 0, 6.283); this.ctx.fill(); }
       const name = this.scene.things.get(o)?.name ?? o;
       const verb = L.rel.kind === 'serves' ? 'serves ' : L.rel.kind === 'uses' ? (L.a === l.id ? 'uses ' : 'used by ') : L.rel.kind + ' ';
-      if (s.v) this.push({ primary: true, pri: 84 - i, x: s.x + (i % 2 ? 10 : -10), y: s.y - 8, align: i % 2 ? undefined : 'right', a: 1, lead: `rgba(${RGB.teal},.45)`, ax: s.x, ay: s.y, t1: verb + name, f1: '600 11px ' + F_SANS, h1: 14, c1: C.teal, t2: (ORIGIN[L.rel.origin]?.t ?? L.rel.origin) + ' · ' + L.label, f2: '11px ' + F_MONO, h2: 13, c2: C.muted, tries: [[0, 0], [0, -16], [0, 16], [i % 2 ? 30 : -30, 0]] });
+      if (s.v) this.push({ primary: true, pri: PRI.selected + 84 - i, x: s.x + (i % 2 ? 10 : -10), y: s.y - 8, align: i % 2 ? undefined : 'right', a: 1, lead: `rgba(${RGB.teal},.45)`, ax: s.x, ay: s.y, t1: verb + name, f1: '600 11px ' + F_SANS, h1: 14, c1: C.teal, t2: (ORIGIN[L.rel.origin]?.t ?? L.rel.origin) + ' · ' + L.label, f2: '11px ' + F_MONO, h2: 13, c2: C.muted, tries: [[0, 0], [0, -16], [0, 16], [i % 2 ? 30 : -30, 0]] });
       i++;
     }
   }
@@ -1792,9 +1879,12 @@ export class AtlasRenderer {
     const on = (Object.keys(this.layers) as Layer[]).filter((k) => this.layers[k]).length;
     if (on < 6 && !this.layers.links) return 0.06;
     const pending = L.rel.status === 'pending' || L.rel.origin === 'suggested';
-    let a = pending ? 0.34 : 0.16;
+    // many links form bands: those not attached to what the owner looks at fade with their number
+    // (with hundreds of links the unattached ones vanish: they come back on hover or selection)
+    let a = (pending ? 0.34 : 0.16) * clamp(18 / Math.max(1, this.linkN), 0, 1);
     const touches = (id: string | undefined | null) => !!id && (L.a === id || L.b === id);
     if (this.hoverPlot && touches(this.hoverPlot)) a = 0.9;
+    const lit = !!this.hl && touches(this.hl) ? 0.9 * this.hlA : 0;
     if (S.mode === 'project' && S.p && touches(S.p.id)) a = 0.95;
     if ((S.mode === 'folder' || S.mode === 'file') && S.p) a = touches(S.p.id) || (S.t && touches(S.t.id)) ? 0.35 : 0.05;
     if ((S.mode === 'folder' || S.mode === 'file') && S.t && touches(S.t.id)) a = 0.95;
@@ -1802,7 +1892,7 @@ export class AtlasRenderer {
     if (S.mode === 'drive' || S.mode === 'machine') a = 0.1;
     if (S.mode === 'agent') a = touches(S.a!.id) || (L.type === 'handoff' && S.p && touches(S.p.id)) ? 1 : 0.05;
     if (S.mode === 'app') a = touches(S.l!.id) ? 0 : 0.06;
-    return Math.max(a, LA.glow * 0.9);
+    return Math.max(a, LA.glow * 0.9, lit);
   }
   private inPlace(id: string, q: PlaceN) {
     const w = this.scene.where.get(id);
@@ -1826,7 +1916,7 @@ export class AtlasRenderer {
     const ctx = this.ctx, S = this.S;
     const lift = (id: string) => { const p = this.plotOf(id); return p ? this.plot(p.id).sk * STEP_PROJ : 0; };
     for (const L of this.scene.links) {
-      if (L.type !== alt) continue;
+      if (L.type !== alt || L.own) continue;
       const LA = this.link(L.id);
       const pa = this.plotOf(L.a), pb = this.plotOf(L.b);
       if ((pa && this.plot(pa.id).appear < 1) || (pb && this.plot(pb.id).appear < 1)) continue;
@@ -1864,7 +1954,7 @@ export class AtlasRenderer {
       if ((base && a > 0.5) || LA.hover) {
         const mid = this.along(geo.pts, geo.len, 0.5), q = this.pr(mid.x, mid.y, mid.z);
         if (q.v) this.push({
-          primary: false, pri: LA.hover ? 96 : 30, x: q.x, y: q.y + (pending || L.rel.origin === 'suggested' ? 11 : 4), align: 'center', a: clamp(a, 0, 1),
+          primary: false, pri: LA.hover ? PRI.selected + 96 : 30, x: q.x, y: q.y + (pending || L.rel.origin === 'suggested' ? 11 : 4), align: 'center', a: clamp(a, 0, 1),
           t1: (pending ? 'suggested' : O.t) + ' · ' + L.label, f1: '11px ' + F_MONO, h1: 13, c1: L.type === 'mem' ? C.violet : L.type === 'ref' ? C.teal : C.text2,
           t2: LA.hover ? L.rel.evidence ?? '' : '', f2: '11px ' + F_MONO, h2: 13, c2: C.muted, box: LA.hover ? `rgba(${RGB.line2},.9)` : undefined,
         });
@@ -1979,7 +2069,6 @@ export class AtlasRenderer {
   }
 
   private drawHover() {
-    const ctx = this.ctx;
     const on = !!this.HOVC && !!this.FPM && !this.PHONE && !this.drag && !this.flight && this.navMode() && this.HOVC.q.every((z) => z.v);
     this.HOVA = this.ez(this.HOVA, on ? 1 : 0, 12);
     if (!on) {
@@ -1994,14 +2083,19 @@ export class AtlasRenderer {
       const e = smooth(this.HOVT);
       this.HOVQ = this.HOVFROM && e < 1 ? tq.map((z, i) => ({ x: lerp(this.HOVFROM![i].x, z.x, e), y: lerp(this.HOVFROM![i].y, z.y, e) })) : tq;
     }
-    const q = this.HOVQ!;
+    this.brackets(this.HOVQ!, this.HOVA, C.teal);
+  }
+
+  /** a frame of four corner brackets around a screen quad */
+  private brackets(q: { x: number; y: number }[], al: number, col: string) {
+    const ctx = this.ctx;
     ctx.save();
-    ctx.globalAlpha = this.HOVA * 0.28;
-    ctx.strokeStyle = C.teal;
+    ctx.globalAlpha = al * 0.28;
+    ctx.strokeStyle = col;
     ctx.lineWidth = 1;
     this.poly(q);
     ctx.stroke();
-    ctx.globalAlpha = this.HOVA;
+    ctx.globalAlpha = al;
     ctx.lineWidth = 2;
     ctx.lineCap = 'square';
     ctx.beginPath();
@@ -2015,6 +2109,40 @@ export class AtlasRenderer {
     }
     ctx.stroke();
     ctx.restore();
+  }
+
+  /** what highlight() lights up: a frame around the thing (or its drawn ancestor), a ring for points */
+  private drawHighlight() {
+    this.hlA = this.ez(this.hlA, this.hl ? 1 : 0, 10);
+    const w = this.hl ? this.scene.where.get(this.hl) : null;
+    if (this.hlA < 0.02) { this.hlQ = null; return; }
+    if (w) {
+      const quad = (x0: number, z0: number, x1: number, z1: number, y: number, lift = 0) => {
+        const yo = this.YOFF;
+        this.YOFF = lift;
+        const q = this.rectPts(x0, z0, x1, z1, y);
+        this.YOFF = yo;
+        return q.every((p) => p.v) ? q.map((p) => ({ x: p.x, y: p.y })) : null;
+      };
+      const square = (x: number, y: number, r: number) => [{ x: x - r, y: y - r }, { x: x + r, y: y - r }, { x: x + r, y: y + r }, { x: x - r, y: y + r }];
+      let q: { x: number; y: number }[] | null = null;
+      switch (w.k) {
+        case 'plot': { const p = w.p; q = quad(p.x - PS / 2 - 5, p.z - PS / 2 - 5, p.x + PS / 2 + 5, p.z + PS / 2 + 5, 3, this.plot(p.id).sk * STEP_PROJ); break; }
+        case 'tile': { const t = w.t; q = quad(t.x0 - 3, t.z0 - 3, t.x1 + 3, t.z1 + 3, t.top ?? t.h, t.plot ? this.plot(t.plot.id).sk * STEP_PROJ : (this.OA.get('sk:' + w.t.place!.id) ?? 0) * STEP_PLACE); break; }
+        case 'place': q = quad(w.q.x0 - 4, w.q.z0 - 4, w.q.x1 + 4, w.q.z1 + 4, 0, (this.OA.get('sk:' + w.q.id) ?? 0) * STEP_PLACE); break;
+        case 'machine': q = quad(w.m.x0, w.m.z0, w.m.x1, w.m.z1, 0); break;
+        case 'drive': {
+          const xs = w.d.poly.map((p) => p[0]), zs = w.d.poly.map((p) => p[1]);
+          q = quad(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs), 0);
+          break;
+        }
+        case 'landmark': { const P = this.lmA.get(w.l.id); if (P?.v) q = square(P.bx, (P.by + P.sy) / 2, 30); break; }
+        case 'agent': { const P = this.agentA.get(w.a.id); if (P?.v) q = square(P.sx, P.sy, 20); break; }
+        default: break;
+      }
+      if (q) this.hlQ = q;
+    }
+    if (this.hlQ) this.brackets(this.hlQ, this.hlA, C.text);
   }
 
   private zoomAt(sx: number, sy: number, f: number) {
@@ -2054,7 +2182,11 @@ export class AtlasRenderer {
   }
   private stepOut() {
     const m = this.S.mode;
-    if (m === 'estate') return;
+    // out at the estate: back to the whole view, if the owner had moved away from it
+    if (m === 'estate') {
+      if (this.free) { this.free = false; this.LVL = this.view0(); this.camGo(this.LVL); this.kick(); }
+      return;
+    }
     if (m === 'project' || m === 'place' || m === 'machine' || m === 'drive') return this.choose(null);
     this.back();
   }
@@ -2091,14 +2223,20 @@ export class AtlasRenderer {
 
   private pickAt(x: number, y: number): Pick | null {
     const sc = this.scene, S = this.S;
-    let best: Pick | null = null, bd = this.PHONE ? 30 : 24;
+    // an agent right under the pointer wins; one a little off only if no plot or tile is hit (a tap on a plot
+    // with an agent hovering over it opens the plot)
+    // (from far away, resting agents are part of their plot: only agents at work or waiting are picked first)
+    const far = S.mode === 'estate' || S.mode === 'machine' || S.mode === 'drive' || S.mode === 'place';
+    let best: Pick | null = null, bd = this.PHONE ? 30 : 24, strict = false;
     for (const a of sc.agents) {
       const A = this.agentA.get(a.id);
       if (!A?.v) continue;
       const d = Math.hypot(A.sx - x, A.sy - y);
-      if (d < bd) { bd = d; best = { t: 'agent', a }; }
+      if (d < bd) { bd = d; best = { t: 'agent', a }; strict = !far || ['running', 'starting', 'waiting', 'bad'].includes(a.thing.state ?? ''); }
     }
-    if (best) return best;
+    if (best && strict && bd < (this.PHONE ? 14 : 10)) return best;
+    const near = best;
+    best = null;
     for (const l of sc.landmarks) {
       const L = this.lmA.get(l.id);
       if (!L?.v) continue;
@@ -2128,6 +2266,7 @@ export class AtlasRenderer {
       const y0 = (this.OA.get('sk:' + q.id) ?? 0) * STEP_PLACE;
       for (const t of q.tiles) { const quad = this.rectPts(t.x0, t.z0, t.x1, t.z1, y0 + 2); if (quad.every((p) => p.v) && this.inPoly(x, y, quad)) return { t: 'tile', tile: t }; }
     }
+    if (near) return near;
     for (const d of sc.drives) { const B = this.rectPts(d.band.x0, d.band.z0, d.band.x1, d.band.z1, 0); if (B.every((p) => p.v) && this.inPoly(x, y, B)) return { t: 'drive', d }; }
     for (const q of sc.places) {
       const y0 = (this.OA.get('sk:' + q.id) ?? 0) * STEP_PLACE;
@@ -2213,10 +2352,15 @@ export class AtlasRenderer {
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       if (this.pinch0 > 0) {
         if (this.navMode()) {
+          // one level per pinch, like one wheel notch; after the step the camera flies and the fingers no longer pan
           const r = this.pinch0 / d;
-          if (r < 0.8 || r > 1.25) { this.queueStep(r < 1 ? -1 : 1, mid.x, mid.y); this.pinch0 = d; }
-        } else { this.zoomAt(mid.x, mid.y, this.pinch0 / d); this.pinch0 = d; }
-        if (this.pinchMid) this.panBy(mid.x - this.pinchMid.x, mid.y - this.pinchMid.y);
+          if (!this.pinchStep && (r < 0.8 || r > 1.25)) { this.queueStep(r < 1 ? -1 : 1, mid.x, mid.y); this.pinchStep = true; }
+          else if (!this.pinchStep && this.pinchMid) this.panBy(mid.x - this.pinchMid.x, mid.y - this.pinchMid.y);
+        } else {
+          this.zoomAt(mid.x, mid.y, this.pinch0 / d);
+          this.pinch0 = d;
+          if (this.pinchMid) this.panBy(mid.x - this.pinchMid.x, mid.y - this.pinchMid.y);
+        }
         this.pinchMid = mid;
         this.drag.moved = true;
       }
@@ -2231,13 +2375,14 @@ export class AtlasRenderer {
       this.camStop();
     }
     if (!this.drag.moved) return;
-    if (this.drag.orbit) { this.cam.yaw -= dx * 0.005; this.cam.pitch = clamp(this.cam.pitch + dy * 0.004, 0.25, 1.45); }
+    if (this.drag.orbit) { this.cam.yaw -= dx * 0.005; this.cam.pitch = clamp(this.cam.pitch + dy * 0.004, 0.25, 1.45); this.free = true; }
     else this.panBy(dx, dy);
     this.kick();
   };
 
   private panBy(dx: number, dy: number) {
     this.camStop();
+    this.free = true;
     const s = this.cam.dist / this.V.f, yaw = this.cam.yaw;
     const k = 1 / Math.max(0.35, Math.sin(this.cam.pitch));
     this.cam.tx -= (Math.cos(yaw) * dx + Math.sin(yaw) * dy * k) * s;
@@ -2247,6 +2392,9 @@ export class AtlasRenderer {
   private onUp = (e: PointerEvent) => {
     this.ptrs.delete(e.pointerId);
     if (this.ptrs.size < 2) { this.pinch0 = 0; this.pinchMid = null; }
+    if (this.ptrs.size === 0) this.pinchStep = false;
+    // the finger that stays on after a pinch drags on from where it is
+    if (this.drag && this.ptrs.size === 1) { const [r] = [...this.ptrs.values()]; this.drag.x = r.x; this.drag.y = r.y; }
     if (!this.drag) return;
     if (!this.drag.moved && this.ptrs.size === 0) {
       const p = this.local(e);

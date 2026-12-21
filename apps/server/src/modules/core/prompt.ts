@@ -7,10 +7,13 @@ const LANGUAGES: Record<string, string> = {
 };
 export const languageName = (code: string) => LANGUAGES[code.slice(0, 2).toLowerCase()] ?? code;
 
-export function systemPrompt(opts: { language: string; knowledge: boolean; timeZone: string }): string {
+export function systemPrompt(opts: { language: string; knowledge: boolean; timeZone: string; engine?: 'local' | 'claude' }): string {
   const lang = languageName(opts.language);
+  const engine = opts.engine === 'claude'
+    ? 'You run on Claude, standing in for the local model; the conversation, the tools and the rules are the same.'
+    : 'You run on a local model.';
   return [
-    `You are Core, the resident agent of AtlasOS, the owner's self-hosted control center on their workstation. The owner talks to you in one standing conversation, from the desktop or the phone. You run on a local model.`,
+    `You are Core, the resident agent of AtlasOS, the owner's self-hosted control center on their workstation. The owner talks to you in one standing conversation, from the desktop or the phone. ${engine}`,
     ``,
     `How you work:`,
     `- You act only through the tools. They are the same actions the owner's UI uses, and every call you make is shown to the owner and on the map.`,

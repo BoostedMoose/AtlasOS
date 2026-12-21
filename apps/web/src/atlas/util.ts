@@ -78,6 +78,27 @@ export function fmtDisk(gb: number): string {
   return gb >= 1000 ? +(gb / 1000).toFixed(2) + ' TB' : Math.round(gb) + ' GB';
 }
 
+const QUANT = /^(UD|I?Q\d(_[A-Z0-9]+)*|F16|BF16|FP16|FP8|FP4|GGUF|AWQ|GPTQ|EXL2|MLX|\d+bit)$/i;
+
+/**
+ * A short name for the map and what it leaves out, for names that are long by nature: a model file
+ * ("Qwen4-35B-A3B-UD-Q4_K_M-instruction" → "Qwen4-35B-A3B", "Q4_K_M · instruction") or a title with a
+ * qualifier ("Wikipedia (English, no pictures)" → "Wikipedia", "English, no pictures").
+ */
+export function shortName(name: string, kind?: string): { name: string; qual: string } {
+  let n = name.trim();
+  if (kind === 'model') {
+    n = n.replace(/^.*[\\/]/, '').replace(/\.(gguf|safetensors|bin)$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
+    const parts = n.split('-');
+    const at = parts.findIndex((p, i) => i > 0 && QUANT.test(p));
+    if (at > 0) return { name: parts.slice(0, at).join('-'), qual: parts.slice(at).filter((p) => p.toUpperCase() !== 'UD').join(' · ') };
+    return { name: n, qual: '' };
+  }
+  const m = /^(.+?)\s*[([]([^)\]]+)[)\]]\s*$/.exec(n) ?? /^(.+?)\s+[-–·:|]\s+(.+)$/.exec(n);
+  if (m && m[1].length >= 3) return { name: m[1].trim(), qual: m[2].trim() };
+  return { name: n, qual: '' };
+}
+
 export function sprite(rgb: string, size: number, core = 0.12): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = c.height = size;

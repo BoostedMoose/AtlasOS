@@ -82,6 +82,25 @@ function safeArguments(raw: string, parsed: Record<string, Json> | undefined): s
   return JSON.stringify({ _invalid: raw.slice(0, 400) });
 }
 
+/** A session saved while a tool ran has calls without results; the chat template needs every call answered. */
+export function answerOpenCalls(entries: Entry[]): Entry[] {
+  const out: Entry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    out.push(entries[i]);
+    const calls = entries[i].msg.tool_calls;
+    if (!calls?.length) continue;
+    const answered = new Set<string>();
+    while (i + 1 < entries.length && entries[i + 1].msg.role === 'tool') {
+      answered.add(entries[i + 1].msg.tool_call_id ?? '');
+      out.push(entries[++i]);
+    }
+    for (const c of calls) {
+      if (!answered.has(c.id)) out.push({ msg: { role: 'tool', tool_call_id: c.id, content: 'Not run: the session was stopped before this call finished.' }, meta: { tool: c.function.name, brief: c.function.name, ok: false } });
+    }
+  }
+  return out;
+}
+
 const isAbort = (e: unknown) => (e as { code?: string })?.code === 'aborted' || (e as Error)?.name === 'AbortError' || /abort/i.test(String((e as Error)?.message ?? ''));
 const isContext = (e: unknown) => (e as { code?: string })?.code === 'context' || /context|too long|exceed|n_ctx/i.test(String((e as Error)?.message ?? ''));
 
@@ -153,7 +172,7 @@ export class LocalSession {
     const system = systemPrompt({ cwd: this.run.cwd, shell: this.deps.shell, contextTokens: this.deps.contextTokens, maxOutput: this.maxOutput });
     const restored = this.run.resume ? this.restore(this.run.resume) : undefined;
     if (restored) {
-      this.entries = [{ msg: { role: 'system', content: system } }, ...restored.entries.slice(1)];
+      this.entries = answerOpenCalls([{ msg: { role: 'system', content: system } }, ...restored.entries.slice(1)]);
       this.plan = restored.plan;
       this.changed = new Set(restored.changed);
       this.originals = new Map(restored.originals ?? []);
@@ -209,7 +228,8 @@ export class LocalSession {
     this.turnAbort?.abort();
     this.wake?.();
     this.persist();
-    if (state === 'stopped' && this.run.session.state === 'idle') this.run.patch({ state: 'stopped' });
+    // The runtime marks a session finished when done resolves, unless it is no longer live: say stopped first.
+    if (state === 'stopped' && this.run.session.state !== 'finished' && this.run.session.state !== 'failed') this.run.patch({ state: 'stopped' });
     this.resolveDone();
   }
 

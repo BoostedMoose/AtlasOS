@@ -325,6 +325,51 @@ export default defineModule({
     };
 
     ctx.action({
+      name: 'project.annotate',
+      description: 'Write a project\'s one-line summary and/or its areas into .atlas/atlas.json (e.g. an accepted suggestion). An empty summary or an empty areas list removes them.',
+      audience: 'owner',
+      params: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'project name or id' },
+          summary: { type: 'string', description: 'one line' },
+          areas: { type: 'array', description: '[{ name, paths: [relative folders or files], summary? }]', items: { type: 'object' } },
+        },
+        required: ['project'],
+      },
+      handler: async (params) => {
+        const p = mayWrite(need(params.project));
+        if (params.summary === undefined && params.areas === undefined) throw new ActionError('Give a summary, areas, or both.');
+        let areas: { name: string; paths: string[]; summary?: string }[] | undefined;
+        if (params.areas !== undefined) {
+          if (!Array.isArray(params.areas)) throw new ActionError('"areas" must be a list of { name, paths }.');
+          areas = params.areas.map((a, i) => {
+            const o = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+            const name = typeof o.name === 'string' ? o.name.trim() : '';
+            const paths = (Array.isArray(o.paths) ? o.paths : typeof o.path === 'string' ? [o.path] : [])
+              .filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().replace(/\\/g, '/'));
+            if (!name || !paths.length) throw new ActionError(`Area ${i + 1} needs a name and at least one path.`);
+            if (paths.some((x) => x.split('/').includes('..') || /^([A-Za-z]:|\/)/.test(x))) throw new ActionError(`Area "${name}": paths must be relative to the project.`);
+            return { name, paths, ...(typeof o.summary === 'string' && o.summary.trim() ? { summary: o.summary.trim() } : {}) };
+          });
+        }
+        await writeLinks(p, (data) => {
+          if (params.summary !== undefined) {
+            const s = String(params.summary ?? '').replace(/\s+/g, ' ').trim();
+            if (s) data.summary = s;
+            else delete data.summary;
+          }
+          if (areas) {
+            if (areas.length) data.areas = areas;
+            else delete data.areas;
+          }
+        });
+        store.emit('project.annotated', { thing: p.id, text: [params.summary !== undefined && 'summary', areas && 'areas'].filter(Boolean).join(' and ') + ' updated' });
+        return { project: p.id, file: atlasFilePath(p.path) };
+      },
+    });
+
+    ctx.action({
       name: 'relation.declare',
       description: 'Pin a relation between two things (projects, areas, apps) in the project\'s .atlas/atlas.json. Declared relations override found ones.',
       audience: 'owner',

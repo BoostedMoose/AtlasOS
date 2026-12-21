@@ -204,8 +204,11 @@ export function compact(input: CompactInput): CompactResult {
   const { counter, limits, fixedChars } = input;
   const size = (es: Entry[]) => counter.tokens(entriesChars(es) + fixedChars);
   const before = size(input.entries);
-  const high = limits.promptTokens * limits.high;
-  const low = limits.promptTokens * limits.low;
+  // the marks apply to the room left after what never shrinks (system prompt, task, tool schemas)
+  const fixed = size(input.entries.slice(0, PINNED));
+  const room = Math.max(0, limits.promptTokens - fixed);
+  const high = fixed + room * limits.high;
+  const low = fixed + room * limits.low;
   const none: CompactResult = { entries: input.entries, changed: false, stubbed: 0, folded: 0, before, after: before };
   const trigger = Math.min(Math.max(high, input.floor ?? 0), limits.promptTokens * 0.95);
   if (before <= trigger && !input.force) return none;

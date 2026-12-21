@@ -269,4 +269,8 @@ export interface CoreMessage {
   action?: { name: string; params?: Json; ok?: boolean };
   /** streaming: false while Core is still writing this message */
   done: boolean;
+  /** role=core/action: which model answered (the local model, or Claude standing in); absent on older messages */
+  via?: 'local' | 'claude';
+  /** a quiet status line from Core (e.g. that it now runs on Claude), not an answer */
+  notice?: boolean;
 }

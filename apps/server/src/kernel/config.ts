@@ -16,6 +16,8 @@ export interface PlaceConfig {
   /** projects: every sub-folder is a project. files: a document or data folder. */
   kind: 'projects' | 'files';
   zone: Zone;
+  /** full-text search over the documents of this place (opt-in background index); default false */
+  contentSearch?: boolean;
   /** id of a remote machine this place lives on (reached through a mounted path) */
   machine?: string;
 }
@@ -76,7 +78,8 @@ export interface Config {
       contextTokens: number;
     };
   };
-  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string };
+  /** fallbackModel: the Claude model (alias or id) Core and opted-in utility jobs use on Claude */
+  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string };
   knowledge: { kiwixServe: string; port: number; sources: KnowledgeSource[] };
   /** command that opens a path in the editor; {path} is replaced */
   editor: string;
@@ -121,7 +124,7 @@ export function detect(): Config {
       },
       local: { enabled: true, baseUrl: 'http://127.0.0.1:9931', model: '', start: '', contextTokens: 32768 },
     },
-    core: { provider: 'local', fallback: 'claude', language: 'de' },
+    core: { provider: 'local', fallback: 'claude', language: 'de', fallbackModel: 'haiku' },
     knowledge: { kiwixServe: 'kiwix-serve', port: 4790, sources: [] },
     editor: 'code "{path}"',
     git: 'git',

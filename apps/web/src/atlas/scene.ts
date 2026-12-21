@@ -2,11 +2,16 @@
 //
 // The site, as in the approved mock: every machine is a region. Its drives are outlined areas; places sit
 // inside them, folder places in a back row and project places in a front row. A project place is a grid of
-// plots (one per project), a plot is divided into tiles (its areas), apps, models and knowledge sources stand
-// on a strip along the machine's front edge. Things whose parent is unknown go to a neutral region.
+// plots (one per project) with a lane for their labels, a plot is divided into tiles (its areas); apps, models
+// and knowledge sources stand in slots on a strip along the machine's front edge, below the label lane.
+// Things whose parent is not known yet stay on a machine: agents without a project rest on a "No project" pad
+// on the strip, a project that is referenced but not scanned yet gets a plain placeholder plot.
 //
-// Positions are stable: orders and grid slots come from ids (sorted on first sight) and are remembered in a
-// LayoutMemory, so adding a thing or changing its state never moves anything that was already there.
+// Positions are stable. A project place orders its plots once, when its grid is first laid out: what needs the
+// owner first, then running agents, then recent activity. The grid is remembered in a LayoutMemory; later a new
+// project takes the first free slot and a state change moves nothing. The order is derived again only when the
+// grid itself has to change (its column count moves by two or more) or with a fresh memory (a new page).
+// The column counts are chosen so that the estate is about as wide as the free part of a desktop screen allows.
 import type { Relation, Thing } from '@atlas/protocol';
 import { bytesOf, clamp, hashStr, lastOf, num, str } from './util.ts';
 
@@ -14,6 +19,25 @@ export const PS = 120; // plot size, world units
 export const PITCH = 164; // plot grid pitch
 export const ALT = { ref: 1, mem: -26, handoff: 36 } as const;
 export type LinkType = keyof typeof ALT;
+
+/** room below the last row of plots for their labels (inside the place) */
+export const LABEL_LANE = 30;
+/** depth of a project place before the centre of its first plot row: the place's name sits in the first 50 */
+export const PLOT_Z0 = 110;
+/** landmark slots on the strip: width of a slot (glyph and label), depth between strip rows */
+export const LM_SLOT = 168;
+export const LM_ROW = 64;
+/** how far a landmark's glyph reaches back (up the screen) from its foot, in ground units */
+export const LM_REACH = 40;
+/** the glyph stands this far into its slot; its label starts right of it */
+export const LM_INSET = 22;
+/** the No project pad on the strip */
+const PAD_W = 150;
+/**
+ * the free part of a desktop screen, as ground width over depth (a 1200 × 880 px area seen at the estate's
+ * pitch): project places trade columns for rows while that lets the estate be drawn larger in such an area
+ */
+const TARGET_ASPECT = 1.22;
 
 const GAP = 12; // between places, between drives
 const DM = 6; // drive margin around its places
@@ -41,7 +65,10 @@ export interface MachineN extends Rect {
   landmarks: LandmarkN[];
   memories: Thing[];
   satellites: Thing[];
-  /** z of the dotted strip line and of the landmarks standing on it */
+  /** agents that belong to no project; they rest on the pad */
+  loose: AgentN[];
+  pad: Rect | null;
+  /** z of the dotted strip line and of the first row of landmarks standing on it */
   stripZ: number;
   appZ: number;
 }
@@ -68,7 +95,7 @@ export interface PlaceN extends Rect {
 }
 export interface PlotN {
   id: string;
-  /** null: a placeholder for a project that is referenced but not (yet) known */
+  /** null: a placeholder for a project that is referenced but not scanned yet */
   thing: Thing | null;
   name: string;
   place: PlaceN;
@@ -122,6 +149,8 @@ export interface LandmarkN {
   plot: PlotN | null;
   x: number;
   z: number;
+  /** ground width right of the glyph that is free for the label */
+  room: number;
 }
 export interface LinkN {
   id: string;
@@ -135,6 +164,8 @@ export interface LinkN {
   len: number[];
   k: number;
   label: string;
+  /** an agent and the project it sits on: the map shows that already, the line is not drawn */
+  own: boolean;
 }
 
 export type Where =
@@ -180,12 +211,16 @@ export class LayoutMemory {
     return ids.slice().sort((a, b) => o.at.get(a)! - o.at.get(b)!);
   }
 
-  /** grid slots: kept while the column count stays close to the ideal one; new ids take the lowest free slot. */
-  slots(key: string, ids: string[], idealCols: number): { cols: number; at: Map<string, number> } {
+  /**
+   * grid slots: kept while the column count stays close to the ideal one; new ids take the lowest free slot.
+   * A new grid is filled in the order of `rank` (most important first), so the order reflects the moment the
+   * grid was laid out and is not touched by later changes of state.
+   */
+  slots(key: string, ids: string[], idealCols: number, rank: (a: string, b: string) => number = cmpStr): { cols: number; at: Map<string, number> } {
     let g = this.grids.get(key);
     if (!g || Math.abs(g.cols - idealCols) >= 2) {
       g = { cols: idealCols, at: new Map() };
-      ids.slice().sort(cmpStr).forEach((id, i) => g!.at.set(id, i));
+      ids.slice().sort((a, b) => rank(a, b) || cmpStr(a, b)).forEach((id, i) => g!.at.set(id, i));
       this.grids.set(key, g);
       return g;
     }
@@ -193,12 +228,17 @@ export class LayoutMemory {
     for (const id of [...g.at.keys()]) if (!live.has(id)) g.at.delete(id);
     const used = new Set(g.at.values());
     let free = 0;
-    for (const id of ids.filter((x) => !g!.at.has(x)).sort(cmpStr)) {
+    for (const id of ids.filter((x) => !g!.at.has(x)).sort((a, b) => rank(a, b) || cmpStr(a, b))) {
       while (used.has(free)) free++;
       g.at.set(id, free);
       used.add(free);
     }
     return g;
+  }
+
+  /** the column count a grid has now, if it has been laid out */
+  cols(key: string): number | undefined {
+    return this.grids.get(key)?.cols;
   }
 
   /** a machine keeps its x as long as nothing on its left has grown into it */
@@ -231,9 +271,9 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
   const mkMachine = (id: string, thing: Thing | null, neutral: boolean): MachineN => {
     const m: MachineN = {
       id, thing, neutral,
-      name: neutral ? 'UNPLACED' : (thing?.name ?? slug(id)).toUpperCase(),
-      sub: neutral ? 'parent not found' : thing?.summary ?? str(thing?.attrs.host) ?? '',
-      drives: [], places: [], landmarks: [], memories: [], satellites: [],
+      name: neutral ? 'THIS MACHINE' : (thing?.name ?? slug(id)).toUpperCase(),
+      sub: neutral ? '' : thing?.summary ?? str(thing?.attrs.host) ?? '',
+      drives: [], places: [], landmarks: [], memories: [], satellites: [], loose: [], pad: null,
       x0: 0, x1: 0, z0: 0, z1: 0, stripZ: 0, appZ: 0,
     };
     machineMap.set(id, m);
@@ -241,7 +281,16 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
   };
   for (const t of thingList) if (t.kind === 'machine') mkMachine(t.id, t, false);
   const NEUTRAL = '~unplaced';
-  const neutral = () => machineMap.get(NEUTRAL) ?? mkMachine(NEUTRAL, null, true);
+  /**
+   * where things go whose machine is not known (yet): the local machine (agents run where the server runs),
+   * else the first machine; only an estate without machines gets a plain region of its own
+   */
+  const homeMachine = (() => {
+    const ms = [...machineMap.values()];
+    const local = ms.filter((m) => m.thing?.attrs.local === true).sort((a, b) => cmpStr(a.id, b.id))[0];
+    return local ?? ms.sort((a, b) => cmpStr(a.id, b.id))[0] ?? null;
+  })();
+  const neutral = () => homeMachine ?? machineMap.get(NEUTRAL) ?? mkMachine(NEUTRAL, null, true);
 
   /** the machine a thing lives on, following parents */
   const machineOf = (t: Thing): MachineN => {
@@ -250,6 +299,12 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
       if (cur.kind === 'machine') return machineMap.get(cur.id)!;
       cur = cur.parent ? things.get(cur.parent) : undefined;
     }
+    return neutral();
+  };
+  /** a project id that is not known yet often names its machine ("project:homeserver.puzzle-game") */
+  const machineHint = (id: string): MachineN => {
+    const s = slug(id).toLowerCase();
+    for (const m of machineMap.values()) if (!m.neutral && s.startsWith(slug(m.id).toLowerCase() + '.')) return m;
     return neutral();
   };
 
@@ -282,14 +337,18 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
   }
   /** projects that sit on no known place gather in one plain place per machine */
   const loosePlace = (m: MachineN) =>
-    placeMap.get('~loose:' + m.id) ?? mkPlace('~loose:' + m.id, null, m, null, 'projects', m.neutral ? 'not found' : 'other projects');
+    placeMap.get('~loose:' + m.id) ?? mkPlace('~loose:' + m.id, null, m, null, 'projects', 'other projects');
+  /** projects that are referenced (by an agent, an area) before their place has been scanned */
+  const unscannedPlace = (m: MachineN) =>
+    placeMap.get('~unscanned:' + m.id) ?? mkPlace('~unscanned:' + m.id, null, m, null, 'projects', 'not scanned yet');
 
   // ── plots ──
   const plotMap = new Map<string, PlotN>();
   const mkPlot = (id: string, thing: Thing | null, q: PlaceN): PlotN => {
     const last = thing ? lastOf(thing) : 0;
+    const hinted = slug(id), mslug = slug(q.machine.id) + '.';
     const p: PlotN = {
-      id, thing, name: thing?.name ?? slug(id), place: q, machine: q.machine,
+      id, thing, name: thing?.name ?? (hinted.toLowerCase().startsWith(mslug.toLowerCase()) ? hinted.slice(mslug.length) : hinted), place: q, machine: q.machine,
       x: 0, z: 0, row: 0, col: 0, tiles: [], agents: [], memories: [], landmarks: [], satellites: [],
       act: recency(now, last), last,
     };
@@ -307,7 +366,7 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
     if (!parent) return null;
     const p = plotMap.get(parent);
     if (p) return p;
-    if (parent.startsWith('project:') && !things.has(parent)) return mkPlot(parent, null, loosePlace(neutral()));
+    if (parent.startsWith('project:') && !things.has(parent)) return mkPlot(parent, null, unscannedPlace(machineHint(parent)));
     return null;
   };
 
@@ -338,14 +397,16 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
         const m = plot ? plot.machine : t.parent && machineMap.has(t.parent) ? machineMap.get(t.parent)! : t.parent ? machineOf(t) : neutral();
         const h = hashStr(t.id);
         const a: AgentN = { id: t.id, thing: t, plot, machine: m, area: null, ox: ((h & 255) / 255 - 0.5) * 50, oz: (((h >> 8) & 255) / 255 - 0.5) * 50 };
+        if (!plot) { a.ox *= (PAD_W - 40) / 50; a.oz *= 0.6; }
         agents.push(a);
-        plot?.agents.push(a);
+        if (plot) plot.agents.push(a);
+        else m.loose.push(a);
         break;
       }
       case 'app': case 'model': case 'knowledge': {
         const plot = kindOf(t.parent) === 'project' || t.parent?.startsWith('project:') ? plotFor(t.parent) : null;
         const m = plot ? plot.machine : machineOf(t);
-        const l: LandmarkN = { id: t.id, thing: t, kind: t.kind as LandmarkN['kind'], machine: m, plot, x: 0, z: 0 };
+        const l: LandmarkN = { id: t.id, thing: t, kind: t.kind as LandmarkN['kind'], machine: m, plot, x: 0, z: 0, room: 0 };
         landmarks.push(l);
         m.landmarks.push(l);
         plot?.landmarks.push(l);
@@ -385,10 +446,11 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
     return (B.attrs.local === true ? 1 : 0) - (A.attrs.local === true ? 1 : 0) || cmpStr(A.name, B.name);
   });
   if (machineMap.has(NEUTRAL)) machineIds.push(NEUTRAL);
+  const colsOf = chooseCols(machineIds.map((id) => machineMap.get(id)!), mem, folderKids);
   let cursor = 0;
   for (const id of machineIds) {
     const m = machineMap.get(id)!;
-    layoutMachine(m, mem.x('m:' + id, cursor), mem, now, areaKids, folderKids, tiles);
+    layoutMachine(m, mem.x('m:' + id, cursor), mem, now, areaKids, folderKids, tiles, colsOf);
     cursor = m.x1 + MACHINE_GAP;
   }
 
@@ -439,16 +501,94 @@ export function buildScene(thingList: Thing[], relations: Relation[], mem: Layou
   return scene;
 }
 
+/** what matters to the owner, first: someone waiting, then agents at work, then recent activity */
+export function plotRank(p: PlotN): [number, number, number] {
+  let waiting = 0, running = 0;
+  for (const a of p.agents) {
+    const st = a.thing.state;
+    if (st === 'waiting') waiting++;
+    else if (st === 'running' || st === 'starting') running++;
+  }
+  return [waiting ? 1 : 0, running, p.last];
+}
+const cmpRank = (A: [number, number, number], B: [number, number, number]) => B[0] - A[0] || B[1] - A[1] || B[2] - A[2];
+
+const filesWidth = (q: PlaceN, folderKids: Map<PlaceN, Thing[]>) => {
+  const gb = num(q.thing?.attrs.sizeGb) ?? (folderKids.get(q) ?? []).reduce((s, f) => s + bytesOf(f) / 1e9, 0);
+  return 160 + 20 * Math.round(clamp(Math.log10(gb + 1), 0, 4) * 1.3);
+};
+const placeWidth = (cols: number) => 208 + (cols - 1) * PITCH;
+/** room at the left end of the strip: the No project pad if any, and the word "apps" */
+const padRoom = (m: MachineN) => (m.loose.length ? PAD_W + 12 : 0) + (m.landmarks.length ? 40 : 0);
+/** the strip holds its landmarks in two rows at most: a machine is at least that wide */
+const stripWidth = (m: MachineN) => padRoom(m) + Math.max(1, Math.ceil(m.landmarks.length / 2)) * LM_SLOT;
+
+/**
+ * Column counts for the project places. Each starts a little wider than square; while the estate would be drawn
+ * larger in a desktop's free area, the place whose narrowing helps most gives up a column (never becoming
+ * taller than wide). Grids that exist keep their column count unless the ideal one moves by two (LayoutMemory).
+ */
+function chooseCols(machines: MachineN[], mem: LayoutMemory, folderKids: Map<PlaceN, Thing[]>): Map<string, number> {
+  const cols = new Map<string, number>();
+  const places = new Map<string, PlaceN>();
+  for (const m of machines) for (const q of m.places) {
+    if (q.kind !== 'projects') continue;
+    const n = q.plots.length;
+    places.set(q.id, q);
+    cols.set(q.id, n <= 1 ? 1 : clamp(Math.ceil(Math.sqrt(n * 1.8)), 2, 8));
+  }
+  const live = (q: PlaceN) => {
+    const ideal = cols.get(q.id)!, had = mem.cols('plots:' + q.id);
+    return had !== undefined && Math.abs(had - ideal) < 2 ? had : ideal;
+  };
+  const size = (m: MachineN) => {
+    let back = 0, front = 0, rows = 1, hasBack = false;
+    for (const q of m.places) {
+      if (q.kind === 'files') { back += filesWidth(q, folderKids) + GAP + 2 * DM; hasBack = true; continue; }
+      const c = live(q);
+      front += placeWidth(c) + GAP + 2 * DM;
+      rows = Math.max(rows, Math.ceil(q.plots.length / c));
+    }
+    const w = Math.max(back, front, stripWidth(m), 360) + 2 * MT;
+    const per = Math.max(1, Math.floor((w - 2 * MT - padRoom(m)) / LM_SLOT));
+    const lmRows = Math.max(1, Math.ceil(m.landmarks.length / per));
+    const d = (hasBack ? -BACK_TOP : 0) + 2 * MT + FRONT_PLACE_Z0 + rows * PITCH + LABEL_LANE + 22 + LM_REACH + (lmRows - 1) * LM_ROW + 36;
+    return { w, d };
+  };
+  const total = () => {
+    let W = -MACHINE_GAP, D = 0;
+    for (const m of machines) { const s = size(m); W += s.w + MACHINE_GAP; D = Math.max(D, s.d); }
+    return { W, D };
+  };
+  // the estate is fitted into a free area of TARGET_ASPECT: what has to fit is the larger of W and D·aspect
+  const span = () => { const t = total(); return Math.max(t.W, t.D * TARGET_ASPECT); };
+  for (let guard = 0; guard < 64; guard++) {
+    const now = span();
+    let best: { id: string; s: number } | null = null;
+    for (const [id, c] of cols) {
+      const n = places.get(id)!.plots.length, c2 = c - 1;
+      if (c2 < 1 || Math.ceil(n / c2) > c2 + 1) continue;
+      cols.set(id, c2);
+      const s = span();
+      cols.set(id, c);
+      if (s < now - 1 && (!best || s < best.s)) best = { id, s };
+    }
+    if (!best) break;
+    cols.set(best.id, cols.get(best.id)! - 1);
+  }
+  return cols;
+}
+
 function layoutMachine(
   m: MachineN, x0: number, mem: LayoutMemory, now: number,
-  areaKids: Map<PlotN, Thing[]>, folderKids: Map<PlaceN, Thing[]>, tiles: TileN[],
+  areaKids: Map<PlotN, Thing[]>, folderKids: Map<PlaceN, Thing[]>, tiles: TileN[], colsOf: Map<string, number>,
 ) {
   // sizes first
   for (const q of m.places) {
     if (q.kind === 'projects') {
       const ids = q.plots.map((p) => p.id);
-      const ideal = clamp(Math.ceil(Math.sqrt(ids.length * 1.8)), 2, 8);
-      const g = mem.slots('plots:' + q.id, ids, ideal);
+      const byId = new Map(q.plots.map((p) => [p.id, plotRank(p)]));
+      const g = mem.slots('plots:' + q.id, ids, colsOf.get(q.id) ?? 2, (a, b) => cmpRank(byId.get(a)!, byId.get(b)!));
       q.cols = g.cols;
       let maxSlot = 0;
       for (const p of q.plots) {
@@ -458,11 +598,10 @@ function layoutMachine(
         maxSlot = Math.max(maxSlot, s);
       }
       q.rows = q.plots.length ? Math.floor(maxSlot / g.cols) + 1 : 1;
-      q.x1 = 208 + (q.cols - 1) * PITCH;
-      q.z1 = PITCH * q.rows;
+      q.x1 = placeWidth(q.cols);
+      q.z1 = PLOT_Z0 + PS / 2 + (q.rows - 1) * PITCH + 14 + LABEL_LANE;
     } else {
-      const gb = num(q.thing?.attrs.sizeGb) ?? (folderKids.get(q) ?? []).reduce((s, f) => s + bytesOf(f) / 1e9, 0);
-      q.x1 = 160 + 20 * Math.round(clamp(Math.log10(gb + 1), 0, 4) * 1.3);
+      q.x1 = filesWidth(q, folderKids);
       q.z1 = BACK_PLACE_Z1 - BACK_PLACE_Z0;
     }
   }
@@ -533,37 +672,64 @@ function layoutMachine(
     }
   }
   m.x0 = x0;
-  m.x1 = Math.max(bx, fx, x0 + 360) - GAP + MT;
+  m.x1 = Math.max(bx - GAP, fx - GAP, x0 + MT + stripWidth(m), x0 + 360 - MT) + MT;
   m.z0 = hasBack ? BACK_TOP - MT : -MT;
+  // below the label lane: the strip line, then the landmarks, whose glyphs reach back to the line at most
   m.stripZ = driveBottom + 14;
-  m.appZ = driveBottom + 44;
-  m.z1 = driveBottom + 78;
+  m.appZ = m.stripZ + LM_REACH;
 
   // plots and their tiles
   for (const q of m.places) {
     for (const p of q.plots) {
       p.x = q.x0 + 104 + p.col * PITCH;
-      p.z = q.z0 + 90 + p.row * PITCH;
+      p.z = q.z0 + PLOT_Z0 + p.row * PITCH;
       buildAreaTiles(p, areaKids.get(p) ?? [], mem, now, tiles);
     }
     if (q.kind === 'files') buildFolderTiles(q, folderKids.get(q) ?? [], mem, now, tiles);
   }
 
-  // landmarks on the strip: an app stands in front of its project, the rest fill in from the right
+  // the No project pad sits at the left end of the strip
+  const sx0 = m.x0 + MT, sx1 = m.x1 - MT;
+  m.pad = m.loose.length ? { x0: sx0 + 4, x1: sx0 + PAD_W, z0: m.stripZ + 8, z1: m.appZ + 26 } : null;
+
+  // landmarks stand in slots on the strip, filled from the right; an app takes the free slot nearest to the
+  // front of its project. Each slot holds the glyph and its label, so labels on the strip never meet.
   const order = mem.order('landmarks:' + m.id, m.landmarks.map((l) => l.id), (a, b) => {
     const rank = (id: string) => ['app', 'model', 'knowledge'].indexOf(m.landmarks.find((l) => l.id === id)!.kind);
     return rank(a) - rank(b) || cmpStr(a, b);
   });
   const lms = order.map((id) => m.landmarks.find((l) => l.id === id)!);
-  const SPACE = 128;
-  let right = m.x1 - 70;
+  const per = Math.max(1, Math.floor((sx1 - sx0 - padRoom(m)) / LM_SLOT));
+  const rows = Math.max(1, Math.ceil(lms.length / per));
+  const taken = new Set<number>();
+  const slotX = (i: number) => sx1 - (i % per + 1) * LM_SLOT + LM_INSET;
+  const put = (l: LandmarkN, i: number) => {
+    taken.add(i);
+    l.x = slotX(i);
+    l.z = m.appZ + Math.floor(i / per) * LM_ROW;
+    l.room = LM_SLOT - LM_INSET * 2;
+  };
   for (const l of lms) {
-    l.z = m.appZ;
-    if (l.plot && l.plot.machine === m) l.x = l.plot.x + 40;
-    else { l.x = right; right -= SPACE; }
+    if (!l.plot || l.plot.machine !== m) continue;
+    let best = -1, bd = Infinity;
+    for (let i = 0; i < per; i++) if (!taken.has(i) && Math.abs(slotX(i) - l.plot.x - 40) < bd) { bd = Math.abs(slotX(i) - l.plot.x - 40); best = i; }
+    if (best >= 0) put(l, best);
   }
-  const sorted = lms.slice().sort((a, b) => a.x - b.x || order.indexOf(a.id) - order.indexOf(b.id));
-  for (let i = 1; i < sorted.length; i++) if (sorted[i].x - sorted[i - 1].x < SPACE) sorted[i].x = sorted[i - 1].x + SPACE;
+  let next = 0;
+  for (const l of lms) {
+    if (l.room) continue;
+    while (taken.has(next)) next++;
+    put(l, next);
+  }
+  m.z1 = m.appZ + (rows - 1) * LM_ROW + 36;
+}
+
+/** where an agent rests when it is not over an area: over its plot, or on its machine's No project pad */
+export function restOf(a: AgentN): { x: number; z: number } {
+  if (a.plot) return { x: a.plot.x + a.ox, z: a.plot.z + a.oz };
+  const p = a.machine.pad;
+  if (p) return { x: (p.x0 + p.x1) / 2 + a.ox, z: (p.z0 + p.z1) / 2 + a.oz };
+  return { x: (a.machine.x0 + a.machine.x1) / 2 + a.ox, z: (a.machine.z0 + a.machine.z1) / 2 + a.oz };
 }
 
 function buildAreaTiles(p: PlotN, areas: Thing[], mem: LayoutMemory, now: number, out: TileN[]) {
@@ -669,8 +835,8 @@ export function anchorOf(scene: Scene, id: string): P3 | null {
     case 'agent': {
       const a = w.a, t = a.area;
       if (t) return { x: t.cx, y: t.h + 18, z: t.cz };
-      if (a.plot) return { x: a.plot.x + a.ox, y: 26, z: a.plot.z + a.oz };
-      return { x: (a.machine.x0 + a.machine.x1) / 2 + a.ox, y: 40, z: (a.machine.z0 + a.machine.z1) / 2 + a.oz };
+      const r = restOf(a);
+      return { x: r.x, y: 26, z: r.z };
     }
     case 'kid': return { x: w.t.cx, y: w.t.h, z: w.t.cz };
   }
@@ -695,7 +861,7 @@ export function lengths(pts: P3[]): number[] {
 }
 
 function laneZ(p: PlotN, dir: number): number {
-  const q = p.place, top = q.z0 + 90 + p.row * PITCH - PS / 2;
+  const q = p.place, top = q.z0 + PLOT_Z0 + p.row * PITCH - PS / 2;
   if (dir > 0) return p.row === q.rows - 1 ? top + PS + 7 : top + PS + (PITCH - PS) / 2;
   return p.row === 0 ? top - 10 : top - (PITCH - PS) / 2;
 }
@@ -737,6 +903,7 @@ function buildLinks(scene: Scene, relations: Relation[]): LinkN[] {
     const k = (hashStr(rel.id) + n * 3) % 7;
     const label = str(rel.attrs?.label) ?? (rel.evidence ? rel.evidence.split(/[·(]/)[0].trim() : rel.kind);
     const wa = scene.where.get(a)!, wb = scene.where.get(b)!;
+    const own = (wa.k === 'agent' && wa.a.plot?.id === b) || (wb.k === 'agent' && wb.a.plot?.id === a);
     let pts: P3[] | null = null;
     if (wa.k === 'agent' || wb.k === 'agent') pts = null;
     else if (wa.k === 'plot' && wb.k === 'plot') pts = routePlots(wa.p, wb.p, ALT[type], k);
@@ -745,7 +912,7 @@ function buildLinks(scene: Scene, relations: Relation[]): LinkN[] {
       const d = Math.hypot(B.x - A.x, B.z - A.z);
       pts = arcPts(A, B, type === 'mem' ? -(14 + d * 0.08) : 30 + d * 0.2);
     }
-    out.push({ id: rel.id, rel, a, b, type, pts, len: pts ? lengths(pts) : [], k, label });
+    out.push({ id: rel.id, rel, a, b, type, pts, len: pts ? lengths(pts) : [], k, label, own });
   }
   return out;
 }

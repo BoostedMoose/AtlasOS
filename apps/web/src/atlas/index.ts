@@ -15,6 +15,7 @@ export const createAtlas: CreateAtlas = (canvas, labels) => {
     setData: (things, relations) => r.setData(things, relations),
     pulse: (event) => r.pulse(event),
     focus: (thing) => r.focus(thing),
+    highlight: (thing) => r.highlight(thing),
     setLayers: (layers) => r.setLayers(layers),
     on: ((event: 'select' | 'zoom', fn: (...args: never[]) => void) => {
       if (event === 'select') selectFns.push(fn as (thing: string | null) => void);

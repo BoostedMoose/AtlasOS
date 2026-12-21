@@ -8,7 +8,11 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import type { ChatResult, LocalModel, LocalModelInfo } from '../../kernel/services.ts';
 import { chatRequest, health, LocalModelError, normalizeBaseUrl, probe, shortModelName } from './client.ts';
 import type { ProbeResult, ServerKind } from './client.ts';
+import { createClaudeChat } from './claude.ts';
+import { extractJson } from './claudemap.ts';
 
+/** utility jobs that opted into the Claude fallback may run on Claude at most this often per hour */
+export const UTILITY_CLAUDE_PER_HOUR = 20;
 const POLL_MS = 10_000;
 const PROBE_MS = 5 * 60_000;
 /** a request after this much quiet time is sent to keep the weights hot */
@@ -190,6 +194,33 @@ function create(ctx: ModuleContext) {
     }
   }
 
+  // ── Claude standing in ──
+  const claude = createClaudeChat({ config: ctx.config, log: ctx.log, cwd: () => ctx.dataDir() });
+  const claudeRuns: number[] = [];
+
+  async function utilityOnClaude(prompt: string, opts: { system?: string; maxTokens?: number; json?: boolean }): Promise<string | null> {
+    if (ctx.config.value.core.fallback !== 'claude') return null;
+    const hourAgo = Date.now() - 3_600_000;
+    while (claudeRuns.length && claudeRuns[0]! < hourAgo) claudeRuns.shift();
+    if (claudeRuns.length >= UTILITY_CLAUDE_PER_HOUR) {
+      ctx.log.info(`utility job skipped: ${UTILITY_CLAUDE_PER_HOUR} jobs ran on Claude in the last hour`);
+      return null;
+    }
+    const r = await claude.ready();
+    if (!r.ok) return null;
+    claudeRuns.push(Date.now());
+    const system = [opts.system ?? '', opts.json ? 'Answer with one JSON object and nothing else.' : ''].filter(Boolean).join('\n\n');
+    try {
+      const res = await claude.chat({ messages: [...(system ? [{ role: 'system' as const, content: system }] : []), { role: 'user' as const, content: prompt }], maxTokens: opts.maxTokens ?? 600, purpose: 'utility' });
+      ctx.log.info(`utility job ran on Claude (${claudeRuns.length} this hour)`);
+      if (!res.content) return null;
+      return opts.json ? extractJson(res.content) : res.content;
+    } catch (e) {
+      ctx.log.warn(`utility job on Claude failed: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
   const service: LocalModel = {
     available,
     chat,
@@ -198,23 +229,26 @@ function create(ctx: ModuleContext) {
       tokensPerSec: st.tokensPerSec, vramGb: st.vramGb,
     }),
     async utility(prompt, opts = {}) {
-      if (!available()) return null;
-      try {
-        const messages = [
-          ...(opts.system ? [{ role: 'system' as const, content: opts.system }] : []),
-          { role: 'user' as const, content: prompt },
-        ];
-        const res = await chat({ messages, maxTokens: opts.maxTokens ?? 600, temperature: 0.2, think: false, json: opts.json, purpose: 'utility' });
-        return res.content || null;
-      } catch (e) {
-        ctx.log.warn(`utility job failed: ${(e as Error).message}`);
-        return null;
+      if (available()) {
+        try {
+          const messages = [
+            ...(opts.system ? [{ role: 'system' as const, content: opts.system }] : []),
+            { role: 'user' as const, content: prompt },
+          ];
+          const res = await chat({ messages, maxTokens: opts.maxTokens ?? 600, temperature: 0.2, think: false, json: opts.json, purpose: 'utility' });
+          if (res.content) return res.content;
+        } catch (e) {
+          ctx.log.warn(`utility job failed: ${(e as Error).message}`);
+        }
       }
+      return opts.fallback ? utilityOnClaude(prompt, opts) : null;
     },
+    claudeChat: (req) => claude.chat(req),
+    claudeReady: () => claude.ready(),
   };
 
   const timer = setInterval(() => void check(), POLL_MS);
-  ctx.onStop(() => clearInterval(timer));
+  ctx.onStop(() => { clearInterval(timer); claude.stop(); });
   ctx.config.onChange((_c, changed) => { if (changed.includes('providers') || changed.includes('machine')) void check(true); });
 
   return { service, st, check, whyNot, modelName, contextTokens, show };

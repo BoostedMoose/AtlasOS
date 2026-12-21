@@ -1,5 +1,6 @@
-// Core: the resident agent. A standing conversation with the owner on the local model; its tools are the
-// server's actions (audience core), every call is shown as a CoreMessage and the map follows.
+// Core: the resident agent. A standing conversation with the owner on the local model (or on Claude while
+// the local model cannot answer, when the settings allow it); its tools are the server's actions (audience
+// core), every call is shown as a CoreMessage and the map follows.
 import type { CoreMessage, Json } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
@@ -18,8 +19,15 @@ const HISTORY_CAP_TOKENS = 8000;
 /** room kept free for the digest, the owner's message, this run's tool results and the answer */
 const RESERVE_TOKENS = 8000;
 
+/** context assumed for Claude when budgeting history (the history cap is far below it anyway) */
+const CLAUDE_CONTEXT_TOKENS = 200_000;
+
+type Via = 'local' | 'claude';
 interface Turn { seq: number; msg: ChatMessage }
-interface Toolset { key: string; tools: ChatTool[]; names: ToolNames; knowledge: boolean; system: string; fixedTokens: number }
+interface Toolset { key: string; tools: ChatTool[]; names: ToolNames; knowledge: boolean; system: string; systemClaude: string; fixedTokens: number }
+/** why the local model cannot answer now */
+type LocalDown = { kind: 'missing' } | { kind: 'gpu'; app: string } | { kind: 'off' } | { kind: 'down'; where: string; detail: string };
+type Route = { via: 'local' } | { via: 'claude'; configured: boolean; down?: LocalDown } | { via: 'none'; text: string };
 
 const ATTENTION_LABEL: Record<string, [string, string]> = {
   permission: ['Freigabe nötig', 'Approval needed'],
@@ -51,14 +59,14 @@ function createCore(ctx: ModuleContext) {
   }
 
   /** A Core text message that is written piece by piece. */
-  function writer() {
+  function writer(via: Via) {
     let msg: CoreMessage | undefined;
     let last = 0;
     let timer: NodeJS.Timeout | undefined;
     const flush = () => { clearTimeout(timer); timer = undefined; last = Date.now(); if (msg) store.core({ ...msg }); };
     return {
       delta(t: string) {
-        msg ??= { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false };
+        msg ??= { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false, via };
         msg.text += t;
         if (!msg.text.trim()) return;
         if (Date.now() - last >= STREAM_EVERY_MS) flush();
@@ -67,7 +75,7 @@ function createCore(ctx: ModuleContext) {
       finish(text?: string) {
         clearTimeout(timer);
         if (text !== undefined) {
-          if (!msg && text.trim()) msg = { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false };
+          if (!msg && text.trim()) msg = { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false, via };
           if (msg) msg.text = text;
         }
         if (!msg) return;
@@ -81,7 +89,7 @@ function createCore(ctx: ModuleContext) {
     };
   }
 
-  const coreLine = (text: string) => post({ id: newId('cm'), role: 'core', text, ts: Date.now(), done: true });
+  const coreLine = (text: string, extra: Partial<CoreMessage> = {}) => post({ id: newId('cm'), role: 'core', text, ts: Date.now(), done: true, ...extra });
 
   // ── history ──
 
@@ -102,7 +110,7 @@ function createCore(ctx: ModuleContext) {
   }
 
   /** Keep the history within budget: older turns are summarised (by a utility job) and removed. */
-  async function compact(lm: LocalModel, budget: number, force = false) {
+  async function compact(lm: LocalModel, budget: number, force = false, onClaude = false) {
     const turns = loadTurns();
     const total = turns.reduce((s, t) => s + turnTokens(t), 0);
     if (!force && total <= budget) return;
@@ -123,6 +131,8 @@ function createCore(ctx: ModuleContext) {
       {
         system: 'You summarise the earlier part of a conversation between the owner and Core, the assistant of the AtlasOS control center. At most 10 short bullet points. Keep what may matter later: what the owner asked for and prefers, what was done (actions, session ids, projects, times), open questions. No preamble.',
         maxTokens: 500,
+        // while Core itself runs on Claude, its summary may too
+        fallback: onClaude,
       },
     );
     db.tx(() => {
@@ -161,8 +171,9 @@ function createCore(ctx: ModuleContext) {
     list.sort((a, b) => a.function.name.localeCompare(b.function.name));
     const knowledge = list.some((t) => names.action(t.function.name) === 'knowledge.search');
     const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone });
+    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, engine: 'claude' });
     const fixedTokens = estimateTokens(system + JSON.stringify(list));
-    toolset = { key, tools: list, names, knowledge, system, fixedTokens };
+    toolset = { key, tools: list, names, knowledge, system, systemClaude, fixedTokens };
     ctx.log.info(`${list.length} tools, about ${estimateTokens(JSON.stringify(list))} tokens for the tool list, ${estimateTokens(system)} for the system prompt`);
     return toolset;
   }
@@ -211,31 +222,78 @@ function createCore(ctx: ModuleContext) {
   let generation = 0;
   let chain: Promise<void> = Promise.resolve();
 
-  function unavailable(lm: LocalModel | undefined): string {
-    const info = lm?.info?.();
+  function localDown(lm: LocalModel | undefined): LocalDown {
+    if (!lm) return { kind: 'missing' };
+    const info = lm.info?.();
     const holder = ctx.use('supervisor')?.gpuHolder();
-    const holderName = holder ? store.things.get(holder)?.name ?? holder.replace(/^app:/, '') : '';
-    const gpu = !!info?.up && !!holder && /holds the GPU/.test(info.reason ?? '');
-    const fallback = ctx.config.value.core.fallback === 'claude' && ctx.config.value.providers.claude.enabled;
-    // Seam for the Claude fallback (config.core.fallback = "claude"): Core would run on Claude through the
-    // agent runtime here while the GPU is taken. It is not built; the owner is told so.
-    const note = fallback ? say(' Ein Ausweichen auf Claude ist noch nicht eingebaut.', ' Falling back to Claude is not built yet.') : '';
-    if (!lm) return say('Core ist nicht verfügbar: das Modul für das lokale Modell ist nicht geladen.', 'Core is unavailable: the local model module is not loaded.') + note;
-    if (gpu) {
-      return say(
-        `Core ist gerade nicht verfügbar, weil ${holderName} die GPU belegt. Sobald ${holderName} beendet ist, bin ich wieder da; bis dahin geht alles von Hand.`,
-        `Core is unavailable while ${holderName} holds the GPU. Once ${holderName} is stopped I am back; until then everything works by hand.`,
-      ) + note;
-    }
-    if (!ctx.config.value.providers.local.enabled) {
-      return say('Core ist nicht verfügbar: das lokale Modell ist in den Einstellungen ausgeschaltet (Providers → Local).', 'Core is unavailable: the local model is switched off in the settings (Providers → Local).') + note;
-    }
+    if (info?.up && holder && /holds the GPU/.test(info.reason ?? '')) return { kind: 'gpu', app: store.things.get(holder)?.name ?? holder.replace(/^app:/, '') };
+    if (!ctx.config.value.providers.local.enabled) return { kind: 'off' };
     const where = info?.baseUrl ?? ctx.config.value.providers.local.baseUrl;
-    const detail = info?.reason && !/^(Nothing answers|No answer)/.test(info.reason) ? ` (${info.reason})` : '';
-    return say(
-      `Core ist nicht verfügbar: das lokale Modell unter ${where} antwortet nicht${detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Local prüft es.`,
-      `Core is unavailable: the local model at ${where} does not answer${detail}. As soon as it runs again I am back; "Test" in Settings → Local checks it.`,
-    ) + note;
+    return { kind: 'down', where, detail: info?.reason && !/^(Nothing answers|No answer)/.test(info.reason) ? ` (${info.reason})` : '' };
+  }
+
+  /** Plain words for the owner when Core cannot answer at all; `claude` says why Claude cannot stand in. */
+  function unavailable(lm: LocalModel | undefined, claude?: { reason?: string; offline?: boolean }): string {
+    const d = localDown(lm);
+    const local = d.kind === 'missing'
+      ? say('Core ist nicht verfügbar: das Modul für das lokale Modell ist nicht geladen.', 'Core is unavailable: the local model module is not loaded.')
+      : d.kind === 'gpu'
+        ? say(`Core ist gerade nicht verfügbar, weil ${d.app} die GPU belegt; sobald ${d.app} beendet ist, bin ich wieder da.`, `Core is unavailable while ${d.app} holds the GPU; once ${d.app} is stopped I am back.`)
+        : d.kind === 'off'
+          ? say('Core ist nicht verfügbar: das lokale Modell ist in den Einstellungen ausgeschaltet (Providers → Local).', 'Core is unavailable: the local model is switched off in the settings (Providers → Local).')
+          : say(
+            `Core ist nicht verfügbar: das lokale Modell unter ${d.where} antwortet nicht${d.detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Local prüft es.`,
+            `Core is unavailable: the local model at ${d.where} does not answer${d.detail}. As soon as it runs again I am back; "Test" in Settings → Local checks it.`,
+          );
+    const why = !claude
+      ? ''
+      : claude.offline
+        ? say(' Claude kann nicht einspringen: es gibt keine Netzverbindung.', ' Claude cannot stand in: there is no network connection.')
+        : !ctx.config.value.providers.claude.enabled
+          ? say(' Claude kann nicht einspringen: es ist in den Einstellungen ausgeschaltet (Providers → Claude).', ' Claude cannot stand in: it is switched off in the settings (Providers → Claude).')
+          : /not found/i.test(claude.reason ?? '')
+            ? say(' Claude kann nicht einspringen: Claude Code wurde nicht gefunden (Einstellungen → Providers → Claude).', ' Claude cannot stand in: Claude Code was not found (Settings → Providers → Claude).')
+            : claude.reason ? say(` Claude kann nicht einspringen: ${claude.reason}`, ` Claude cannot stand in: ${claude.reason}`) : '';
+    return `${local}${why} ${say('Die Oberfläche funktioniert weiter von Hand.', 'The interface still works by hand.')}`;
+  }
+
+  async function route(lm: LocalModel | undefined): Promise<Route> {
+    const cfg = ctx.config.value.core;
+    const localOk = !!lm?.available();
+    const wantClaude = cfg.provider === 'claude';
+    if (!wantClaude && localOk) return { via: 'local' };
+    if (lm?.claudeChat && lm.claudeReady && (wantClaude || cfg.fallback === 'claude')) {
+      const r = await lm.claudeReady();
+      if (r.ok) return wantClaude ? { via: 'claude', configured: true } : { via: 'claude', configured: false, down: localDown(lm) };
+      if (localOk) return { via: 'local' };
+      return { via: 'none', text: unavailable(lm, r) };
+    }
+    if (localOk) return { via: 'local' };
+    return { via: 'none', text: unavailable(lm) };
+  }
+
+  const getVia = () => db.get<{ value: string }>("SELECT value FROM core_state WHERE key = 'via'")?.value as Via | undefined;
+  const setVia = (v: Via) => db.run("INSERT INTO core_state (key, value) VALUES ('via', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", v);
+
+  /** One quiet line when Core moves between the local model and Claude. */
+  function announce(r: Exclude<Route, { via: 'none' }>) {
+    const before = getVia();
+    if (before === r.via) return;
+    setVia(r.via);
+    if (r.via === 'local') {
+      if (before) coreLine(say('Core läuft wieder auf dem lokalen Modell.', 'Core is back on the local model.'), { via: 'local', notice: true });
+      return;
+    }
+    const model = ctx.config.value.core.fallbackModel || 'haiku';
+    const d = r.down;
+    const text = r.configured
+      ? say(`Core läuft auf Claude (${model}), wie in den Einstellungen gewählt.`, `Core runs on Claude (${model}), as chosen in the settings.`)
+      : d?.kind === 'gpu'
+        ? say(`Core läuft jetzt auf Claude (${model}), weil ${d.app} die GPU belegt.`, `Core now runs on Claude (${model}) because ${d.app} holds the GPU.`)
+        : d?.kind === 'off'
+          ? say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell ausgeschaltet ist.`, `Core now runs on Claude (${model}) because the local model is switched off.`)
+          : say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell nicht antwortet.`, `Core now runs on Claude (${model}) because the local model does not answer.`);
+    coreLine(text, { via: 'claude', notice: true });
   }
 
   function buildDigest(): string {
@@ -272,16 +330,26 @@ function createCore(ctx: ModuleContext) {
   async function run(text: string, gen: number) {
     if (gen !== generation) return;
     const lm = ctx.use('localModel');
-    if (!lm || !lm.available()) { coreLine(unavailable(lm)); return; }
     const abort = new AbortController();
     current = abort;
+    const r = await route(lm);
+    if (r.via === 'none' || !lm) {
+      if (current === abort) current = undefined;
+      coreLine(r.via === 'none' ? r.text : unavailable(lm));
+      return;
+    }
+    if (gen !== generation || abort.signal.aborted) { if (current === abort) current = undefined; return; }
+    announce(r);
+    const via: Via = r.via;
+    const onClaude = via === 'claude';
+    const chat = onClaude ? lm.claudeChat!.bind(lm) : lm.chat.bind(lm);
     const started = Date.now();
-    const out = writer();
+    const out = writer(via);
     try {
       const ts = tools();
-      const contextTokens = lm.info?.().contextTokens ?? ctx.config.value.providers.local.contextTokens;
+      const contextTokens = onClaude ? CLAUDE_CONTEXT_TOKENS : lm.info?.().contextTokens ?? ctx.config.value.providers.local.contextTokens;
       const budget = Math.max(1500, Math.min(HISTORY_CAP_TOKENS, contextTokens - ts.fixedTokens - RESERVE_TOKENS));
-      await compact(lm, budget);
+      await compact(lm, budget, false, onClaude);
       await refreshLists();
       const userSeq = addTurn({ role: 'user', content: text });
       const live = buildDigest();
@@ -292,7 +360,7 @@ function createCore(ctx: ModuleContext) {
 
       const messages = (): ChatMessage[] => {
         const summary = getSummary();
-        const msgs: ChatMessage[] = [{ role: 'system', content: ts.system }];
+        const msgs: ChatMessage[] = [{ role: 'system', content: onClaude ? ts.systemClaude : ts.system }];
         if (summary) msgs.push({ role: 'user', content: `(Summary of our earlier conversation)\n${summary}` }, { role: 'assistant', content: say('Verstanden.', 'Understood.') });
         for (const t of loadTurns()) {
           msgs.push(t.seq === userSeq ? { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${text}` } : t.msg);
@@ -307,7 +375,7 @@ function createCore(ctx: ModuleContext) {
         try {
           const msgs = messages();
           if (last) msgs.push({ role: 'user', content: say('(Keine weiteren Werkzeuge. Sag kurz, was du getan hast und was offen ist.)', '(No more tools. Say briefly what you did and what is still open.)') });
-          res = await lm.chat({
+          res = await chat({
             messages: msgs, tools: last ? undefined : ts.tools, maxTokens: MAX_OUTPUT, temperature: 0.3, think: false,
             signal: abort.signal, onDelta: (d) => out.delta(d), purpose: 'core',
           });
@@ -316,14 +384,14 @@ function createCore(ctx: ModuleContext) {
           if (err.code === 'context' && !retried) {
             retried = true;
             out.finish('');
-            await compact(lm, budget, true);
+            await compact(lm, budget, true, onClaude);
             step--;
             continue;
           }
           throw e;
         }
 
-        ctx.log.info(`step ${step + 1}: ${res.usage.promptTokens} prompt tokens (${res.usage.cachedTokens ?? '?'} cached), ${res.usage.completionTokens} written, ${res.seconds ?? '?'} s${res.toolCalls.length ? `, calls ${res.toolCalls.map((c) => c.name).join(' ')}` : ''}`);
+        ctx.log.info(`step ${step + 1} (${via}): ${res.usage.promptTokens} prompt tokens (${res.usage.cachedTokens ?? '?'} cached), ${res.usage.completionTokens} written, ${res.seconds ?? '?'} s${res.toolCalls.length ? `, calls ${res.toolCalls.map((c) => c.name).join(' ')}` : ''}`);
         const calls = last ? [] : res.toolCalls;
         const content = res.content + (res.finishReason === 'length' && !calls.length ? ' …' : '');
         out.finish(content);
@@ -345,11 +413,11 @@ function createCore(ctx: ModuleContext) {
               content = JSON.stringify({ error: call.error });
             } else if (!action) {
               content = JSON.stringify({ error: unknownTool(call.name) });
-              post({ id: newId('cm'), role: 'action', text: label(call.name, call.arguments), ts: Date.now(), done: true, action: { name: call.name, params: call.arguments, ok: false } });
+              post({ id: newId('cm'), role: 'action', text: label(call.name, call.arguments), ts: Date.now(), done: true, via, action: { name: call.name, params: call.arguments, ok: false } });
             } else if (done.has(key)) {
               content = JSON.stringify({ note: 'You already made this exact call in this turn; its result is below. Do not repeat it.', result: done.get(key)! });
             } else {
-              const msg: CoreMessage = { id: newId('cm'), role: 'action', text: label(action, call.arguments), ts: Date.now(), done: false, action: { name: action, params: call.arguments } };
+              const msg: CoreMessage = { id: newId('cm'), role: 'action', text: label(action, call.arguments), ts: Date.now(), done: false, via, action: { name: action, params: call.arguments } };
               store.core(msg);
               const r = await execute(action, call.arguments);
               post({ ...msg, done: true, action: { ...msg.action!, ok: r.ok }, text: r.ok ? msg.text : `${msg.text} — ${r.error}` });
@@ -367,16 +435,26 @@ function createCore(ctx: ModuleContext) {
         }
         if (!calls.length) break;
       }
-      ctx.log.info(`answered in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      ctx.log.info(`answered in ${((Date.now() - started) / 1000).toFixed(1)} s (${via})`);
     } catch (e) {
       const err = e as Error & { code?: string };
       if (err.code === 'aborted' || abort.signal.aborted) {
         out.finish();
-        coreLine(say('Angehalten.', 'Stopped.'));
+        coreLine(say('Angehalten.', 'Stopped.'), { via });
+      } else if (onClaude && err.code === 'offline' && !lm.available()) {
+        out.finish();
+        coreLine(unavailable(lm, { offline: true }), { via });
+      } else if (onClaude && err.code === 'limit') {
+        out.finish();
+        ctx.log.warn('answer failed:', err.message);
+        coreLine(say(
+          `Claude kann gerade nicht einspringen: das Abo-Limit ist erreicht (${err.message}). Die Oberfläche funktioniert weiter von Hand.`,
+          `Claude cannot stand in right now: the subscription limit is reached (${err.message}). The interface still works by hand.`,
+        ), { via });
       } else {
         out.finish();
         ctx.log.warn('answer failed:', err.message);
-        coreLine(say(`Das hat nicht geklappt: ${err.message}`, `That did not work: ${err.message}`));
+        coreLine(say(`Das hat nicht geklappt: ${err.message}`, `That did not work: ${err.message}`), { via });
       }
     } finally {
       if (current === abort) current = undefined;
@@ -469,7 +547,7 @@ let core: ReturnType<typeof createCore> | undefined;
 export default defineModule({
   id: 'core',
   name: 'Core',
-  description: 'The resident agent: a standing conversation on the local model that acts through the server actions.',
+  description: 'The resident agent: a standing conversation on the local model (Claude stands in while it cannot answer) that acts through the server actions.',
   order: 200,
   setup(ctx) {
     core = createCore(ctx);

@@ -22,6 +22,7 @@ How to work
 Rules
 - Stay inside the project folder. Do not delete or move files unless the task asks for it. No git commit, push or installs of global tools unless the task asks for it.
 - Commands must end on their own: never start servers, watchers or anything interactive.
+- Use the project's own scripts (npm run ..., the test command in package.json). Do not use npx for a tool the project does not have installed: npx would download a package from the internet.
 - If a tool call is denied, do not repeat it; find another way or finish and explain.
 - If a tool call fails, read the error and change something before trying again.
 - Old tool results may be removed from the conversation to save space; read a file again if you need it.

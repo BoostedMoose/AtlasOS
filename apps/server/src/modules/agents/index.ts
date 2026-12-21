@@ -171,7 +171,8 @@ function create(ctx: ModuleContext): AgentRuntime {
         run.emit({ type: 'user', text: req.task });
         r.handle = await provider.start(run);
         if (s.state === 'starting') { s.state = 'running'; save(s); }
-        r.handle.done.then(() => finish(s, 'finished'), (e) => {
+        // a provider resolves `done` when asked to stop, too: then the session was stopped, not finished
+        r.handle.done.then(() => finish(s, r.abort.signal.aborted ? 'stopped' : 'finished'), (e) => {
           run.emit({ type: 'error', text: String(e?.message ?? e) });
           finish(s, r.abort.signal.aborted ? 'stopped' : 'failed', String(e?.message ?? e).slice(0, 80));
         });

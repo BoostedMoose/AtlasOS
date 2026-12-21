@@ -176,8 +176,15 @@ export interface LocalModel {
   }): Promise<ChatResult>;
   /** what is loaded where, context size, speed; for budgeting prompts */
   info?(): LocalModelInfo;
-  /** Small background job with a fallback when no local model is loaded: returns null if nothing can do it. */
-  utility(prompt: string, opts?: { system?: string; maxTokens?: number; json?: boolean }): Promise<string | null>;
+  /** Small background job on the local model: returns null if nothing can do it. `fallback: true` lets it run
+   *  on Claude when no local model is available (off by default: it spends the subscription limit; capped per hour). */
+  utility(prompt: string, opts?: { system?: string; maxTokens?: number; json?: boolean; fallback?: boolean }): Promise<string | null>;
+  /** The same chat on Claude (Claude Code under the subscription login, only the given tools: no built-in tools,
+   *  files or shell). model: an alias or id, default config.core.fallbackModel. Errors carry a `code`
+   *  (offline, limit, aborted, failed, unavailable, timeout). */
+  claudeChat?(req: Parameters<LocalModel['chat']>[0] & { model?: string }): Promise<ChatResult>;
+  /** Whether claudeChat can run now (switched on, Claude Code found, network up); the reason in plain words if not. */
+  claudeReady?(): Promise<{ ok: boolean; reason?: string; offline?: boolean }>;
 }
 
 // ── apps ──

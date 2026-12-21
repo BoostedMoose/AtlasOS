@@ -56,6 +56,7 @@
             "enum": ["read", "work", "request"],
             "description": "read: agents may read, never change. work: agents edit inside their own project. request: touched only when the owner names it in the task (e.g. tax documents)."
           },
+          "contentSearch": { "type": "boolean", "default": false, "description": "Search inside the documents of this place (text, Markdown, source files, PDF, Word). Builds a background index; switching it off deletes the index." },
           "machine": { "type": "string", "description": "Id of the machine (from machines) this place lives on, if not this one." }
         },
         "additionalProperties": false
@@ -128,7 +129,8 @@
       "properties": {
         "provider": { "enum": ["local", "claude"], "default": "local", "description": "What Core runs on." },
         "fallback": { "enum": ["claude", "none"], "default": "claude", "description": "What Core uses while the local model is unavailable (e.g. ComfyUI holds the GPU)." },
-        "language": { "type": "string", "default": "de", "description": "Language Core answers in (e.g. de, en)." }
+        "language": { "type": "string", "default": "de", "description": "Language Core answers in (e.g. de, en)." },
+        "fallbackModel": { "type": "string", "default": "haiku", "description": "Claude model Core uses on Claude (and background jobs that opt in): an alias such as haiku or sonnet, or a full model id." }
       },
       "additionalProperties": false
     },

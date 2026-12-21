@@ -131,7 +131,8 @@ export class Http {
 
     const dist = join(ROOT, 'apps', 'web', 'dist');
     if (existsSync(dist)) {
-      await app.register(fastifyStatic, { root: dist, wildcard: false });
+      // files are looked up per request, so a rebuilt web app is served without a server restart
+      await app.register(fastifyStatic, { root: dist });
       app.setNotFoundHandler((req, reply) => {
         if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
         reply.code(404).send({ error: 'Not found' });

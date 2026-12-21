@@ -5,6 +5,8 @@ import type { AtlasView, CreateAtlas } from '../atlas/api.ts';
 import { onEvent, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
 import { attach } from './mapview.ts';
+import { useSheetViewer } from '../sheets/store.ts';
+import { resolveRef } from '../sheets/refs.ts';
 
 const renderers = import.meta.glob<{ createAtlas?: CreateAtlas; default?: CreateAtlas }>('../atlas/index.ts');
 
@@ -59,6 +61,11 @@ export function AtlasMap() {
         else if (s.selected && s.selected !== focused && s.things !== prev.things && s.things[s.selected]) follow(s.selected);
       }));
       offs.push(onEvent((e) => v.pulse(e)));
+      // a sheet element under the pointer lights up the thing it stands for
+      offs.push(useSheetViewer.subscribe((s, prev) => {
+        if (s.hover === prev.hover) return;
+        v.highlight(s.hover ? resolveRef(s.hover.ref, s.hover.context ?? '', useAtlas.getState().things) ?? null : null);
+      }));
       attach(v);
       setStatus('ready');
     }).catch((e) => {
