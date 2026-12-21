@@ -32,7 +32,7 @@ export interface Cfg {
     codex: { enabled: boolean; path: string; model: string };
     local: { enabled: boolean; baseUrl: string; model: string; start: string; contextTokens: number };
   };
-  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string };
+  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string; allow?: Record<string, 'ask' | 'yes'> };
   knowledge: { kiwixServe: string; port: number; sources: SourceCfg[] };
   editor: string;
   git: string;

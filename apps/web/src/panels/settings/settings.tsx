@@ -10,6 +10,7 @@ import { PlacesPage } from './pages/places.tsx';
 import { MachinesPage } from './pages/machines.tsx';
 import { AppsPage } from './pages/apps.tsx';
 import { AgentsPage } from './pages/agents.tsx';
+import { CorePermissionsPage } from './pages/corepermissions.tsx';
 import { KnowledgePage } from './pages/knowledge.tsx';
 import { AccessPage } from './pages/access.tsx';
 import { NotificationsPage } from './pages/notifications.tsx';
@@ -25,6 +26,7 @@ export const PAGES: PageDef[] = [
   { id: 'machines', title: 'Machines', hint: 'This computer and others', component: MachinesPage },
   { id: 'apps', title: 'Apps', hint: 'Hosted apps to start and open', component: AppsPage },
   { id: 'agents', title: 'Agents and models', hint: 'Claude, Codex, local model, Core', component: AgentsPage },
+  { id: 'corepermissions', title: 'Core permissions', hint: 'What Core may do for you', component: CorePermissionsPage },
   { id: 'knowledge', title: 'Knowledge', hint: 'Offline Wikipedia and other archives', component: KnowledgePage },
   { id: 'access', title: 'Access', hint: 'Password, devices, HTTPS', component: AccessPage },
   { id: 'notifications', title: 'Notifications', hint: 'Push to this device', component: NotificationsPage },

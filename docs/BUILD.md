@@ -52,7 +52,7 @@ End with a short report: what works and how you tested it, what is not done, eve
 
 ## Action catalogue
 
-Names are fixed so server and web fit together. `→` is the result. Owner-only actions are marked (o).
+Names are fixed so server and web fit together. `→` is the result. Owner-only actions are marked (o). The owner can hand a single owner-only action to Core in the settings (`core.allow: { "<action>": "ask" | "yes" }`): `ask` puts each call under Needs you first, `yes` lets Core do it. The handler then runs with `caller.kind === 'owner'` and `caller.via === 'core'`; use `caller.via ?? caller.kind` where Core must stay Core ("on request" places). `config.set`, `harness.set` and `access.*` never go beyond `ask`.
 
 **Kernel:** `config.get` (o) → `{ value, file, problems, detected, path }` (`detected`: what this machine yields with an empty file; `path`: the config file) · `config.set { section, value }` (o) · `modules.list` · `map.focus { target }` (moves the map on every open screen) · `server.restart` (o; exits with code 75, which `start.cmd` and `start.sh` answer with a new start)
 

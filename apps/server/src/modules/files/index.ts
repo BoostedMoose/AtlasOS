@@ -1,3 +1,4 @@
+import type { Caller } from '../../kernel/actions.ts';
 // Files and places: drives and places on the map, the file index, and the file actions.
 // Everything except fs.browse works only inside registered places.
 import { spawn } from 'node:child_process';
@@ -15,6 +16,9 @@ import { sendFile } from './content.ts';
 import { FileEngine, MIGRATIONS } from './engine.ts';
 import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
+
+/** Who a file action counts as for "on request" places: an owner action handed to Core stays Core there. */
+const who = (caller: Caller): string => caller.via ?? caller.kind;
 
 const LIST_LIMIT = 5000;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -137,7 +141,7 @@ export default defineModule({
       description: 'List a folder inside a registered place: name, path, folder or file, size, modified. Places that are "on request" are open only to the owner.',
       params: { type: 'object', properties: { path: { type: 'string', description: 'absolute path of the folder' } }, required: ['path'] },
       handler: guarded(async (p, caller) => {
-        const { real, path } = await guard.resolve(p.path, { caller: caller.kind });
+        const { real, path } = await guard.resolve(p.path, { caller: who(caller) });
         const list = await readdir(real, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
           if (e.code === 'ENOTDIR') throw new ActionError('That is a file, not a folder. Use file.open to open it.');
           throw e;
@@ -175,7 +179,7 @@ export default defineModule({
           if (!place) throw new ActionError(`There is no place "${str(p.place)}".`);
         }
         const limit = Number(p.limit) || 50;
-        const closed = closedFor(caller.kind);
+        const closed = closedFor(who(caller));
         if (!closed) return engine.search(str(p.query), { place, limit }) as unknown as Json;
         // Core and agents: places that are "on request" (and deeper zones of that kind) are left out
         const places = ctx.config.value.places;
@@ -201,9 +205,9 @@ export default defineModule({
         required: ['query', 'path'],
       },
       handler: guarded(async (p, caller) => {
-        const { real } = await guard.resolve(p.path, { caller: caller.kind });
+        const { real } = await guard.resolve(p.path, { caller: who(caller) });
         try {
-          const r = await grep({ query: str(p.query), path: real, limit: Number(p.limit) || 100, regex: p.regex === true, skip: closedFor(caller.kind) });
+          const r = await grep({ query: str(p.query), path: real, limit: Number(p.limit) || 100, regex: p.regex === true, skip: closedFor(who(caller)) });
           return r.hits as unknown as Json;
         } catch (e) {
           throw new ActionError((e as Error).message);
@@ -218,7 +222,7 @@ export default defineModule({
       description: 'Open a file or folder of a registered place in the configured editor (Settings → editor).',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
       handler: guarded(async (p, caller) => {
-        const { real } = await guard.resolve(p.path, { caller: caller.kind });
+        const { real } = await guard.resolve(p.path, { caller: who(caller) });
         const template = ctx.config.value.editor;
         if (!template.includes('{path}')) throw new ActionError('The editor command in Settings must contain {path}, for example: code "{path}".');
         try {
@@ -235,7 +239,7 @@ export default defineModule({
       description: 'Show a file or folder of a registered place in the system file manager.',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
       handler: guarded(async (p, caller) => {
-        const { real } = await guard.resolve(p.path, { caller: caller.kind });
+        const { real } = await guard.resolve(p.path, { caller: who(caller) });
         const isDir = (await stat(real)).isDirectory();
         try {
           if (process.platform === 'win32') await runDetached('explorer.exe', [isDir ? real : `/select,${real}`], false);
@@ -255,12 +259,12 @@ export default defineModule({
       description: 'Rename a file or folder inside a place (new name only, same folder). Refused in read-only places.',
       audience: 'owner',
       params: { type: 'object', properties: { path: { type: 'string' }, name: { type: 'string', description: 'new name without folder' } }, required: ['path', 'name'] },
-      handler: guarded(async (p) => {
+      handler: guarded(async (p, caller) => {
         const name = str(p.name).trim();
         if (!name || name === '.' || name === '..' || /[\\/:*?"<>|\0]/.test(name)) throw new ActionError('The new name must be a plain file name without folders or special characters.');
-        const src = await guard.resolve(p.path, { follow: false, write: true });
+        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
         const target = join(dirname(src.path), name);
-        await guard.resolve(target, { follow: false, write: true });
+        await guard.resolve(target, { follow: false, write: true, caller: who(caller) });
         if (!same(target, src.path) && (await lstat(target).then(() => true, () => false))) throw new ActionError(`"${name}" already exists in that folder.`);
         const wasDir = (await lstat(src.path)).isDirectory();
         await rename(src.path, target);
@@ -275,16 +279,16 @@ export default defineModule({
       description: 'Move a file or folder to another folder of a place (or to a new full path). Nothing is overwritten.',
       audience: 'owner',
       params: { type: 'object', properties: { path: { type: 'string' }, to: { type: 'string', description: 'destination folder, or the new full path' } }, required: ['path', 'to'] },
-      handler: guarded(async (p) => {
-        const src = await guard.resolve(p.path, { follow: false, write: true });
-        const dest = await guard.resolve(p.to, { follow: true, write: true }).catch(async (e) => {
+      handler: guarded(async (p, caller) => {
+        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
+        const dest = await guard.resolve(p.to, { follow: true, write: true, caller: who(caller) }).catch(async (e) => {
           if (e instanceof GuardError && /itself/.test(e.message)) return guard.resolve(p.to, { follow: true });
           throw e;
         });
         if (dest.place.zone === 'read') throw new GuardError(`Place "${dest.place.name}" is read-only. Change its zone in Settings to allow changes.`);
         const intoFolder = await stat(dest.real).then((s) => s.isDirectory(), () => false);
         const target = intoFolder ? join(dest.path, basename(src.path)) : dest.path;
-        const placed = await guard.resolve(target, { follow: false, write: true });
+        const placed = await guard.resolve(target, { follow: false, write: true, caller: who(caller) });
         if (isInside(src.real, placed.real)) throw new ActionError('A folder cannot be moved into itself.');
         if (await lstat(placed.path).then(() => true, () => false)) throw new ActionError(`${placed.path} already exists. Nothing was overwritten.`);
         const wasDir = (await lstat(src.path)).isDirectory();
@@ -300,8 +304,8 @@ export default defineModule({
       description: 'Delete a file or folder of a place: it is moved to AtlasOS\'s trash folder, which the answer names.',
       audience: 'owner',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-      handler: guarded(async (p) => {
-        const src = await guard.resolve(p.path, { follow: false, write: true });
+      handler: guarded(async (p, caller) => {
+        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
         await lstat(src.path);
         const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
         const folder = join(ctx.dataDir(), 'trash', `${stamp}-${Math.random().toString(36).slice(2, 6)}`);

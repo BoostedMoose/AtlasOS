@@ -79,7 +79,11 @@ export interface Config {
     };
   };
   /** fallbackModel: the Claude model (alias or id) Core and opted-in utility jobs use on Claude */
-  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string };
+  core: {
+    provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string;
+    /** owner-only actions handed to Core, by action name: 'ask' = each call waits for the owner's yes, 'yes' = Core just does it */
+    allow?: Record<string, 'ask' | 'yes'>;
+  };
   knowledge: {
     kiwixServe: string; port: number; sources: KnowledgeSource[];
     /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */

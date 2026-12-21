@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 
 export type PageId =
-  | 'start' | 'places' | 'machines' | 'apps' | 'agents' | 'knowledge' | 'access' | 'notifications' | 'rules' | 'modules' | 'file';
+  | 'start' | 'places' | 'machines' | 'apps' | 'agents' | 'corepermissions' | 'knowledge' | 'access' | 'notifications' | 'rules' | 'modules' | 'file';
 
 /** what the page should do on arrival: open the add form, run detection */
 export type Intent = 'add' | 'detect' | null;

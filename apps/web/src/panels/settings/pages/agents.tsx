@@ -56,7 +56,7 @@ function CliCard({ title, field, test, about }: {
 
 export function AgentsPage() {
   const providers = useSectionDraft('providers');
-  const core = useSectionDraft('core');
+  const core = useSectionDraft('core', ['allow']);
   const saving = useSaving();
   const claudeTest = useAction<Check>('claude.test');
   const codexTest = useAction<Check>('codex.test');

@@ -15,6 +15,7 @@ const actions = new Actions(store);
 const http = new Http(config, store, actions);
 const modules = new ModuleHost({ config, db, store, actions, http });
 http.access = () => modules.use('access');
+actions.grants = () => config.value.core.allow ?? {};
 
 // Settings are plain actions, so the Settings panel and a hand-edited file are the same thing.
 actions.register('kernel', {
@@ -65,6 +66,8 @@ actions.register('kernel', {
 config.onChange((_c, changed) => store.emit('config.changed', { text: changed.join(', '), data: { changed } }));
 
 await modules.loadAll([join(import.meta.dirname, 'modules'), join(ROOT, 'modules')]);
+// a request Core made to the owner before a restart has nobody waiting for its answer any more
+for (const a of [...store.attention.values()]) if (a.data?.coreRequest) store.withdrawAttention(a.id);
 for (const p of config.problems) store.notice('Settings', p);
 await http.listen();
 store.emit('server.started', { text: `AtlasOS ${http.version}` });

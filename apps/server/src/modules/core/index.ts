@@ -152,7 +152,7 @@ function createCore(ctx: ModuleContext) {
       .filter((a) => !a.name.startsWith('core.'))
       .filter((a) => !(knowledgeService && !knowledgeUp && a.name.startsWith('knowledge.')));
     const own = knowledgeUp ? ['knowledge.search', 'knowledge.read'].filter((n) => !ctx.actions.has(n)) : [];
-    const key = JSON.stringify([infos.map((a) => a.name), own, ctx.config.value.core.language]);
+    const key = JSON.stringify([infos.map((a) => `${a.name}${a.audience === 'owner' ? ':' + ctx.actions.grant(a.name) : ''}`), own, ctx.config.value.core.language]);
     if (toolset?.key === key) return toolset;
     const names = new ToolNames([...infos.map((a) => a.name), ...own]);
     const list: ChatTool[] = infos.map((a) => toolFor(a, names.tool(a.name)!));
@@ -170,8 +170,9 @@ function createCore(ctx: ModuleContext) {
     }
     list.sort((a, b) => a.function.name.localeCompare(b.function.name));
     const knowledge = list.some((t) => names.action(t.function.name) === 'knowledge.search');
-    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone });
-    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, engine: 'claude' });
+    const handed = infos.filter((a) => a.audience === 'owner').map((a) => ({ name: a.name, grant: ctx.actions.grant(a.name) ?? 'ask' }));
+    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, handed });
+    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, engine: 'claude', handed });
     const fixedTokens = estimateTokens(system + JSON.stringify(list));
     toolset = { key, tools: list, names, knowledge, system, systemClaude, fixedTokens };
     ctx.log.info(`${list.length} tools, about ${estimateTokens(JSON.stringify(list))} tokens for the tool list, ${estimateTokens(system)} for the system prompt`);
@@ -180,7 +181,7 @@ function createCore(ctx: ModuleContext) {
 
   function unknownTool(tool: string): string {
     const owner = ctx.actions.list().find((a) => a.audience === 'owner' && (a.name === tool || a.name.replace(/\./g, '_') === tool));
-    if (owner) return `"${owner.name}" is the owner's decision; Core cannot do it. Tell the owner, and point to the attention panel or the settings.`;
+    if (owner) return `"${owner.name}" is the owner's decision; Core cannot do it. Tell the owner, and point to the attention panel or the settings (Settings can hand single owner actions to Core).`;
     return `There is no tool named "${tool}". Use one of the tools you were given.`;
   }
 
