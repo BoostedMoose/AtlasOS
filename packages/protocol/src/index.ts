@@ -199,6 +199,8 @@ export interface Sheet {
   updatedAt: number;
   /** template-specific content; schemas in `harness/sheets/*.schema.json` */
   content: Json;
+  /** decision sheets: the owner's choice, recorded by `sheet.decide` (`note`: optional words sent with it) */
+  decision?: { option: string; at: number; by?: string; note?: string };
 }
 
 export const BRIEFING_SECTIONS = ['state', 'todos', 'ideas', 'requirements', 'decisions', 'changes'] as const;
@@ -214,6 +216,11 @@ export interface LimitGauge {
   resetsAt?: number;
   /** when this value was observed; Claude's only refreshes while sessions run */
   seenAt: number;
+  /** local model (window "local", no quota): VRAM in use and recent generation speed instead */
+  vramGb?: number;
+  tokensPerSec?: number;
+  /** model name or a plain-words state, shown under the gauge */
+  note?: string;
 }
 
 export interface MachineStats {

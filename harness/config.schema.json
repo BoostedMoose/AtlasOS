@@ -1,0 +1,173 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "atlas.config.schema.json",
+  "title": "AtlasOS settings (atlas.config.json)",
+  "description": "Every key is optional. What the file does not say is detected or defaulted, and changes apply while the server runs. Edit by hand or in Settings.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string", "description": "Path of this schema, for editor completion." },
+    "server": {
+      "type": "object",
+      "description": "How AtlasOS is reached. It is never meant to be forwarded to the internet; use the VPN from outside.",
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 4780, "description": "HTTP port. The environment variable ATLAS_PORT overrides it." },
+        "host": { "type": "string", "default": "0.0.0.0", "description": "Address to listen on. 0.0.0.0 = the home network and the VPN; 127.0.0.1 = this machine only." },
+        "https": { "type": "boolean", "default": false, "description": "Also serve HTTPS with a self-issued certificate (needed for notifications and the installable app)." },
+        "httpsPort": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 4781, "description": "HTTPS port when https is on." },
+        "allowedHosts": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Extra host names the browser may use to reach AtlasOS (e.g. a VPN name). This machine's names and addresses are allowed anyway." }
+      },
+      "additionalProperties": false
+    },
+    "machine": {
+      "type": "object",
+      "description": "This machine.",
+      "properties": {
+        "id": { "type": "string", "default": "workstation", "description": "Short id, used in thing ids (machine:<id>). Keep it stable." },
+        "name": { "type": "string", "description": "Name shown on the map. Default: the host name." }
+      },
+      "additionalProperties": false
+    },
+    "machines": {
+      "type": "array",
+      "description": "Other machines AtlasOS shows (e.g. a Linux board), reached through mounted paths.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "description": "Short id, referenced by places and apps." },
+          "name": { "type": "string", "description": "Name shown on the map." },
+          "host": { "type": "string", "description": "Address for health checks and links." }
+        },
+        "additionalProperties": false
+      }
+    },
+    "places": {
+      "type": "array",
+      "description": "Folders AtlasOS knows. A place of kind projects turns every sub-folder into a project. Its zone decides what agents may do there.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "path", "kind", "zone"],
+        "properties": {
+          "id": { "type": "string", "description": "Short id." },
+          "name": { "type": "string", "description": "Name shown on the map and used to name it in a task." },
+          "path": { "type": "string", "description": "Absolute folder path." },
+          "kind": { "enum": ["projects", "files"], "description": "projects: every sub-folder is a project. files: a document or data folder." },
+          "zone": {
+            "enum": ["read", "work", "request"],
+            "description": "read: agents may read, never change. work: agents edit inside their own project. request: touched only when the owner names it in the task (e.g. tax documents)."
+          },
+          "machine": { "type": "string", "description": "Id of the machine (from machines) this place lives on, if not this one." }
+        },
+        "additionalProperties": false
+      }
+    },
+    "apps": {
+      "type": "array",
+      "description": "Apps AtlasOS can open, start and stop. Apps that belong to a project can also be declared in its .atlas/atlas.json.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "description": "Short id (app:<id> on the map)." },
+          "name": { "type": "string", "description": "Name shown on the map." },
+          "url": { "type": "string", "description": "Address to open and to health-check." },
+          "start": { "type": "string", "description": "Command line that starts it. Omit for apps that are only opened." },
+          "stop": { "type": "string", "description": "Command line that stops it. Default: end the started process." },
+          "cwd": { "type": "string", "description": "Folder to start it in." },
+          "health": { "type": "string", "description": "Path appended to url for the health check. Default \"/\"." },
+          "gpu": { "type": "boolean", "description": "Uses the GPU exclusively (ComfyUI, the local model); only one such app runs at a time." },
+          "machine": { "type": "string", "description": "Id of the machine it runs on, if not this one." },
+          "project": { "type": "string", "description": "Project this app belongs to." },
+          "keepRunning": { "type": "boolean", "default": true, "description": "An app started by AtlasOS keeps running when the server stops and is found again after a restart." }
+        },
+        "additionalProperties": false
+      }
+    },
+    "providers": {
+      "type": "object",
+      "description": "Agent providers.",
+      "properties": {
+        "claude": {
+          "type": "object",
+          "description": "Claude Code (your Claude login).",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "path": { "type": "string", "description": "Path of the claude executable. Default: detected." },
+            "model": { "type": "string", "default": "", "description": "Model to use; empty = Claude Code's default." }
+          },
+          "additionalProperties": false
+        },
+        "codex": {
+          "type": "object",
+          "description": "Codex (your ChatGPT login).",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "path": { "type": "string", "description": "Path of the codex executable. Default: the one shipped with AtlasOS." },
+            "model": { "type": "string", "default": "", "description": "Model to use; empty = Codex's default." }
+          },
+          "additionalProperties": false
+        },
+        "local": {
+          "type": "object",
+          "description": "The local model server (llama.cpp, Ollama or another OpenAI-compatible server).",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "baseUrl": { "type": "string", "default": "http://127.0.0.1:9931", "description": "OpenAI-compatible endpoint of the model server." },
+            "model": { "type": "string", "default": "", "description": "Model name; empty = whatever the server has loaded." },
+            "start": { "type": "string", "default": "", "description": "Command line that starts the model server, if AtlasOS should manage it." },
+            "contextTokens": { "type": "integer", "minimum": 1024, "default": 32768, "description": "Context size of the loaded model." }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "core": {
+      "type": "object",
+      "description": "Core, the resident assistant that operates AtlasOS for you.",
+      "properties": {
+        "provider": { "enum": ["local", "claude"], "default": "local", "description": "What Core runs on." },
+        "fallback": { "enum": ["claude", "none"], "default": "claude", "description": "What Core uses while the local model is unavailable (e.g. ComfyUI holds the GPU)." },
+        "language": { "type": "string", "default": "de", "description": "Language Core answers in (e.g. de, en)." }
+      },
+      "additionalProperties": false
+    },
+    "knowledge": {
+      "type": "object",
+      "description": "Offline knowledge (Kiwix archives such as Wikipedia).",
+      "properties": {
+        "kiwixServe": { "type": "string", "default": "kiwix-serve", "description": "Path of the kiwix-serve executable." },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 4790, "description": "Port kiwix-serve listens on (this machine only)." },
+        "sources": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "path", "enabled"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "path": { "type": "string", "description": "A .zim file, or a folder of them." },
+              "enabled": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "editor": { "type": "string", "default": "code \"{path}\"", "description": "Command that opens a path in your editor; {path} is replaced." },
+    "git": { "type": "string", "default": "git", "description": "git executable, for branches, changes, worktrees and mandates." },
+    "limits": {
+      "type": "object",
+      "description": "Size limits that keep memory and context small.",
+      "properties": {
+        "memoryChars": { "type": "integer", "minimum": 500, "default": 6000, "description": "Hard limit of Atlas memory (memory/atlas.md), about one page. When it is full, something has to leave before a new entry is confirmed." },
+        "briefingSectionChars": { "type": "integer", "minimum": 200, "default": 8000, "description": "Cap per briefing section (.atlas/briefing/*.md)." },
+        "startContextChars": { "type": "integer", "minimum": 2000, "default": 24000, "description": "Cap of the start prompt (charter, memory, briefing, related reports); the task itself is always included whole." }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

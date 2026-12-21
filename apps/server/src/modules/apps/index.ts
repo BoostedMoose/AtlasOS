@@ -1,0 +1,117 @@
+// Apps and machines: hosted apps on the map, the app supervisor (start, stop, health, logs, GPU arbitration),
+// machine stats and remote machine reachability.
+import type { Json } from '@atlas/protocol';
+import { defineModule } from '../../kernel/module.ts';
+import type { ModuleContext } from '../../kernel/module.ts';
+import { ActionError } from '../../kernel/actions.ts';
+import type { Supervisor } from '../../kernel/services.ts';
+import { AppSupervisor } from './supervisor.ts';
+import { detectApps } from './detect.ts';
+
+const instances = new WeakMap<ModuleContext, AppSupervisor>();
+
+const appParam = { app: { type: 'string' as const, description: 'app id (e.g. comfyui or app:comfyui) or name' } };
+
+export default defineModule({
+  id: 'apps',
+  name: 'Apps and machines',
+  description: 'Starts, stops and health-checks hosted apps, shares the GPU between them, and measures the machines.',
+  order: 30,
+  setup(ctx) {
+    const apps = new AppSupervisor(ctx);
+    instances.set(ctx, apps);
+    const by = (kind: string) => (kind === 'core' ? 'core' : kind === 'owner' ? 'owner' : 'system') as 'owner' | 'core' | 'system';
+
+    const service: Supervisor = {
+      async start(app) {
+        const r = await apps.start(app, 'system');
+        if (r.done) await r.done;
+      },
+      async stop(app) {
+        await apps.stop(app, 'system');
+      },
+      gpuHolder: () => apps.gpuHolder(),
+    };
+    ctx.provide('supervisor', service);
+
+    ctx.action({
+      name: 'app.list',
+      description: 'List the hosted apps: id, name, state (running/stopped/starting/stopping), address, health, whether it uses the GPU, machine.',
+      handler: () => apps.list() as unknown as Json,
+    });
+    ctx.action({
+      name: 'app.start',
+      description: 'Start a hosted app (e.g. ComfyUI). If another app holds the GPU, the owner is asked first.',
+      params: { type: 'object', properties: appParam, required: ['app'] },
+      handler: async (p, caller) => {
+        const r = await apps.start(String(p.app), by(caller.kind));
+        return { status: r.status, message: r.message, question: r.question ?? null };
+      },
+    });
+    ctx.action({
+      name: 'app.stop',
+      description: 'Stop a hosted app (with its stop command, or by ending its processes).',
+      params: { type: 'object', properties: appParam, required: ['app'] },
+      handler: (p, caller) => apps.stop(String(p.app), by(caller.kind)),
+    });
+    ctx.action({
+      name: 'app.open',
+      description: 'Open a hosted app in the browser.',
+      params: { type: 'object', properties: appParam, required: ['app'] },
+      handler: (p) => apps.open(String(p.app)),
+    });
+    ctx.action({
+      name: 'app.logs',
+      description: 'The last output lines of an app started by AtlasOS.',
+      params: { type: 'object', properties: { ...appParam, lines: { type: 'number', description: 'how many lines (default 200)' } }, required: ['app'] },
+      handler: (p) => apps.logs(String(p.app), Number(p.lines ?? 200)) as unknown as Json,
+    });
+    ctx.action({
+      name: 'app.test',
+      description: 'Check once whether an app answers at its address and explain the result in plain words. With url (and health) instead of app, tests an address before it is saved.',
+      params: {
+        type: 'object',
+        properties: {
+          ...appParam,
+          url: { type: 'string', description: 'address to test instead of the saved one' },
+          health: { type: 'string', description: 'health path to test, e.g. /health' },
+        },
+      },
+      handler: async (p) => {
+        if (!p.app && !p.url) throw new ActionError('"app.test" needs "app" or "url".');
+        return apps.test({ app: p.app ? String(p.app) : undefined, url: p.url ? String(p.url) : undefined, health: p.health ? String(p.health) : undefined });
+      },
+    });
+    ctx.action({
+      name: 'app.detect',
+      description: 'Look for well-known apps on this machine (ComfyUI folders, local model servers, Ollama) and suggest entries for the apps section.',
+      audience: 'owner',
+      handler: async () => {
+        const c = ctx.config.value;
+        return (await detectApps({ apps: c.apps ?? [], localBaseUrl: c.providers.local.baseUrl, localEnabled: c.providers.local.enabled })) as unknown as Json;
+      },
+    });
+    ctx.action({
+      name: 'machine.status',
+      description: 'CPU, RAM and GPU of this machine (or whether a remote machine is reachable).',
+      params: { type: 'object', properties: { machine: { type: 'string', description: 'machine id; default this machine' } } },
+      handler: (p) => apps.machineStatus(p.machine ? String(p.machine) : undefined) as unknown as Json,
+    });
+    ctx.action({
+      name: 'limits.get',
+      description: 'Usage limits of the agent providers (Claude, Codex) and the local model.',
+      handler: () => ctx.store.limits as unknown as Json,
+    });
+
+    ctx.config.onChange((_c, changed) => apps.onConfig(changed));
+    ctx.onStop(() => apps.shutdown());
+  },
+  ready(ctx) {
+    const apps = instances.get(ctx);
+    if (!apps) return;
+    // find apps started before a restart, then begin checking; the server does not wait for it
+    void apps.recover()
+      .catch((e) => ctx.log.warn('remembered apps could not be checked:', (e as Error).message))
+      .finally(() => apps.run());
+  },
+});

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "defaults": {
+    "editInProject": "ask",
+    "workCommands": "ask",
+    "readOnlyCommands": "allow",
+    "readOtherProjects": "ask",
+    "network": "ask"
+  },
+  "zones": [],
+  "projects": {},
+  "shell": {
+    "read": [],
+    "work": [],
+    "owner": [],
+    "disposable": ["dist", "node_modules", "coverage", "target", ".cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".nuxt", ".turbo", ".parcel-cache", ".svelte-kit"]
+  },
+  "tools": {
+    "allow": ["TodoWrite", "TodoRead", "Task", "Agent", "ExitPlanMode", "EnterPlanMode", "update_plan", "AskUserQuestion"],
+    "deny": ["memory"]
+  },
+  "mandate": {
+    "maxMinutes": 480
+  }
+}

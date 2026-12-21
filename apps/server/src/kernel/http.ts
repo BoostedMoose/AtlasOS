@@ -30,7 +30,7 @@ const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === 
 
 export class Http {
   private routes: Route[] = [];
-  private sockets = new Map<WebSocket, { watch: string | null }>();
+  private sockets = new Map<WebSocket, { watch: string | null; device?: string }>();
   private apps: FastifyInstance[] = [];
   private config: ConfigStore;
   private store: Store;
@@ -75,6 +75,8 @@ export class Http {
         if (!isLoopback(req.ip)) return reply.code(503).send({ error: 'Access control is not loaded; only this machine is answered.' });
         return;
       }
+      const headers = access.headers?.(req);
+      if (headers) reply.headers(headers);
       const refusal = access.check(req, { needsLogin, localOnly: !!cfg.localOnly });
       if (refusal) return reply.code(refusal.status).send({ error: refusal.message });
     });
@@ -90,7 +92,7 @@ export class Http {
 
     app.post('/api/actions/:name', async (req) => {
       const { name } = req.params as { name: string };
-      const result = await this.actions.call(name, (req.body ?? {}) as Record<string, Json>, { kind: 'owner' });
+      const result = await this.actions.call(name, (req.body ?? {}) as Record<string, Json>, { kind: 'owner', device: this.access()?.device?.(req) });
       return { ok: true, result };
     });
     app.get('/api/actions', async () => this.actions.list());
@@ -101,8 +103,9 @@ export class Http {
     });
     app.get('/api/sessions/:id/items', async (req) => this.store.items((req.params as { id: string }).id));
 
-    app.get('/ws', { websocket: true }, (socket: WebSocket) => {
-      this.sockets.set(socket, { watch: null });
+    app.get('/ws', { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
+      const device = this.access()?.device?.(req);
+      this.sockets.set(socket, { watch: null, device });
       const send = (msg: ServerMessage) => socket.readyState === 1 && socket.send(JSON.stringify(msg));
       send({ t: 'hello', version: this.version, actions: this.actions.list(), user: { signedIn: true } });
       send(this.store.snapshot());
@@ -111,9 +114,10 @@ export class Http {
         try { msg = JSON.parse(String(raw)); } catch { return; }
         if (msg.t === 'watch') {
           this.sockets.get(socket)!.watch = msg.session;
+          if (msg.session) this.store.watched(msg.session);
         } else if (msg.t === 'action') {
           try {
-            const result = await this.actions.call(msg.name, msg.params ?? {}, { kind: 'owner' });
+            const result = await this.actions.call(msg.name, msg.params ?? {}, { kind: 'owner', device });
             send({ t: 'result', id: msg.id, ok: true, result });
           } catch (e) {
             if (!(e instanceof ActionError)) console.error(`[action ${msg.name}]`, e);
@@ -173,6 +177,11 @@ export class Http {
         this.store.notice('HTTPS could not start', (e as Error).message);
       }
     }
+  }
+
+  /** Close the live connections of a device that was signed out or revoked. */
+  disconnect(device: string) {
+    for (const [s, state] of this.sockets) if (state.device === device) s.close(4401, 'Signed out');
   }
 
   async close() {

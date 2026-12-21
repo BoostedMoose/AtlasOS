@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/notes.schema.json",
+  "title": "Atlas sheet: Notes",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"notes\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "notes"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Markdown. Task lists, > [!WARNING] callouts, [text](ref:src/bus) links to the map."
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}

@@ -10,6 +10,7 @@ export default defineConfig({
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
   server: {
     port: Number(process.env.ATLAS_WEB_PORT ?? 4785),
-    proxy: { '/api': server, '/ws': { target: server, ws: true } },
+    // changeOrigin stays off: the server refuses requests whose Host does not match the page they came from
+    proxy: { '/api': { target: server, changeOrigin: false }, '/ws': { target: server, ws: true, changeOrigin: false } },
   },
 });

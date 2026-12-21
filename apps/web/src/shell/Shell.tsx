@@ -1,0 +1,349 @@
+// The shell: the map full-screen, glass panels over it. Desktop: rail on the left, side area on the right, layer bar,
+// toasts, overlays. Phone: the same panels as tabs of a bottom sheet, reachable with one thumb.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Layer } from '../atlas/api.ts';
+import type { PanelDef } from '../panels.ts';
+import { useAtlas } from '../state.ts';
+import { Badge, Chevron, CloseIcon, cx, Dot, go, openPanel, sessionName, SlotContext } from '../ui/index.tsx';
+import type { Slot } from '../ui/index.tsx';
+import { Guard } from '../ui/Guard.tsx';
+import { AtlasMap } from './AtlasMap.tsx';
+import { setInsets, setLayers } from './mapview.ts';
+import { byId, contextFor, dockPanels, overlayPanels, railPanels } from './registry.ts';
+import { BackButton, Brand, Clock, goOut, TopBar, useTrail, useVitals } from './TopBar.tsx';
+import { Toasts } from './Toasts.tsx';
+import './shell.css';
+
+// ── layout helpers ──
+
+export function usePhoneLayout() {
+  const q = '(max-width: 760px)';
+  const [phone, setPhone] = useState(() => matchMedia(q).matches);
+  useEffect(() => {
+    const m = matchMedia(q);
+    const on = () => setPhone(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return phone;
+}
+
+/** Tell the map how much of the screen the panels cover: every element marked data-inset counts. */
+function useInsets(root: React.RefObject<HTMLDivElement | null>, deps: unknown[]) {
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const W = innerWidth, H = innerHeight;
+      const out = { top: 0, right: 0, bottom: 0, left: 0 };
+      for (const n of el.querySelectorAll<HTMLElement>('[data-inset]')) {
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        const side = n.dataset.inset as keyof typeof out;
+        if (side === 'top') out.top = Math.max(out.top, r.bottom);
+        if (side === 'bottom') out.bottom = Math.max(out.bottom, H - r.top);
+        if (side === 'left') out.left = Math.max(out.left, r.right);
+        if (side === 'right') out.right = Math.max(out.right, W - r.left);
+      }
+      setInsets({ top: Math.round(out.top), right: Math.round(out.right), bottom: Math.round(out.bottom), left: Math.round(out.left) });
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const ro = new ResizeObserver(schedule);
+    for (const n of el.querySelectorAll<HTMLElement>('[data-inset]')) ro.observe(n);
+    addEventListener('resize', schedule);
+    schedule();
+    const late = setTimeout(schedule, 400); // after width transitions
+    return () => { ro.disconnect(); removeEventListener('resize', schedule); cancelAnimationFrame(frame); clearTimeout(late); };
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const LAYERS: [Layer | 'all', string, string][] = [['all', 'All', ''], ['projects', 'Projects', '1'], ['agents', 'Agents', '2'], ['apps', 'Apps', '3'], ['memory', 'Memory', '4'], ['links', 'Links', '5']];
+const ALL: Layer[] = ['projects', 'agents', 'apps', 'memory', 'links', 'files'];
+
+function useLayer() {
+  const [layer, setLayer] = useState<Layer | 'all'>('all');
+  useEffect(() => {
+    setLayers(Object.fromEntries(ALL.map((l) => [l, layer === 'all' || l === layer || (layer === 'projects' && l === 'files')])));
+  }, [layer]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
+      const hit = LAYERS.find(([, , k]) => k && k === e.key);
+      if (hit) setLayer((cur) => (cur === hit[0] ? 'all' : hit[0]));
+      if (e.key === 'Escape') goOut();
+    };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, []);
+  return [layer, setLayer] as const;
+}
+
+function LayersBar({ layer, setLayer, className }: { layer: string; setLayer: (l: Layer | 'all') => void; className?: string }) {
+  return (
+    <nav className={cx('layers', className)} aria-label="Map layers" data-inset="top">
+      {LAYERS.map(([id, name, k]) => (
+        <button key={id} className={cx(layer === id && 'on')} aria-pressed={layer === id} onClick={() => setLayer(id === layer && id !== 'all' ? 'all' : id)}>
+          {k && <kbd>{k}</kbd>}{name}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function Mount({ panel, slot, thing }: { panel: PanelDef; slot: Slot; thing?: string }) {
+  const C = panel.component;
+  return (
+    <SlotContext.Provider value={slot}>
+      <Guard name={panel.title}><C thing={thing} /></Guard>
+    </SlotContext.Provider>
+  );
+}
+
+/** context panels of the selected thing, with tabs when more than one module describes its kind */
+function useContextTabs() {
+  const selected = useAtlas((s) => s.selected);
+  const kind = useAtlas((s) => (s.selected ? s.things[s.selected]?.kind : undefined));
+  const list = useMemo(() => contextFor(kind), [kind]);
+  const [tab, setTab] = useState<string | null>(null);
+  useEffect(() => setTab(null), [kind]);
+  const current = list.find((p) => p.id === tab) ?? list[0];
+  return { selected, list, current, setTab };
+}
+
+function SideArea() {
+  const panelId = useAtlas((s) => s.panel);
+  const selected = useAtlas((s) => s.selected);
+  const dock = byId(panelId);
+  const ctx = useContextTabs();
+  if (dock && dock.slot === 'dock') {
+    return (
+      <section className="panel" aria-label={dock.title}>
+        <div className="ph">
+          <span className="cap">{dock.title}</span>
+          <span className="r" />
+          <button className="ib x" onClick={() => openPanel(null)} aria-label="Close"><CloseIcon /></button>
+        </div>
+        <div className="pbody"><Mount key={dock.id} panel={dock} slot="side" thing={selected ?? undefined} /></div>
+      </section>
+    );
+  }
+  if (!ctx.current) return null;
+  return (
+    <section className="panel" aria-label="Context">
+      {ctx.list.length > 1 && (
+        <div className="ctxtabs" role="tablist">
+          {ctx.list.map((p) => <button key={p.id} role="tab" aria-selected={p === ctx.current} className={cx(p === ctx.current && 'on')} onClick={() => ctx.setTab(p.id)}>{p.title}</button>)}
+        </div>
+      )}
+      <div className="pbody" key={`${ctx.current.id}:${selected}`}><Mount panel={ctx.current} slot="side" thing={selected ?? undefined} /></div>
+    </section>
+  );
+}
+
+function Legend() {
+  return (
+    <div className="legend" aria-label="Legend">
+      <span className="cap lgh">Legend</span>
+      <span className="cap">Heights</span>
+      <div><svg width="22" height="8"><path d="M1 6h20" stroke="var(--color-text-2)" strokeDasharray="1.5 2.5" /><circle cx="11" cy="3" r="2.5" fill="var(--color-text)" /></svg>sky · sessions, agents, handoffs</div>
+      <div><svg width="22" height="8"><rect x="1" y="1" width="20" height="6" rx="1" fill="var(--color-teal-soft)" stroke="var(--color-teal)" /></svg>surface · places, plots, detected areas</div>
+      <div><svg width="22" height="8"><path d="M1 4h20" stroke="var(--color-muted)" strokeDasharray="3 3" /></svg>bedrock · memory, shared memory</div>
+      <div><svg width="22" height="10"><path d="M11 9V2" stroke="var(--color-text-2)" /><rect x="8" y="0" width="6" height="4" fill="var(--color-teal)" /></svg>hosted app landmark</div>
+      <span className="cap" style={{ marginTop: 4 }}>Relations by origin</span>
+      <div className="og4"><span><svg width="18" height="6"><path d="M1 3h16" stroke="var(--color-teal)" /></svg>found</span><span><svg width="18" height="6"><path d="M1 3h16" stroke="var(--color-teal)" strokeDasharray="1.5 3.5" /></svg>observed</span></div>
+      <div className="og4"><span><svg width="18" height="6"><path d="M1 3h16" stroke="var(--color-warn)" strokeDasharray="7 5" /></svg>suggested</span><span><svg width="18" height="6"><path d="M1 3h16" stroke="var(--color-teal)" strokeWidth="2" /></svg>declared</span></div>
+      <div><svg width="22" height="8"><circle cx="4" cy="4" r="2.6" fill="var(--color-text)" /><path d="M11 1l3 3-3 3-3-3z" fill="var(--color-text)" /><rect x="16" y="1.5" width="5" height="5" fill="var(--color-text)" /></svg>agent · claude, codex, local model</div>
+    </div>
+  );
+}
+
+// ── desktop ──
+
+function Desktop() {
+  const root = useRef<HTMLDivElement>(null);
+  const [layer, setLayer] = useLayer();
+  const selected = useAtlas((s) => s.selected);
+  const panel = useAtlas((s) => s.panel);
+  const estate = !selected && !(byId(panel)?.slot === 'dock');
+  useInsets(root, [estate, selected, panel]);
+  return (
+    <div ref={root} className={cx('atlas-root', estate && 'estate')}>
+      <AtlasMap />
+      <TopBar />
+      <LayersBar layer={layer} setLayer={setLayer} />
+      <aside className="col rail" data-inset="left">
+        {railPanels().map((p) => <div key={p.id} className={`slot slot-${p.id}`}><Mount panel={p} slot="rail" /></div>)}
+      </aside>
+      <aside className="col side" data-inset="right"><SideArea /></aside>
+      <Legend />
+      <Toasts />
+      {overlayPanels().map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
+    </div>
+  );
+}
+
+// ── phone ──
+
+const TAB_NAMES: Record<string, string> = { core: 'Core', context: 'Context', attention: 'Needs you', apps: 'Apps', status: 'Limits' };
+
+const URGENCY = ['permission', 'question', 'decision', 'review', 'reminder', 'proposal', 'suggestion', 'notice'];
+const urgency = (k: string) => { const i = URGENCY.indexOf(k); return i < 0 ? URGENCY.length : i; };
+
+function AttnBar() {
+  const attention = useAtlas((s) => s.attention);
+  const first = useMemo(() => [...attention].sort((a, b) => urgency(a.kind) - urgency(b.kind) || b.createdAt - a.createdAt)[0], [attention]);
+  const count = attention.length;
+  const c5 = useAtlas((s) => s.limits.find((l) => l.provider === 'claude' && l.window === '5h')?.usedPct);
+  const session = useAtlas((s) => (first?.session ? s.sessions[first.session] : undefined));
+  if (!first) return null;
+  const command = typeof first.data?.command === 'string' ? first.data.command.split(/\s+/).slice(0, 2).join(' ') : null;
+  return (
+    <button className="attnbar" onClick={() => openPanel('attention')} aria-label="Open what needs you">
+      <Dot tone="warn" />
+      <span className="t">
+        {first.kind === 'permission' ? <><b className="warn" style={{ fontWeight: 600 }}>Approve?</b> </> : null}
+        {first.kind === 'permission' && first.session && command
+          ? <span className="mono">{session ? sessionName(session) : first.session} · {command}</span>
+          : first.title.replace(/`/g, '')}
+      </span>
+      {c5 != null && <span className="lm">C5h {Math.round(c5)}%</span>}
+      <Badge n={count} warn />
+    </button>
+  );
+}
+
+function MachineSwitch({ bottom }: { bottom: number }) {
+  const things = useAtlas((s) => s.things);
+  const selected = useAtlas((s) => s.selected);
+  const machines = useMemo(() => Object.values(things).filter((t) => t.kind === 'machine').sort((a, b) => Number(!!b.attrs.local) - Number(!!a.attrs.local)), [things]);
+  const current = useMemo(() => {
+    let t = selected ? things[selected] : undefined;
+    for (let i = 0; t && i < 10; i++) { if (t.kind === 'machine') return t.id; t = t.parent ? things[t.parent] : undefined; }
+    return null;
+  }, [selected, things]);
+  if (machines.length < 2) return null;
+  return (
+    <div className="machsw" role="group" aria-label="Machine" style={{ bottom: bottom + 10 }}>
+      {machines.map((m) => <button key={m.id} className={cx(current === m.id && 'on')} onClick={() => go(m.id)}>{m.name}</button>)}
+    </div>
+  );
+}
+
+function Phone() {
+  const root = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLElement>(null);
+  const [layer, setLayer] = useLayer();
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState('context');
+  const [sheetH, setSheetH] = useState(140);
+  const selected = useAtlas((s) => s.selected);
+  const panel = useAtlas((s) => s.panel);
+  const attention = useAtlas((s) => s.attention.length);
+  const thing = useAtlas((s) => (s.selected ? s.things[s.selected] : undefined));
+  const trail = useTrail();
+  const v = useVitals();
+  const ctx = useContextTabs();
+
+  const core = byId('core');
+  const rail = railPanels();
+  const dock = dockPanels().filter((p) => !rail.includes(p));
+  const tabs: { id: string; name: string; panel?: PanelDef }[] = [
+    ...(core ? [{ id: 'core', name: 'Core', panel: core }] : []),
+    { id: 'context', name: 'Context' },
+    ...rail.map((p) => ({ id: p.id, name: (TAB_NAMES[p.id] ?? p.title) + (p.id === 'attention' && attention ? ` · ${attention}` : ''), panel: p })),
+    ...dock.map((p) => ({ id: p.id, name: p.title, panel: p })),
+  ];
+
+  useEffect(() => { if (selected) setTab('context'); }, [selected]);
+  useEffect(() => {
+    if (panel && tabs.some((t) => t.id === panel)) { setTab(panel); setOpen(true); }
+  }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    const el = sheet.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSheetH(el.getBoundingClientRect().height));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useInsets(root, [open, attention > 0]);
+
+  const pick = (id: string) => {
+    setTab(id);
+    setOpen(true);
+    const p = byId(id);
+    openPanel(p && p.slot === 'dock' ? id : null);
+  };
+
+  // one-finger drag on the handle opens and closes the sheet
+  const y0 = useRef<number | null>(null);
+  const crumb = trail.length > 1 ? trail.slice(-2).map((t) => t.name).join(' / ') : trail[0]?.name ?? 'Atlas';
+  const current = tabs.find((t) => t.id === tab) ?? tabs[0];
+
+  return (
+    <div ref={root} className="atlas-root phone">
+      <AtlasMap />
+      <header className="top" data-inset="top">
+        <Brand />
+        {(selected || panel) && <BackButton />}
+        <div className="phcrumb">{crumb}</div>
+        <Clock />
+      </header>
+      <AttnBar />
+      <LayersBar layer={layer} setLayer={setLayer} className={cx(!attention && 'noattn')} />
+      {!open && <MachineSwitch bottom={sheetH} />}
+      <Toasts events={false} />
+      {overlayPanels().filter((p) => p.id !== 'core').map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
+      <section ref={sheet} className={cx('bsheet', open && 'open')} style={{ height: open ? '62dvh' : undefined }} aria-label="Details" data-inset="bottom">
+        <button
+          className="grab"
+          aria-label={open ? 'Close details' : 'Open details'}
+          onPointerDown={(e) => { y0.current = e.clientY; }}
+          onPointerUp={(e) => {
+            if (y0.current === null) return;
+            const d = e.clientY - y0.current;
+            y0.current = null;
+            setOpen(d < -30 ? true : d > 30 ? false : !open);
+          }}
+        ><i /></button>
+        <button className="shh" onClick={() => setOpen(!open)}>
+          <div style={{ minWidth: 0 }}>
+            <div className="tl">{thing?.name ?? 'Atlas'}</div>
+            <div className="sb">{thing ? thing.summary ?? thing.kind : `${v.live} agents · ${v.attention} need you · ${v.up}/${v.apps} apps up`}</div>
+          </div>
+          <span className="chev"><Chevron dir="up" /></span>
+        </button>
+        {open && (
+          <>
+            <div className="tabs" role="tablist">
+              {tabs.map((t) => <button key={t.id} role="tab" aria-selected={t.id === current.id} className={cx(t.id === current.id && 'on')} onClick={() => pick(t.id)}>{t.name}</button>)}
+            </div>
+            <div className="sheetbody">
+              {current.id === 'context' ? (
+                ctx.current && (
+                  <div className="card1" key={`${ctx.current.id}:${selected}`}>
+                    {ctx.list.length > 1 && (
+                      <div className="ctxtabs" role="tablist">
+                        {ctx.list.map((p) => <button key={p.id} className={cx(p === ctx.current && 'on')} onClick={() => ctx.setTab(p.id)}>{p.title}</button>)}
+                      </div>
+                    )}
+                    <Mount panel={ctx.current} slot="sheet" thing={selected ?? undefined} />
+                  </div>
+                )
+              ) : current.panel ? (
+                <div className="card1" key={current.id}><Mount panel={current.panel} slot="sheet" thing={selected ?? undefined} /></div>
+              ) : null}
+            </div>
+          </>
+        )}
+        {core && <div className="sheetin"><Mount panel={core} slot="sheet-input" /></div>}
+      </section>
+    </div>
+  );
+}
+
+export function Shell() {
+  return usePhoneLayout() ? <Phone /> : <Desktop />;
+}

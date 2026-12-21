@@ -6,6 +6,8 @@ export interface Caller {
   /** owner: a signed-in person. core: the resident agent. agent: a working agent. system: the server itself. */
   kind: 'owner' | 'core' | 'agent' | 'system';
   session?: string;
+  /** owner calls: id of the signed-in device they came from (see Access.device) */
+  device?: string;
 }
 
 export type Params = Record<string, Json>;

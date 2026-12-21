@@ -8,6 +8,10 @@ import type { Zone } from './config.ts';
 export interface Access {
   /** null = allowed; otherwise the refusal to send. `needsLogin` is false for public routes (login page, static files). */
   check(req: FastifyRequest, opts: { needsLogin: boolean; localOnly: boolean }): { status: number; message: string } | null;
+  /** security headers added to every response (CSP and friends) */
+  headers?(req: FastifyRequest): Record<string, string>;
+  /** id of the signed-in device a request belongs to; passed on as Caller.device */
+  device?(req: FastifyRequest): string | undefined;
 }
 
 // ── agents ──
@@ -85,6 +89,8 @@ export interface PolicyDecision {
 export interface Policy {
   decide(input: { session: Session; tool: ToolRequest; cwd: string; mandate?: Mandate }): PolicyDecision;
   zoneOf(path: string): Zone | 'outside';
+  /** whether AtlasOS may write `.atlas/` in the project at this path (policy `projects.<p>.writeAtlas`); not implemented: yes */
+  mayWriteAtlas?(projectPath: string): boolean;
   /** active mandate of a session */
   mandateOf(session: string): Mandate | undefined;
   /** inside a mandate a question is parked instead of asked */
@@ -104,6 +110,8 @@ export interface Projects {
   forPath(path: string): Thing | undefined;
   /** absolute folder of a project thing */
   pathOf(id: string): string | undefined;
+  /** the owner's recorded decision on a relation (from `.atlas/atlas.json`), so suggesters skip what is declared or dismissed */
+  relationDecision(from: string, to: string, kind: string): 'declared' | 'dismissed' | undefined;
 }
 
 // ── local model ──
@@ -122,9 +130,30 @@ export interface ChatTool {
 
 export interface ChatResult {
   content: string;
-  toolCalls: { id: string; name: string; arguments: Record<string, Json>; raw: string }[];
-  usage: { promptTokens: number; completionTokens: number };
+  /** `error` is set when the arguments could not be read (they are {} then): hand it back to the model as the tool result */
+  toolCalls: { id: string; name: string; arguments: Record<string, Json>; raw: string; error?: string }[];
+  usage: { promptTokens: number; completionTokens: number; cachedTokens?: number };
   tokensPerSec?: number;
+  /** the model's reasoning, when it wrote any (separate field or <think> in the text) */
+  reasoning?: string;
+  /** stop, tool_calls, length (cut off at maxTokens) */
+  finishReason?: string;
+  /** wall time of the request */
+  seconds?: number;
+}
+
+export interface LocalModelInfo {
+  baseUrl: string;
+  /** model the server has loaded (or the configured one) */
+  model: string;
+  /** context window per request */
+  contextTokens: number;
+  up: boolean;
+  /** why it is not available, in plain words */
+  reason?: string;
+  /** recent generation speed */
+  tokensPerSec?: number;
+  vramGb?: number;
 }
 
 export interface LocalModel {
@@ -140,7 +169,13 @@ export interface LocalModel {
     onDelta?: (text: string) => void;
     /** what it is for, shown on the map (core, utility, agent) */
     purpose?: string;
+    /** false: ask the model not to think first (much faster); true: let it; omitted: the server's default */
+    think?: boolean;
+    /** ask for a JSON object as the answer */
+    json?: boolean;
   }): Promise<ChatResult>;
+  /** what is loaded where, context size, speed; for budgeting prompts */
+  info?(): LocalModelInfo;
   /** Small background job with a fallback when no local model is loaded: returns null if nothing can do it. */
   utility(prompt: string, opts?: { system?: string; maxTokens?: number; json?: boolean }): Promise<string | null>;
 }

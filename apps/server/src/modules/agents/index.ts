@@ -19,6 +19,8 @@ interface Running {
   /** tool kinds the owner allowed for the rest of this session */
   allowed: Set<string>;
   open: Set<string>; // open attention ids
+  /** number of the current turn; a user message starts a new one */
+  turn: number;
 }
 
 function create(ctx: ModuleContext): AgentRuntime {
@@ -134,17 +136,16 @@ function create(ctx: ModuleContext): AgentRuntime {
             id: newId('s'), provider: provider.id, project: thing?.id, cwd, state: 'starting', controllable: true,
             title: req.task.split('\n')[0].slice(0, 70) || basename(cwd), model: req.model, startedAt: now, updatedAt: now,
           };
-      const r: Running = { abort: new AbortController(), allowed: new Set(), open: new Set() };
+      const r: Running = { abort: new AbortController(), allowed: new Set(), open: new Set(), turn: 0 };
       running.set(s.id, r);
       save(s);
       store.emit('agent.started', { thing: thingId(s), to: s.project, text: `${provider.name}: ${s.title}`, data: { session: s.id, provider: provider.id, by } });
 
-      let turn = store.items(s.id).reduce((m, i) => Math.max(m, i.turn), 0) + 1;
+      r.turn = store.items(s.id).reduce((m, i) => Math.max(m, i.turn), 0) + 1;
       const run: RunContext = {
         session: s, task: req.task, prompt: req.task, cwd, model: req.model, resume: prev?.nativeId, signal: r.abort.signal,
         emit: (i) => {
-          const item: Item = { id: i.id ?? newId('i'), session: s.id, turn, ts: Date.now(), type: i.type, text: i.text, tool: i.tool };
-          if (item.type === 'user') turn += 1;
+          const item: Item = { id: i.id ?? newId('i'), session: s.id, turn: r.turn, ts: Date.now(), type: i.type, text: i.text, tool: i.tool };
           store.saveItem(item);
           if (item.tool) {
             s.step = `${item.tool.name}${item.tool.files?.[0] ? ' ' + basename(item.tool.files[0]) : ''}`;
@@ -155,13 +156,15 @@ function create(ctx: ModuleContext): AgentRuntime {
         },
         update: (item) => store.saveItem(item),
         patch: (fields) => { Object.assign(s, fields); save(s); },
-        permit: (tool) => permit(s, r, tool, cwd),
+        permit: (tool) => permit(s, r, tool, run.cwd),
       };
 
       try {
         const mandate = req.mandate;
         if (mandate && by === 'owner') {
-          await ctx.call('mandate.grant', { session: s.id, ...(mandate as unknown as Record<string, Json>) }, { kind: 'owner' }).catch((e) => ctx.log.warn('mandate not granted:', e.message));
+          // a refused mandate stops the dispatch with its reason; a granted one moves the run into its worktree
+          const granted = (await ctx.call('mandate.grant', { session: s.id, ...(mandate as unknown as Record<string, Json>) }, { kind: 'owner' })) as { cwd?: string } | null;
+          if (granted?.cwd) run.cwd = granted.cwd;
         }
         const builder = ctx.use('startContext');
         if (builder && !prev) run.prompt = await builder.build({ project: thing, task: req.task, provider: provider.id, session: s });
@@ -190,7 +193,8 @@ function create(ctx: ModuleContext): AgentRuntime {
         await runtime.dispatch({ provider: s.provider, project: s.project ?? s.cwd, task: text, resume: id }, 'owner');
         return;
       }
-      store.saveItem({ id: newId('i'), session: id, turn: store.items(id).reduce((m, i) => Math.max(m, i.turn), 0) + 1, ts: Date.now(), type: 'user', text });
+      r.turn += 1;
+      store.saveItem({ id: newId('i'), session: id, turn: r.turn, ts: Date.now(), type: 'user', text });
       s.state = 'running';
       save(s);
       await r.handle.send(text);

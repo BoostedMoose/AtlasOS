@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/flowchart.schema.json",
+  "title": "Atlas sheet: Flowchart",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"flowchart\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "flowchart"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "short id the edges use"
+              },
+              "label": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "step",
+                  "decision",
+                  "end"
+                ],
+                "default": "step"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "now",
+                  "next"
+                ]
+              },
+              "note": {
+                "type": "string",
+                "description": "short tag, e.g. \"arm-app-2 · now\""
+              },
+              "ref": {
+                "type": "string",
+                "description": "A path inside the project (\"src/bus\", \"src/bus/motion.c\") or a thing id (\"project:sensor-board\", \"agent:arm-app-2\"). Makes the element clickable on the map."
+              }
+            },
+            "required": [
+              "id",
+              "label"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "id of the start"
+              },
+              "to": {
+                "type": "string",
+                "description": "id of the end"
+              },
+              "label": {
+                "type": "string",
+                "description": "optional text on the arrow"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/table.schema.json",
+  "title": "Atlas sheet: Table",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"table\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "table"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "type": "object",
+      "properties": {
+        "columns": {
+          "type": "array",
+          "description": "the header",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "rows": {
+          "type": "array",
+          "description": "cells in column order",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          },
+          "minItems": 1
+        },
+        "status": {
+          "type": "string",
+          "description": "name of the column shown as status pills; default: a column called \"Status\""
+        },
+        "ref": {
+          "type": "string",
+          "description": "name of the column whose cells are refs"
+        }
+      },
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/chart.schema.json",
+  "title": "Atlas sheet: Chart",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"chart\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "chart"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "line",
+                "bar",
+                "stacked"
+              ],
+              "default": "line"
+            },
+            "title": {
+              "type": "string",
+              "description": "heading over the chart"
+            },
+            "unit": {
+              "type": "string",
+              "description": "appended to values, e.g. \"%\""
+            },
+            "x": {
+              "type": "array",
+              "description": "labels along the bottom",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "series": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": "array",
+                    "description": "numbers in the order of x; null for a gap",
+                    "items": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "ref": {
+                    "type": "string",
+                    "description": "A path inside the project (\"src/bus\", \"src/bus/motion.c\") or a thing id (\"project:sensor-board\", \"agent:arm-app-2\"). Makes the element clickable on the map."
+                  }
+                },
+                "required": [
+                  "name",
+                  "values"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "x",
+            "series"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "charts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "line",
+                      "bar",
+                      "stacked"
+                    ],
+                    "default": "line"
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "heading over the chart"
+                  },
+                  "unit": {
+                    "type": "string",
+                    "description": "appended to values, e.g. \"%\""
+                  },
+                  "x": {
+                    "type": "array",
+                    "description": "labels along the bottom",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  },
+                  "series": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "values": {
+                          "type": "array",
+                          "description": "numbers in the order of x; null for a gap",
+                          "items": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "ref": {
+                          "type": "string",
+                          "description": "A path inside the project (\"src/bus\", \"src/bus/motion.c\") or a thing id (\"project:sensor-board\", \"agent:arm-app-2\"). Makes the element clickable on the map."
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "values"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "x",
+                  "series"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "charts"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}

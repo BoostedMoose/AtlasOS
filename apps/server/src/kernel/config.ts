@@ -37,6 +37,8 @@ export interface AppConfig {
   machine?: string;
   /** project this app belongs to */
   project?: string;
+  /** an app started by AtlasOS keeps running when the server stops (and is found again after a restart); default true */
+  keepRunning?: boolean;
 }
 
 export interface MachineConfig {
@@ -78,6 +80,8 @@ export interface Config {
   knowledge: { kiwixServe: string; port: number; sources: KnowledgeSource[] };
   /** command that opens a path in the editor; {path} is replaced */
   editor: string;
+  /** git executable, for branch, changes and last commit of projects */
+  git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
 }
 
@@ -120,6 +124,7 @@ export function detect(): Config {
     core: { provider: 'local', fallback: 'claude', language: 'de' },
     knowledge: { kiwixServe: 'kiwix-serve', port: 4790, sources: [] },
     editor: 'code "{path}"',
+    git: 'git',
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
 }
@@ -187,7 +192,8 @@ export class ConfigStore {
     }
     const next = merge(detect(), this.file);
     if (process.env.ATLAS_PORT) next.server.port = Number(process.env.ATLAS_PORT);
-    for (const p of next.places) if (!existsSync(p.path)) this.problems.push(`Place "${p.name}": folder ${p.path} does not exist.`);
+    // places on another machine are network paths: checking them here could stall the server; their module reports them
+    for (const p of next.places) if (!p.machine && !existsSync(p.path)) this.problems.push(`Place "${p.name}": folder ${p.path} does not exist.`);
     this.value = next;
   }
 

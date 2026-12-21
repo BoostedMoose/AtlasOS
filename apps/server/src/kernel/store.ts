@@ -24,6 +24,7 @@ export class Store {
   private listeners: { prefix: string; fn: EventListener }[] = [];
   private waiting = new Map<string, (resolution: string) => void>();
   private itemListeners: ((item: Item) => void)[] = [];
+  private watchListeners: ((session: string) => void)[] = [];
 
   constructor(db: Db) {
     this.db = db;
@@ -161,6 +162,15 @@ export class Store {
 
   onItem(fn: (item: Item) => void) {
     this.itemListeners.push(fn);
+  }
+
+  /** A browser started watching a session's items (observers load the items of foreign sessions on demand). */
+  watched(session: string) {
+    for (const l of this.watchListeners) { try { l(session); } catch (err) { console.error('[store] watch listener failed', err); } }
+  }
+
+  onWatch(fn: (session: string) => void) {
+    this.watchListeners.push(fn);
   }
 
   items(session: string, limit = 2000): Item[] {

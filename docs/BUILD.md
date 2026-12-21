@@ -54,7 +54,7 @@ End with a short report: what works and how you tested it, what is not done, eve
 
 Names are fixed so server and web fit together. `→` is the result. Owner-only actions are marked (o).
 
-**Kernel:** `config.get` (o) → `{ value, file, problems }` · `config.set { section, value }` (o) · `modules.list`
+**Kernel:** `config.get` (o) → `{ value, file, problems, detected, path }` (`detected`: what this machine yields with an empty file; `path`: the config file) · `config.set { section, value }` (o) · `modules.list`
 
 **Agents (built):** `agent.dispatch { project, provider, task, model?, mandate? }` → `{ session }` · `agent.send { session, text }` · `agent.interrupt { session }` · `agent.stop { session }` · `agent.list { all? }` · `agent.providers` → `[{ id, name, ok, reason? }]` · `attention.list` · `attention.resolve { id, option }` (o)
 

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/decision.schema.json",
+  "title": "Atlas sheet: Decision",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"decision\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "decision"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "one sentence"
+        },
+        "context": {
+          "type": "string",
+          "description": "what the owner needs to know, 1–3 sentences"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "a letter: A, B, C"
+              },
+              "title": {
+                "type": "string"
+              },
+              "pros": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "cons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "effort": {
+                "type": "string",
+                "description": "e.g. \"S · ~20 min\""
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "A path inside the project (\"src/bus\", \"src/bus/motion.c\") or a thing id (\"project:sensor-board\", \"agent:arm-app-2\"). Makes the element clickable on the map."
+                }
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 2
+        },
+        "recommend": {
+          "type": "string",
+          "description": "id of the recommended option"
+        },
+        "why": {
+          "type": "string",
+          "description": "one or two sentences"
+        }
+      },
+      "required": [
+        "question",
+        "options"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}

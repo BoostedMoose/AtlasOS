@@ -23,12 +23,16 @@ export interface PanelDef {
   component: ComponentType<{ thing?: string }>;
 }
 
-export const definePanel = (def: PanelDef) => def;
+// A function declaration (hoisted), not a const: the panels import it while this module is still importing them.
+export function definePanel(def: PanelDef): PanelDef {
+  return def;
+}
 
-const found = import.meta.glob<{ default: PanelDef }>('./panels/*/index.tsx', { eager: true });
+/** A folder may register further panels next to its default one with `export const more = [definePanel(...)]`. */
+const found = import.meta.glob<{ default: PanelDef; more?: PanelDef[] }>('./panels/*/index.tsx', { eager: true });
 
 export const panels: PanelDef[] = Object.values(found)
-  .map((m) => m.default)
+  .flatMap((m) => [m.default, ...(m.more ?? [])])
   .filter((p): p is PanelDef => !!p?.id)
   .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 

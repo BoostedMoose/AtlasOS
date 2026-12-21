@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas/sheets/timeline.schema.json",
+  "title": "Atlas sheet: Timeline",
+  "description": "A file <project>/.atlas/sheets/<id>.json with template \"timeline\". See harness/sheets/README.md.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "const": "timeline"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string"
+    },
+    "thing": {
+      "type": "string",
+      "description": "where the sheet hangs on the map; default the project"
+    },
+    "content": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "when": {
+                "type": "string",
+                "description": "e.g. \"Jan\", \"this week\""
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "now",
+                  "next"
+                ],
+                "default": "next"
+              },
+              "note": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string",
+                "description": "A path inside the project (\"src/bus\", \"src/bus/motion.c\") or a thing id (\"project:sensor-board\", \"agent:arm-app-2\"). Makes the element clickable on the map."
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "template",
+    "title",
+    "content"
+  ],
+  "additionalProperties": true
+}
