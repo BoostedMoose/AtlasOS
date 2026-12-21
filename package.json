@@ -1,0 +1,15 @@
+{
+  "name": "atlasos",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "start": "node apps/server/src/index.ts",
+    "dev:web": "npm run dev -w apps/web",
+    "build": "npm run build -w apps/web",
+    "check": "tsc -p apps/server --noEmit && tsc -p apps/web --noEmit",
+    "test": "node --test apps/server/src"
+  },
+  "engines": { "node": ">=24" }
+}

@@ -1,0 +1,182 @@
+// HTTP and WebSocket. Modules add routes with http.route(); every route under /api needs a signed-in owner
+// unless it is marked public (login) or localOnly (hook endpoints that only this machine may call).
+import Fastify from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import cookie from '@fastify/cookie';
+import websocket from '@fastify/websocket';
+import fastifyStatic from '@fastify/static';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { WebSocket } from 'ws';
+import type { ClientMessage, Json, ServerMessage } from '@atlas/protocol';
+import { DATA_DIR, ROOT } from './config.ts';
+import type { ConfigStore } from './config.ts';
+import type { Store } from './store.ts';
+import { ActionError } from './actions.ts';
+import type { Actions } from './actions.ts';
+import type { Access } from './services.ts';
+
+export interface RouteOptions {
+  /** reachable without login (login and setup routes) */
+  public?: boolean;
+  /** only from this machine (loopback), no login: for hooks of local tools */
+  localOnly?: boolean;
+}
+
+type RouteHandler = (req: FastifyRequest, reply: FastifyReply) => unknown;
+interface Route { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; handler: RouteHandler; opts: RouteOptions }
+
+const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+
+export class Http {
+  private routes: Route[] = [];
+  private sockets = new Map<WebSocket, { watch: string | null }>();
+  private apps: FastifyInstance[] = [];
+  private config: ConfigStore;
+  private store: Store;
+  private actions: Actions;
+  /** set by the access module; until then only loopback is answered */
+  access: () => Access | undefined = () => undefined;
+  version = '0.1.0';
+
+  constructor(config: ConfigStore, store: Store, actions: Actions) {
+    this.config = config;
+    this.store = store;
+    this.actions = actions;
+    store.setBroadcast((msg) => this.broadcast(msg));
+  }
+
+  /** Add a route. Paths should start with /api/<module>/. Must be called during module setup. */
+  route(method: Route['method'], path: string, handler: RouteHandler, opts: RouteOptions = {}) {
+    this.routes.push({ method, path, handler, opts });
+  }
+
+  broadcast(msg: ServerMessage) {
+    let text: string | undefined;
+    for (const [socket, state] of this.sockets) {
+      if (msg.t === 'item' && state.watch !== msg.item.session) continue;
+      if (socket.readyState !== 1) continue;
+      socket.send((text ??= JSON.stringify(msg)));
+    }
+  }
+
+  private async build(https?: { key: string; cert: string }): Promise<FastifyInstance> {
+    const app = Fastify({ ...(https ? { https } : {}), bodyLimit: 8 * 1024 * 1024, trustProxy: false }) as unknown as FastifyInstance;
+    await app.register(cookie);
+    await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
+
+    app.addHook('onRequest', async (req, reply) => {
+      const cfg = (req.routeOptions.config ?? {}) as RouteOptions;
+      const url = req.url.split('?')[0];
+      const needsLogin = (url.startsWith('/api/') || url === '/ws') && !cfg.public && !cfg.localOnly;
+      if (cfg.localOnly && !isLoopback(req.ip)) return reply.code(403).send({ error: 'Only reachable from this machine.' });
+      const access = this.access();
+      if (!access) {
+        if (!isLoopback(req.ip)) return reply.code(503).send({ error: 'Access control is not loaded; only this machine is answered.' });
+        return;
+      }
+      const refusal = access.check(req, { needsLogin, localOnly: !!cfg.localOnly });
+      if (refusal) return reply.code(refusal.status).send({ error: refusal.message });
+    });
+
+    app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+      if (err instanceof ActionError) return reply.code(400).send({ ok: false, error: err.message });
+      const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+      if (status >= 500) console.error('[http]', err);
+      reply.code(status).send({ ok: false, error: err.message });
+    });
+
+    for (const r of this.routes) app.route({ method: r.method, url: r.path, handler: r.handler, config: r.opts });
+
+    app.post('/api/actions/:name', async (req) => {
+      const { name } = req.params as { name: string };
+      const result = await this.actions.call(name, (req.body ?? {}) as Record<string, Json>, { kind: 'owner' });
+      return { ok: true, result };
+    });
+    app.get('/api/actions', async () => this.actions.list());
+    app.get('/api/state', async () => this.store.snapshot());
+    app.get('/api/events', async (req) => {
+      const q = req.query as { thing?: string; limit?: string };
+      return this.store.recentEvents(Math.min(Number(q.limit) || 200, 1000), q.thing);
+    });
+    app.get('/api/sessions/:id/items', async (req) => this.store.items((req.params as { id: string }).id));
+
+    app.get('/ws', { websocket: true }, (socket: WebSocket) => {
+      this.sockets.set(socket, { watch: null });
+      const send = (msg: ServerMessage) => socket.readyState === 1 && socket.send(JSON.stringify(msg));
+      send({ t: 'hello', version: this.version, actions: this.actions.list(), user: { signedIn: true } });
+      send(this.store.snapshot());
+      socket.on('message', async (raw) => {
+        let msg: ClientMessage;
+        try { msg = JSON.parse(String(raw)); } catch { return; }
+        if (msg.t === 'watch') {
+          this.sockets.get(socket)!.watch = msg.session;
+        } else if (msg.t === 'action') {
+          try {
+            const result = await this.actions.call(msg.name, msg.params ?? {}, { kind: 'owner' });
+            send({ t: 'result', id: msg.id, ok: true, result });
+          } catch (e) {
+            if (!(e instanceof ActionError)) console.error(`[action ${msg.name}]`, e);
+            send({ t: 'result', id: msg.id, ok: false, error: (e as Error).message });
+          }
+        }
+      });
+      socket.on('close', () => this.sockets.delete(socket));
+      socket.on('error', () => this.sockets.delete(socket));
+    });
+
+    const dist = join(ROOT, 'apps', 'web', 'dist');
+    if (existsSync(dist)) {
+      await app.register(fastifyStatic, { root: dist, wildcard: false });
+      app.setNotFoundHandler((req, reply) => {
+        if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+        reply.code(404).send({ error: 'Not found' });
+      });
+    } else {
+      app.get('/', async () => 'AtlasOS server is running. The web app has not been built yet: run "npm run build".');
+    }
+    return app;
+  }
+
+  private async certificate(): Promise<{ key: string; cert: string }> {
+    const dir = join(DATA_DIR, 'cert');
+    const keyFile = join(dir, 'key.pem');
+    const certFile = join(dir, 'cert.pem');
+    if (!existsSync(keyFile) || !existsSync(certFile)) {
+      mkdirSync(dir, { recursive: true });
+      const selfsigned = await import('selfsigned');
+      const names = ['localhost', this.config.value.machine.name, ...this.config.value.server.allowedHosts];
+      const pems = await selfsigned.generate([{ name: 'commonName', value: 'AtlasOS' }], {
+        keySize: 2048, algorithm: 'sha256',
+        extensions: [{ name: 'subjectAltName', altNames: [...names.map((value) => ({ type: 2 as const, value })), { type: 7 as const, ip: '127.0.0.1' }] }],
+      } as never);
+      writeFileSync(keyFile, pems.private, { mode: 0o600 });
+      writeFileSync(certFile, pems.cert);
+    }
+    return { key: readFileSync(keyFile, 'utf8'), cert: readFileSync(certFile, 'utf8') };
+  }
+
+  async listen() {
+    const { port, host, https, httpsPort } = this.config.value.server;
+    const plain = await this.build();
+    await plain.listen({ port, host });
+    this.apps.push(plain);
+    console.log(`[http] AtlasOS on http://localhost:${port}`);
+    if (https) {
+      try {
+        const secure = await this.build(await this.certificate());
+        await secure.listen({ port: httpsPort, host });
+        this.apps.push(secure);
+        console.log(`[http] and on https://localhost:${httpsPort}`);
+      } catch (e) {
+        console.error('[http] HTTPS could not start:', e);
+        this.store.notice('HTTPS could not start', (e as Error).message);
+      }
+    }
+  }
+
+  async close() {
+    for (const s of this.sockets.keys()) s.close();
+    await Promise.all(this.apps.map((a) => a.close()));
+  }
+}

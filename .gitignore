@@ -1,0 +1,7 @@
+node_modules/
+.tools/
+data/
+dist/
+*.log
+atlas.config.json
+mocks/**/*.png
