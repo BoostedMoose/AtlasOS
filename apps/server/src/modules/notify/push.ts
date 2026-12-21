@@ -19,6 +19,8 @@ export type SendFn = (sub: Subscription, payload: string) => Promise<unknown>;
 
 export const MIGRATIONS = [
   `CREATE TABLE push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT, created INTEGER NOT NULL)`,
+  // the device (see access.devices) a subscription belongs to; it is dropped when that device is signed out
+  `ALTER TABLE push_subs ADD COLUMN device TEXT`,
 ];
 
 export function loadVapid(dir: string): Vapid {
@@ -52,15 +54,21 @@ export class Pusher {
     this.db = db; this.sendOne = sendOne; this.log = log;
   }
 
-  subscribe(sub: Subscription, label?: string) {
+  subscribe(sub: Subscription, label?: string, device?: string) {
     this.db.run(
-      `INSERT INTO push_subs (endpoint, p256dh, auth, label, created) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = coalesce(excluded.label, label)`,
-      sub.endpoint, sub.keys.p256dh, sub.keys.auth, label ?? null, Date.now());
+      `INSERT INTO push_subs (endpoint, p256dh, auth, label, created, device) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = coalesce(excluded.label, label), device = excluded.device`,
+      sub.endpoint, sub.keys.p256dh, sub.keys.auth, label ?? null, Date.now(), device ?? null);
   }
 
   unsubscribe(endpoint: string) {
     return this.db.run('DELETE FROM push_subs WHERE endpoint = ?', endpoint).changes > 0;
+  }
+
+  /** Drop every subscription of a signed-out device. Returns how many. */
+  removeDevice(device: string): number {
+    if (!device) return 0;
+    return Number(this.db.run('DELETE FROM push_subs WHERE device = ?', device).changes);
   }
 
   list(): Subscription[] {

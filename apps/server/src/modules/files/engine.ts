@@ -383,12 +383,13 @@ export class FileEngine {
 
   // ── queries ──
 
-  search(query: string, opts: { place?: string; limit?: number } = {}): Hit[] {
+  search(query: string, opts: { place?: string; limit?: number; skipPlaces?: string[] } = {}): Hit[] {
     const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
     if (!tokens.length) return [];
     const where = tokens.map(() => 'instr(lname, ?) > 0');
     const args: unknown[] = [...tokens];
     if (opts.place) { where.push('place = ?'); args.push(opts.place); }
+    if (opts.skipPlaces?.length) { where.push(`place NOT IN (${opts.skipPlaces.map(() => '?').join(', ')})`); args.push(...opts.skipPlaces); }
     const first = tokens[0];
     const rows = this.db.all<{ name: string; path: string; place: string; size: number; modified: number; dir: number }>(
       `SELECT name, path, place, size, modified, dir FROM files WHERE ${where.join(' AND ')}

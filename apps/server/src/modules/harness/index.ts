@@ -10,6 +10,7 @@ import { ActionError } from '../../kernel/actions.ts';
 import { CONFIG_FILE, ROOT } from '../../kernel/config.ts';
 import { slug } from '../../kernel/store.ts';
 import type { Policy, StartContext } from '../../kernel/services.ts';
+import { TaskAuthors } from './authors.ts';
 import { assemble, readBriefing, reportDigest } from './context.ts';
 import { gitOut, setGitPath } from './git.ts';
 import { Mandates } from './mandates.ts';
@@ -182,6 +183,7 @@ function setup(ctx: ModuleContext) {
     return dirs;
   }
 
+  const authors = new TaskAuthors(ctx.db);
   const tasks = new Map<string, string>();
   function taskOf(s: Session): string {
     let t = tasks.get(s.id);
@@ -199,7 +201,7 @@ function setup(ctx: ModuleContext) {
       const rec = m ? mandates.get(m.id) : undefined;
       const info = project(undefined, session)!;
       const d = evaluate(env(), {
-        session, tool, mandate: m, task: taskOf(session),
+        session, tool, mandate: m, task: authors.ownerText(session.id, taskOf(session)),
         cwd: rec?.state === 'active' && rec.cwd ? rec.cwd : cwd,
         projectRoot: info.path,
         gitDirs: rec?.worktree ? gitDirsOf(rec.worktree) : [],
@@ -365,6 +367,16 @@ Answer {"entries":[]} when nothing qualifies.`;
     return [...dirs.entries()].map(([k, project]) => ({ dir: real.get(k)!, project }));
   };
 
+  /** Reports of projects in "on request" places are the owner's to read; Core does not see them. */
+  function openReportDirs(dirs: { dir: string; project: string | null }[], caller: string) {
+    if (caller === 'owner') return dirs;
+    const e = env();
+    return dirs.filter((d) => {
+      const own = d.project ? project(d.project) : undefined;
+      return zoneOfIn(e, d.dir) !== 'request' && (!own || zoneOfIn(e, own.path) !== 'request');
+    });
+  }
+
   async function writeReport(sessionId: string) {
     const s = store.sessions.get(sessionId);
     if (!s || !s.controllable) return;
@@ -421,6 +433,8 @@ Answer {"entries":[]} when nothing qualifies.`;
       const ws: string[] = [];
       if (info) ws.push(`Project: ${info.name} (${info.path}), zone: ${zoneOfIn(env(), info.path)}.`);
       ws.push(`Working folder: ${m?.cwd ?? session.cwd}.`);
+      const author = authors.of(session.id);
+      if (author !== 'owner') ws.push(`This task was written by ${author === 'core' ? 'Core, the AtlasOS assistant' : 'AtlasOS'}, not by the owner. Places that are "on request" stay closed for it, even where the task names them.`);
       if (m) {
         const until = new Date(m.endsAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
         const budget = m.budget.kind === 'local-only' ? 'local model only' : `${m.budget.amount} ${m.budget.kind}`;
@@ -604,17 +618,17 @@ Answer {"entries":[]} when nothing qualifies.`;
     name: 'task.list',
     description: 'List task reports (newest first), optionally of one project.',
     params: { type: 'object', properties: { project: { type: 'string', description: 'project name or id' } } },
-    handler: (p) => {
+    handler: (p, caller) => {
       const only = p.project ? project(String(p.project)) : undefined;
       if (p.project && !only) throw new ActionError(`Project "${p.project}" was not found.`);
-      return readReports(reportDirs(only)).slice(0, 200).map(({ text: _t, ...r }) => r) as unknown as Json;
+      return readReports(openReportDirs(reportDirs(only), caller.kind)).slice(0, 200).map(({ text: _t, ...r }) => r) as unknown as Json;
     },
   });
   ctx.action({
     name: 'task.search',
-    description: 'Search all task reports for words (all must occur); returns matches with a snippet.',
+    description: 'Search all task reports for words (all must occur); returns matches with a snippet. Reports of projects in "on request" places are searched only for the owner.',
     params: { type: 'object', properties: { query: { type: 'string', description: 'words to find' } }, required: ['query'] },
-    handler: (p) => search(readReports(reportDirs()), String(p.query)) as unknown as Json,
+    handler: (p, caller) => search(readReports(openReportDirs(reportDirs(), caller.kind)), String(p.query)) as unknown as Json,
   });
 
   return { mandates, syncMemory };

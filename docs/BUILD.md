@@ -54,7 +54,7 @@ End with a short report: what works and how you tested it, what is not done, eve
 
 Names are fixed so server and web fit together. `→` is the result. Owner-only actions are marked (o).
 
-**Kernel:** `config.get` (o) → `{ value, file, problems, detected, path }` (`detected`: what this machine yields with an empty file; `path`: the config file) · `config.set { section, value }` (o) · `modules.list`
+**Kernel:** `config.get` (o) → `{ value, file, problems, detected, path }` (`detected`: what this machine yields with an empty file; `path`: the config file) · `config.set { section, value }` (o) · `modules.list` · `map.focus { target }` (moves the map on every open screen) · `server.restart` (o; exits with code 75, which `start.cmd` and `start.sh` answer with a new start)
 
 **Agents (built):** `agent.dispatch { project, provider, task, model?, mandate? }` → `{ session }` · `agent.send { session, text }` · `agent.interrupt { session }` · `agent.stop { session }` · `agent.list { all? }` · `agent.providers` → `[{ id, name, ok, reason? }]` · `attention.list` · `attention.resolve { id, option }` (o)
 
@@ -82,8 +82,20 @@ Names are fixed so server and web fit together. `→` is the result. Owner-only 
 
 **Notifications:** `push.key` → `{ publicKey }` · `push.subscribe { subscription }` (o) · `push.unsubscribe { endpoint }` (o) · `push.test` (o)
 
-**Self-improvement:** `proposal.list` · `proposal.suggest` · `proposal.build { id }` (o) · `proposal.accept { id }` (o) · `proposal.dismiss { id }` (o)
+**Self-improvement:** `proposal.list` · `proposal.get { id }` · `proposal.add { title, text?, why?, kind?, size? }` · `proposal.suggest` · `proposal.build { id, provider?, minutes? }` (o) · `proposal.check { id }` (o) · `proposal.accept { id, force? }` (o; rebuilds the web app when it changed) · `proposal.dismiss { id }` (o). Proposals are files in `proposals/`; a server only judges builds whose session it knows, so a test instance on the same checkout leaves them alone.
+
+**Documents (text inside files):** `documents.status` · `documents.search { query, place?, limit? }` · `documents.reindex` (per place, switched on with `contentSearch` in the place's settings)
+
+**Insight:** `insight.status` · `insight.run { project? }` (o) · `insight.suggestions` · `insight.decide` (o) · `insight.recompute`; in the projects module: `project.annotate { project, summary?, areas? }` (o)
+
+**Decisions:** a published sheet of template `decision` becomes an attention item; the owner's answer is written back with `sheet.decide`.
+
+**What Core may not do (callers other than the owner).** Core, working agents and the server (`Caller.kind` other than `owner`) are held to these limits; keep them when you add actions:
+- `agent.dispatch` starts an agent only in a *registered* project (no folder-path fallback) and not in a project that lies in an "on request" place. `agent.send` from Core is refused for a session under an active mandate and for a session whose project is "on request"; otherwise Core's text reaches the agent (and the conversation) prefixed with `[From Core, the AtlasOS assistant, not from the owner. …]`. `AgentRuntime.dispatch(req, by)`: pass the real author; `'owner'` only for an owner's request.
+- Only the owner's own task text opens an "on request" place for an agent: the harness reads the task's author from the session's *first* `agent.started` event (`data.by`); a task Core or the server wrote names nothing, and follow-ups never do. Sessions from before this rule (or whose start event is gone) count as not the owner's.
+- `file.list`, `file.grep`, `file.open`, `file.reveal` refuse paths in "on request" places (deepest place or policy zone decides); `file.search` and `file.grep` leave such files out; `task.list` and `task.search` leave out reports of "on request" projects. `PlaceGuard.resolve(path, { caller })` does the refusing: pass `caller.kind` from every action; leave it out only for the server's own work (indexing).
+- `app.test` with `url` or `health` is owner-only; Core tests a configured app by its id.
 
 ## Events on the map
 
-Emit events with `thing` (and `to` for a flow between two things) so the map can draw them: `app.started`, `app.stopped`, `agent.started`, `agent.tool`, `agent.finished`, `file.changed`, `briefing.updated`, `sheet.published`, `core.action`, `memory.suggested`, `relation.found`, `attention.added`.
+Emit events with `thing` (and `to` for a flow between two things) so the map can draw them: `app.started`, `app.stopped`, `agent.started`, `agent.tool`, `agent.finished`, `file.changed`, `briefing.updated`, `sheet.published`, `core.action`, `memory.suggested`, `relation.found`, `attention.added`. Other modules may listen to: `access.device.revoked { device }` (a device was signed out or revoked), `mandate.granted`, `mandate.ended`, `proposal.<status>`, `server.restarting`, `app.restarting`.

@@ -218,6 +218,9 @@ export class Suggester {
       const pkg = await readText(join(path, 'package.json'), 20_000);
       try { readme = String(JSON.parse(pkg).description ?? ''); } catch { /* none */ }
       if (!readme) readme = /^\s*description\s*=\s*["'](.+?)["']/m.exec(await readText(join(path, 'pyproject.toml'), 20_000))?.[1] ?? '';
+      // no README: the plan or the agents' instructions usually open with what the project is
+      const other = files.find((f) => /^(plan|claude|agents)\.md$/i.test(f));
+      if (!readme && other) readme = await readText(join(path, other), 8000);
     }
     const briefing = stripFrontMatter(await readText(join(path, '.atlas', 'briefing', 'state.md'), 4000));
     let atlas: Gathered['atlas'] = { areas: false };

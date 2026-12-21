@@ -80,7 +80,11 @@ export interface Config {
   };
   /** fallbackModel: the Claude model (alias or id) Core and opted-in utility jobs use on Claude */
   core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string };
-  knowledge: { kiwixServe: string; port: number; sources: KnowledgeSource[] };
+  knowledge: {
+    kiwixServe: string; port: number; sources: KnowledgeSource[];
+    /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */
+    contentScripts?: boolean;
+  };
   /** command that opens a path in the editor; {path} is replaced */
   editor: string;
   /** git executable, for branch, changes and last commit of projects */

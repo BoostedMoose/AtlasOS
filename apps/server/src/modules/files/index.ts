@@ -13,7 +13,7 @@ import { DATA_DIR } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { sendFile } from './content.ts';
 import { FileEngine, MIGRATIONS } from './engine.ts';
-import { GuardError, PlaceGuard, isInside } from './guard.ts';
+import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
 
 const LIST_LIMIT = 5000;
@@ -67,7 +67,29 @@ export default defineModule({
   setup(ctx: ModuleContext) {
     ctx.db.migrate('files', MIGRATIONS);
     const engine = (current = new FileEngine(ctx));
-    const guard = new PlaceGuard<PlaceConfig>(() => ctx.config.value.places, () => [resolve(DATA_DIR)]);
+    const guard = new PlaceGuard<PlaceConfig>(() => ctx.config.value.places, () => [resolve(DATA_DIR)], (real) => ctx.use('policy')?.zoneOf(real));
+
+    /** Zone of a folder without touching the disk: the policy's (which knows deeper zones), else the deepest place. */
+    function zoneOfDir(dir: string): string {
+      const z = ctx.use('policy')?.zoneOf(dir);
+      if (z && z !== 'outside') return z;
+      let best: PlaceConfig | undefined;
+      for (const p of ctx.config.value.places) {
+        if (isInside(resolve(p.path), dir) && (!best || resolve(p.path).length > resolve(best.path).length)) best = p;
+      }
+      return best?.zone ?? 'outside';
+    }
+    /** For a caller other than the owner: whether a file lies in an "on request" place (cached per folder). */
+    function closedFor(caller: string): ((file: string) => boolean) | undefined {
+      if (opensOnRequest(caller)) return undefined;
+      const seen = new Map<string, boolean>();
+      return (file) => {
+        const dir = dirname(file);
+        let closed = seen.get(dir);
+        if (closed === undefined) { closed = zoneOfDir(dir) === 'request'; seen.set(dir, closed); }
+        return closed;
+      };
+    }
 
     ctx.onStop(() => engine.stop());
     ctx.config.onChange((c, changed) => {
@@ -112,10 +134,10 @@ export default defineModule({
 
     ctx.action({
       name: 'file.list',
-      description: 'List a folder inside a registered place: name, path, folder or file, size, modified.',
+      description: 'List a folder inside a registered place: name, path, folder or file, size, modified. Places that are "on request" are open only to the owner.',
       params: { type: 'object', properties: { path: { type: 'string', description: 'absolute path of the folder' } }, required: ['path'] },
-      handler: guarded(async (p) => {
-        const { real, path } = await guard.resolve(p.path);
+      handler: guarded(async (p, caller) => {
+        const { real, path } = await guard.resolve(p.path, { caller: caller.kind });
         const list = await readdir(real, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
           if (e.code === 'ENOTDIR') throw new ActionError('That is a file, not a folder. Use file.open to open it.');
           throw e;
@@ -136,7 +158,7 @@ export default defineModule({
 
     ctx.action({
       name: 'file.search',
-      description: 'Find files and folders by name in the index of all places (every word must appear in the name).',
+      description: 'Find files and folders by name in the index of all places (every word must appear in the name). Places that are "on request" are searched only for the owner.',
       params: {
         type: 'object',
         properties: {
@@ -146,19 +168,28 @@ export default defineModule({
         },
         required: ['query'],
       },
-      handler: (p) => {
+      handler: (p, caller) => {
         let place: string | undefined;
         if (str(p.place)) {
           place = engine.placeId(str(p.place));
           if (!place) throw new ActionError(`There is no place "${str(p.place)}".`);
         }
-        return engine.search(str(p.query), { place, limit: Number(p.limit) || 50 }) as unknown as Json;
+        const limit = Number(p.limit) || 50;
+        const closed = closedFor(caller.kind);
+        if (!closed) return engine.search(str(p.query), { place, limit }) as unknown as Json;
+        // Core and agents: places that are "on request" (and deeper zones of that kind) are left out
+        const places = ctx.config.value.places;
+        const wanted = place ? places.find((x) => x.id === place) : undefined;
+        if (wanted && zoneOfDir(resolve(wanted.path)) === 'request') throw new ActionError(onRequestMessage(wanted.path, wanted.name));
+        const skipPlaces = places.filter((x) => x.zone === 'request').map((x) => x.id);
+        const hits = engine.search(str(p.query), { place, limit: Math.min(limit * 2, 500), skipPlaces });
+        return hits.filter((h) => !closed(h.path)).slice(0, limit) as unknown as Json;
       },
     });
 
     ctx.action({
       name: 'file.grep',
-      description: 'Search inside file contents under a folder of a registered place (ripgrep). Text is matched literally unless regex is true.',
+      description: 'Search inside file contents under a folder of a registered place (ripgrep). Text is matched literally unless regex is true. Places that are "on request" are searched only for the owner.',
       params: {
         type: 'object',
         properties: {
@@ -169,10 +200,10 @@ export default defineModule({
         },
         required: ['query', 'path'],
       },
-      handler: guarded(async (p) => {
-        const { real } = await guard.resolve(p.path);
+      handler: guarded(async (p, caller) => {
+        const { real } = await guard.resolve(p.path, { caller: caller.kind });
         try {
-          const r = await grep({ query: str(p.query), path: real, limit: Number(p.limit) || 100, regex: p.regex === true });
+          const r = await grep({ query: str(p.query), path: real, limit: Number(p.limit) || 100, regex: p.regex === true, skip: closedFor(caller.kind) });
           return r.hits as unknown as Json;
         } catch (e) {
           throw new ActionError((e as Error).message);
@@ -186,8 +217,8 @@ export default defineModule({
       name: 'file.open',
       description: 'Open a file or folder of a registered place in the configured editor (Settings → editor).',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-      handler: guarded(async (p) => {
-        const { real } = await guard.resolve(p.path);
+      handler: guarded(async (p, caller) => {
+        const { real } = await guard.resolve(p.path, { caller: caller.kind });
         const template = ctx.config.value.editor;
         if (!template.includes('{path}')) throw new ActionError('The editor command in Settings must contain {path}, for example: code "{path}".');
         try {
@@ -203,8 +234,8 @@ export default defineModule({
       name: 'file.reveal',
       description: 'Show a file or folder of a registered place in the system file manager.',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-      handler: guarded(async (p) => {
-        const { real } = await guard.resolve(p.path);
+      handler: guarded(async (p, caller) => {
+        const { real } = await guard.resolve(p.path, { caller: caller.kind });
         const isDir = (await stat(real)).isDirectory();
         try {
           if (process.platform === 'win32') await runDetached('explorer.exe', [isDir ? real : `/select,${real}`], false);

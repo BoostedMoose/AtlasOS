@@ -71,10 +71,9 @@ export class Http {
       const needsLogin = (url.startsWith('/api/') || url === '/ws') && !cfg.public && !cfg.localOnly;
       if (cfg.localOnly && !isLoopback(req.ip)) return reply.code(403).send({ error: 'Only reachable from this machine.' });
       const access = this.access();
-      if (!access) {
-        if (!isLoopback(req.ip)) return reply.code(503).send({ error: 'Access control is not loaded; only this machine is answered.' });
-        return;
-      }
+      // without the access module nothing checks sign-in, host or origin: answer nobody, not even this machine
+      // (a web page open on this machine could otherwise reach the server through a rebound host name)
+      if (!access) return reply.code(503).send({ error: 'Access control did not start, so AtlasOS answers nothing. Look at the server console for the reason.' });
       const headers = access.headers?.(req);
       if (headers) reply.headers(headers);
       const refusal = access.check(req, { needsLogin, localOnly: !!cfg.localOnly });

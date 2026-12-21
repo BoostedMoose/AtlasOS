@@ -7,7 +7,11 @@ import { IgnoreMatcher } from './ignore.ts';
 import { walk } from './walker.ts';
 
 export interface GrepHit { path: string; line: number; text: string }
-export interface GrepOptions { query: string; path: string; limit?: number; regex?: boolean }
+export interface GrepOptions {
+  query: string; path: string; limit?: number; regex?: boolean;
+  /** files whose hits are left out (e.g. a nested place the caller may not look into) */
+  skip?: (file: string) => boolean;
+}
 
 const MAX_LINE = 300;
 const MAX_FILE = 2 * 1024 * 1024;
@@ -53,7 +57,7 @@ function viaRipgrep(rg: string, opts: GrepOptions, limit: number): Promise<{ hit
         if (!line) continue;
         try {
           const ev = JSON.parse(line);
-          if (ev.type === 'match' && hits.length < limit) {
+          if (ev.type === 'match' && hits.length < limit && !opts.skip?.(ev.data.path.text ?? '')) {
             hits.push({ path: ev.data.path.text ?? '', line: ev.data.line_number, text: clip(ev.data.lines.text ?? '') });
             if (hits.length >= limit) { truncated = true; child.kill(); }
           }
@@ -102,7 +106,7 @@ async function builtIn(opts: GrepOptions, limit: number): Promise<{ hits: GrepHi
   } else {
     await walk({
       root: opts.path, matcher: new IgnoreMatcher(opts.path), dirs: 4, stats: 16,
-      onBatch: (batch) => { for (const e of batch) if (!e.dir && e.size <= MAX_FILE && files.length < 300000) files.push({ path: e.path, size: e.size }); },
+      onBatch: (batch) => { for (const e of batch) if (!e.dir && e.size <= MAX_FILE && files.length < 300000 && !opts.skip?.(e.path)) files.push({ path: e.path, size: e.size }); },
     });
   }
   const hits: GrepHit[] = [];

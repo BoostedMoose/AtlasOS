@@ -19,6 +19,13 @@ const RETRY_MAX = 5000;
 const BACKFILL_EVERY_MS = 4000;
 /** Which relation wins when one pair has several kinds of evidence; the others are listed with it. */
 const PRIORITY = ['handoff', 'uses', 'memory', 'session', 'cochange'];
+/**
+ * Right after a start other modules are still reading (projects on shares, found relations, native memories):
+ * memory rows are only added, not removed, and nothing is announced as new, because nothing is new after a restart.
+ */
+const STARTUP_GRACE_MS = 10 * MINUTE;
+/** A relation that faded and came back is announced again only after this long. */
+const REANNOUNCE_MS = 7 * 24 * 60 * MINUTE;
 /** User text longer than this is a pasted document, not the task. */
 const TEXT_MAX = 2000;
 
@@ -37,7 +44,7 @@ export interface ObservedStatus {
 
 export class Observed {
   private ctx: ModuleContext;
-  private started = Date.now();
+  private started: number;
   private retry: { until: number; run: (final: boolean) => boolean }[] = [];
   private resolverCache?: { at: number; r: Resolver };
   private watchedThisRun = new Set<string>();
@@ -45,8 +52,9 @@ export class Observed {
   private dirtyFlag = true;
   recomputedAt: number | null = null;
 
-  constructor(ctx: ModuleContext) {
+  constructor(ctx: ModuleContext, started = Date.now()) {
     this.ctx = ctx;
+    this.started = started;
   }
 
   get dirty() {
@@ -234,7 +242,7 @@ export class Observed {
     const db = this.ctx.db;
     const before = db.all<{ n: number }>("SELECT COUNT(*) AS n FROM insight_link WHERE kind = 'memory'")[0]?.n ?? 0;
     db.tx(() => {
-      db.run("DELETE FROM insight_link WHERE kind = 'memory'");
+      if (Date.now() - this.started > STARTUP_GRACE_MS) db.run("DELETE FROM insight_link WHERE kind = 'memory'");
       for (const x of rows) db.run('INSERT OR REPLACE INTO insight_link (kind, a, b, key, ts, strong, note) VALUES (?, ?, ?, ?, ?, ?, ?)', x.kind, x.a, x.b, x.key, x.ts, x.strong, x.note);
     });
     if (rows.length || before) this.dirtyFlag = true;
@@ -304,7 +312,8 @@ export class Observed {
     const declaredPairs = pairsOf('declared');
     const foundPairs = pairsOf('found');
 
-    const before = new Map(db.all<{ kind: string; a: string; b: string; active: number }>('SELECT kind, a, b, active FROM insight_pair').map((r) => [`${r.kind}|${r.a}|${r.b}`, r.active]));
+    const before = new Map(db.all<{ kind: string; a: string; b: string; active: number; announced: number | null }>('SELECT kind, a, b, active, announced FROM insight_pair')
+      .map((r) => [`${r.kind}|${r.a}|${r.b}`, r]));
     const winners = new Map<string, { stat: PairStat; text: string; more: string[] }>();
     const rows: { stat: PairStat; active: boolean; text: string }[] = [];
     for (const stat of stats) {
@@ -320,11 +329,25 @@ export class Observed {
       else cur.more.push(text);
     }
 
+    const winnerKeys = new Set([...winners.values()].map((w) => `${w.stat.kind}|${w.stat.from}|${w.stat.to}`));
+    const announce: typeof rows = [];
+    const settling = now - this.started < STARTUP_GRACE_MS;
+    for (const r of settling ? [] : rows) {
+      const key = `${r.stat.kind}|${r.stat.from}|${r.stat.to}`;
+      const was = before.get(key);
+      if (winnerKeys.has(key) && !was?.active && !(was?.announced && now - was.announced < REANNOUNCE_MS)) announce.push(r);
+    }
     db.tx(() => {
       db.run('DELETE FROM insight_pair');
-      for (const { stat, active, text } of rows) {
-        db.run('INSERT INTO insight_pair (kind, a, b, count, strong, first, last, active, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          stat.kind, stat.from, stat.to, stat.count, stat.strong, stat.first, stat.last, active ? 1 : 0, text);
+      for (const r of rows) {
+        const { stat, text } = r;
+        const was = before.get(`${stat.kind}|${stat.from}|${stat.to}`);
+        // a project on a share may not be loaded yet: its pairs keep their state until it is
+        const pending = settling && !!was?.active && (!store.things.has(stat.from) || !store.things.has(stat.to));
+        const active = r.active || pending;
+        const announced = announce.includes(r) ? now : before.get(`${stat.kind}|${stat.from}|${stat.to}`)?.announced ?? null;
+        db.run('INSERT INTO insight_pair (kind, a, b, count, strong, first, last, active, evidence, announced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          stat.kind, stat.from, stat.to, stat.count, stat.strong, stat.first, stat.last, active ? 1 : 0, text, announced);
       }
     });
 
@@ -340,8 +363,7 @@ export class Observed {
       });
     }
     store.syncRelations(SOURCE, 'observed', rels);
-    for (const { stat, text } of winners.values()) {
-      if (before.get(`${stat.kind}|${stat.from}|${stat.to}`)) continue;
+    for (const { stat, text } of announce) {
       store.emit('relation.found', {
         thing: stat.from, to: stat.to, text: `${stat.kind}: ${text}`,
         data: { relation: `${stat.kind}:${stat.from}>${stat.to}:observed`, kind: stat.kind, origin: 'observed' },

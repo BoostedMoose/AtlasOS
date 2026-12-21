@@ -144,7 +144,7 @@ export interface DecideInput {
   mandate?: Mandate;
   /** the project's own folder (the owner's checkout) */
   projectRoot: string;
-  /** the owner's task, to see whether an on-request place was named */
+  /** the owner's own task text, to see whether an on-request place was named; '' when Core or the server wrote the task */
   task: string;
   /** git folders of the working folder: hooks and configuration are the owner's */
   gitDirs?: string[];

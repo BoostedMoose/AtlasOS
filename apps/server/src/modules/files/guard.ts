@@ -52,16 +52,52 @@ export interface ResolveOptions {
   follow?: boolean;
   /** the action changes things: refused in a read zone, and never the place folder itself */
   write?: boolean;
+  /** who asks (a Caller kind). Anyone but the owner is refused in places that are "on request".
+   *  Left out only by the server's own work (indexing), never for an action. */
+  caller?: string;
+}
+
+/** Zone of a path that lies in a place, when more than the places decide it (the harness policy's zones). */
+export type ZoneOf = (real: string) => GuardedPlace['zone'] | 'outside' | undefined;
+
+/** Whether a caller may look into a place that is "on request": only the owner, and the server's own work. */
+export const opensOnRequest = (caller: string | undefined) => caller === undefined || caller === 'owner';
+
+export function onRequestMessage(path: string, name: string): string {
+  return `${path} lies in "${name}", a place that is "on request". Only the owner looks there: ask the owner to look themselves, or to name the folder in a task they give an agent.`;
 }
 
 export class PlaceGuard<P extends GuardedPlace> {
   private places: () => P[];
   private forbidden: () => string[];
+  private zoneOf: ZoneOf;
 
-  /** `forbidden`: folders no place may reach, even when one contains them (AtlasOS's own data holds keys and sessions). */
-  constructor(places: () => P[], forbidden: () => string[] = () => []) {
+  /** `forbidden`: folders no place may reach, even when one contains them (AtlasOS's own data holds keys and sessions).
+   *  `zoneOf`: zones beyond the places' own (deeper policy zones); the deepest place decides when it answers nothing. */
+  constructor(places: () => P[], forbidden: () => string[] = () => [], zoneOf: ZoneOf = () => undefined) {
     this.places = places;
     this.forbidden = forbidden;
+    this.zoneOf = zoneOf;
+  }
+
+  /** The zone of a real path: the policy's when it knows one, else the deepest place containing it. */
+  async zoneAt(real: string): Promise<{ zone: GuardedPlace['zone'] | 'outside'; name: string }> {
+    let best: { root: string; place: P } | undefined;
+    for (const place of this.places()) {
+      let root: string;
+      try { root = await realpath.native(place.path); } catch { continue; }
+      if (isInside(root, real) && (!best || root.length > best.root.length)) best = { root, place };
+    }
+    const fromPolicy = this.zoneOf(real);
+    const zone = fromPolicy && fromPolicy !== 'outside' ? fromPolicy : best?.place.zone ?? 'outside';
+    return { zone, name: best?.place.name ?? real };
+  }
+
+  /** Refuses a caller other than the owner in an "on request" place. */
+  async checkOpen(real: string, path: string, caller: string | undefined) {
+    if (opensOnRequest(caller)) return;
+    const z = await this.zoneAt(real);
+    if (z.zone === 'request') throw new GuardError(onRequestMessage(path, z.name));
   }
 
   async resolve(input: unknown, opts: ResolveOptions = {}): Promise<Resolved<P>> {
@@ -86,6 +122,7 @@ export class PlaceGuard<P extends GuardedPlace> {
         if (place.zone === 'read') throw new GuardError(`Place "${place.name}" is read-only. Change its zone in Settings to allow changes.`);
         if (fold(real) === fold(root) || fold(path) === fold(resolve(place.path))) throw new GuardError('The place folder itself cannot be changed here.');
       }
+      await this.checkOpen(real, path, opts.caller);
       return { place, path, real };
     }
     throw new GuardError(`${path} is outside the registered places. Add its folder as a place in Settings to use it.`);

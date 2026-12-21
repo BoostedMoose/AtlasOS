@@ -35,6 +35,12 @@ export default defineModule({
       batcher.add({ id: String(e.data?.id ?? ''), kind, title: item?.title ?? e.text ?? 'Needs you', detail: item?.detail, thing: item?.thing ?? e.thing });
     });
 
+    // a device that was revoked or signed out must stop receiving notification titles
+    ctx.store.on('access.device.revoked', (e) => {
+      const n = pusher.removeDevice(String(e.data?.device ?? ''));
+      if (n) ctx.log.info(`removed ${n} push subscription(s) of a signed-out device`);
+    });
+
     ctx.action({
       name: 'push.key',
       description: 'Public key a device needs to subscribe to push notifications.',
@@ -45,9 +51,9 @@ export default defineModule({
       description: 'Register this device for push notifications.',
       audience: 'owner',
       params: { type: 'object', properties: { subscription: { type: 'object', description: 'PushSubscription.toJSON()' }, label: { type: 'string', description: 'device name' } }, required: ['subscription'] },
-      handler: (p) => {
+      handler: (p, caller) => {
         if (!validSubscription(p.subscription)) throw new ActionError('This is not a valid push subscription (it needs an https endpoint and keys).');
-        pusher.subscribe(p.subscription, typeof p.label === 'string' ? p.label : undefined);
+        pusher.subscribe(p.subscription, typeof p.label === 'string' ? p.label : undefined, caller.device);
         return { devices: pusher.list().length };
       },
     });

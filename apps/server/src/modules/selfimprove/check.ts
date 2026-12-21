@@ -257,8 +257,11 @@ export async function buildWeb(root: string, timeoutMs = 5 * 60_000): Promise<{ 
 
 /** Environment for code from the branch: its own data, config, harness and memory folders, never the server's. */
 function isolatedEnv(scratch: string, root: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(env)) if (k.startsWith('ATLAS_')) delete env[k];
+  // only what a program needs to run at all: keys and tokens in the server's environment are not handed to branch code
+  const keep = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+    'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'USERNAME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS']);
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (keep.has(k.toUpperCase())) env[k] = v;
   for (const d of ['data', 'harness', 'memory', 'home', 'proposals']) mkdirSync(join(scratch, d), { recursive: true });
   Object.assign(env, {
     ATLAS_DATA: join(scratch, 'data'), ATLAS_CONFIG: join(scratch, 'atlas.config.json'), ATLAS_HARNESS: join(scratch, 'harness'),

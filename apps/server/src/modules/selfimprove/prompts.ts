@@ -63,7 +63,7 @@ export function suggestPrompt(input: {
   parts.push('', 'Recent failures and notices:', ...(input.failures.length ? input.failures.slice(0, 15).map((f) => `- ${oneLine(f).slice(0, 200)}`) : ['- none']));
   parts.push('', 'Open todos:', ...(input.todos.length ? input.todos.slice(0, 12).map((t) => `- ${oneLine(t).slice(0, 160)}`) : ['- none']));
   parts.push('', 'Existing proposals (do not repeat):', ...(input.proposals.length ? input.proposals.slice(0, 40).map((p) => `- ${p.title} (${p.status})`) : ['- none']));
-  parts.push('', 'Suggest up to 3 small, concrete ideas.');
+  parts.push('', 'Suggest up to 3 small, concrete ideas. Every action listed above already exists and works: do not suggest something an existing action already does under another name (check the list first). Fewer ideas, or none, is better than a duplicate.');
   let text = parts.join('\n');
   if (text.length > maxChars) text = text.slice(0, maxChars - 200) + '\n…\nSuggest up to 3 small, concrete ideas.';
   return text;

@@ -479,7 +479,11 @@ const WRITE = lowerSet(`
 `);
 const PROCESS = lowerSet('kill pkill killall taskkill stop-process spps');
 const NET_CLIENT = lowerSet('curl curl.exe wget invoke-webrequest iwr invoke-restmethod irm');
-const REMOTE = lowerSet('ssh scp sftp ftp telnet nc ncat netcat socat rsh rlogin mosh enter-pssession new-pssession');
+const REMOTE = lowerSet('ssh scp sftp ftp tftp telnet nc ncat netcat socat rsh rlogin mosh enter-pssession new-pssession');
+/** programs that talk to the network without being a download client; a hostname alone can carry data out (DNS) */
+const NET_PROBE = lowerSet('nslookup dig host drill ping ping.exe tnc tracert tracepath traceroute pathping mtr certutil certutil.exe bitsadmin bitsadmin.exe arp-scan whois ftp.exe tftp.exe');
+/** PowerShell nouns that reach the network, whatever the verb */
+const NET_NOUN = /^(dnsname|connection|netconnection|wsman\w*|webrequest|restmethod|nettcp\w*|webserviceproxy|cimsession|pssession|mailmessage|bitstransfer|tcpclient)$/;
 const OPENERS = lowerSet('code code-insiders start explorer explorer.exe open xdg-open invoke-item ii notepad notepad.exe');
 const SHELLS = lowerSet('bash sh zsh dash ksh fish ash busybox pwsh powershell cmd cmd.exe pwsh.exe powershell.exe wsl wsl.exe');
 const WRAPPERS = lowerSet('nohup time nice ionice stdbuf caffeinate unbuffer chronic setsid');
@@ -759,6 +763,7 @@ function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   if (BUILD.has(name)) { build(run, name, a, line); return; }
   if (PROCESS.has(name)) { acc.raise('ask', `${line} stops processes; AtlasOS cannot tell which ones belong to the task`); return; }
   if (NET_CLIENT.has(name)) { netClient(run, a, line); return; }
+  if (NET_PROBE.has(name)) { acc.network = true; acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`); return; }
   if (REMOTE.has(name)) { acc.raise('owner', `${line} works on another machine`); return; }
   if (OPENERS.has(name)) { acc.raise('ask', `${line} opens a program on the owner's desktop`); return; }
   if (SHELLS.has(name)) { shell(run, name, rest, heredocs, line); return; }
@@ -771,7 +776,7 @@ function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   acc.raise('ask', `${line}: AtlasOS does not know the program "${head.v}"`, true);
 }
 
-const known = (n: string) => n in HANDLERS || [READ, SEARCH, BUILD, SYSTEM, SYSTEM_PKG, DELETE, MOVE, WRITE, PROCESS, NET_CLIENT, REMOTE, OPENERS, SHELLS, WRAPPERS, INTERP, PKG_JS, NPX].some((s) => s.has(n));
+const known = (n: string) => n in HANDLERS || [READ, SEARCH, BUILD, SYSTEM, SYSTEM_PKG, DELETE, MOVE, WRITE, PROCESS, NET_CLIENT, NET_PROBE, REMOTE, OPENERS, SHELLS, WRAPPERS, INTERP, PKG_JS, NPX].some((s) => s.has(n));
 
 interface Call { run: Run; name: string; words: Word[]; rest: Word[]; a: Args; line: string; heredocs: string[] }
 
@@ -1439,6 +1444,11 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
   const pathWords = [a.value('-path', '-literalpath', '-filepath', '-destination'), ...a.pos].filter((w): w is Word => !!w);
   const registry = a.all.some((w) => /^(hklm|hkcu|hkcr|hku|hkcc|registry)::?/i.test(w.v));
   if (registry && verb !== 'get' && verb !== 'test') { run.acc.raise('owner', `${line} changes the Windows registry`); return; }
+  if (noun && NET_NOUN.test(noun)) {
+    run.acc.network = true;
+    run.acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`);
+    return;
+  }
   if (/^(get|test|find|measure|compare|format|select|where|sort|group|convertto|convertfrom|show|search|trace|resolve|split|join|read|wait|debug|out)$/.test(verb)) {
     if (verb === 'out' && noun !== 'string' && noun !== 'null' && noun !== 'host' && noun !== 'default') { run.acc.raise('ask', `${line} sends output somewhere AtlasOS does not know`, true); return; }
     readArgs(run, pathWords.filter((w) => !/^(name|property)$/i.test(w.v)), line);

@@ -8,7 +8,8 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Caller } from '../../kernel/actions.ts';
-import { ROOT } from '../../kernel/config.ts';
+import { CONFIG_FILE, DATA_DIR, ROOT } from '../../kernel/config.ts';
+import { createHash } from 'node:crypto';
 import { buildWeb, CHECK_SCRIPT, findUp, linkDeps, moduleDirs, passed, removeLink, runChecks, unlinkInside } from './check.ts';
 import { Git } from './git.ts';
 import { create, move, parse, serialize, STATUS_LABEL, titleKey, toPublic, TransitionError } from './proposal.ts';
@@ -162,10 +163,16 @@ function setup(ctx: ModuleContext) {
   store.on('mandate.ended', (e) => { if (typeof e.data?.mandate === 'string') ended.add(e.data.mandate); });
 
   const settling = new Set<string>();
+  /** proposals whose agent is being started right now: no session or mandate is known yet, which must not read as "ended" */
+  const dispatching = new Set<string>();
   async function settle(p: Proposal, atStart = false) {
-    if (p.status !== 'building' || settling.has(p.id)) return;
+    if (p.status !== 'building' || settling.has(p.id) || dispatching.has(p.id)) return;
     const s = p.session ? store.sessions.get(p.session) : undefined;
     if (s && LIVE.has(s.state)) return;
+    // Another AtlasOS on this checkout (a test instance with its own data folder) reads the same proposal files
+    // but does not know the session: the build is not this server's to judge.
+    if (p.session && !s) return;
+    if (!p.session && !atStart && Date.now() - p.updated < 120_000) return;
     const m = await mandate(p.mandate);
     if (m?.state === 'active') return;
     if (m && !ended.has(m.id) && !atStart) {
@@ -174,6 +181,7 @@ function setup(ctx: ModuleContext) {
       if (Date.now() - since < 60_000) return;
     }
     settling.add(p.id);
+    log.info(`${p.id}: build over (session ${p.session ?? 'none'} ${s?.state ?? 'not known'}, mandate ${p.mandate ?? 'none'} ${m?.state ?? 'not known'}); reviewing`);
     try {
       await review(p, m);
     } catch (e) {
@@ -231,11 +239,19 @@ function setup(ctx: ModuleContext) {
       const known = ((await ctx.call('modules.list', {}, { kind: 'system' })) as unknown as { id: string }[]).map((x) => x.id);
       const changed = files.map((f) => f.file);
       try {
+        // the checks run code from the branch with the server's rights: note what must not change while they run
+        const before = guarded();
         checks = await runChecks({
           root: wt, files: changed, ownFoldersOnly: p.kind !== 'improvement', knownModules: known,
           newDirs: moduleDirs(changed).filter((d) => !git.existedAt(SELF, p.base!, d)), scratch,
           onStep: (name) => log.info(`${p.id}: ${name}`),
         });
+        const after = guarded();
+        const touched = Object.keys(before).filter((k) => before[k] !== after[k]);
+        if (touched.length) {
+          checks.push({ name: 'outside changes', command: 'compare before and after the checks', level: 'fail', seconds: 0, summary: `while the checks ran, this changed outside the worktree: ${touched.join(', ')}. Code from the branch may have done it. Look before you accept anything.` });
+          store.notice('A proposal\'s checks changed files outside its worktree', `While the checks of "${p.title}" ran, this changed: ${touched.join(', ')}. Code from the branch may have done it; look at these before you restart AtlasOS or accept the proposal.`, projectThing());
+        }
       } finally {
         if (!unlinkInside(wt)) log.warn(`links in ${wt} could not all be removed`);
       }
@@ -246,6 +262,16 @@ function setup(ctx: ModuleContext) {
     const failed = checks.filter((c) => c.level === 'fail').map((c) => c.name);
     step(p, 'ready', 'system', ok ? 'checks passed' : `checks failed: ${failed.join(', ')}`);
     announce(p, `Ready for review: ${p.title}`, `${ok ? 'All checks passed' : `Checks failed: ${failed.join(', ')}`}. ${files.length} file(s) changed on branch \`${branch}\`. Accept or dismiss it in Proposals.`);
+  }
+
+  /** What code from a branch must not touch while its checks run: the main checkout, the settings and the sign-in data. */
+  function guarded(): Record<string, string> {
+    const hash = (file: string) => { try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return 'missing'; } };
+    return {
+      'the main checkout of AtlasOS': `${git.head(SELF) ?? ''}\n${git.out(SELF, ['status', '--porcelain']) ?? ''}`,
+      'the settings file': hash(CONFIG_FILE),
+      'the sign-in data': hash(join(DATA_DIR, 'access', 'access.json')),
+    };
   }
 
   /** the harness's mandate review is replaced by the proposal's own item, which leads to accept or dismiss */
@@ -342,6 +368,7 @@ function setup(ctx: ModuleContext) {
     Object.assign(p, { attempt, provider, branch, base: baseNow, session: undefined, mandate: undefined, worktree: undefined, review: undefined, outcome: undefined });
     step(p, 'building', 'owner', `provider ${provider}, branch ${branch}`);
     let session: Session;
+    dispatching.add(p.id);
     try {
       session = await agents.dispatch({
         project: SELF, provider, task,
@@ -351,12 +378,14 @@ function setup(ctx: ModuleContext) {
       const fresh = scan().find((x) => x.id === p.id) ?? p;
       fresh.outcome = `The agent could not start: ${(e as Error).message}`;
       step(fresh, 'failed', 'system', fresh.outcome);
+      dispatching.delete(p.id);
       throw new ActionError(fresh.outcome);
     }
     const fresh = scan().find((x) => x.id === p.id) ?? p;
     fresh.session = session.id;
     fresh.mandate = session.mandate ?? fresh.mandate;
     save(fresh);
+    dispatching.delete(p.id);
     return fresh;
   }
 
@@ -536,7 +565,8 @@ function setup(ctx: ModuleContext) {
   });
   ctx.action({
     name: 'proposal.check',
-    description: 'Run the checks of a proposal that is ready for review again (type-check, tests, module load, web build) in its worktree.',
+    description: 'Run the checks of a proposal that is ready for review again (owner only): type-check, tests, module load and web build in its worktree.',
+    audience: 'owner',
     params: { type: 'object', properties: idParam, required: ['id'] },
     handler: async (p) => {
       const prop = need(p.id);

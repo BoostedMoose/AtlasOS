@@ -716,8 +716,13 @@ export default defineModule({
         const up = httpRequest({ host: '127.0.0.1', port, path: req.url, method: req.method, headers }, (res) => {
           const out: Record<string, string | string[]> = {};
           for (const [k, v] of Object.entries(res.headers)) if (v !== undefined && !DROP.has(k)) out[k] = v;
-          // kiwix-serve's pages run scripts of their own; keep them from reaching anything but this server
-          out['content-security-policy'] = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'self'";
+          // These pages share the origin of AtlasOS, so a script in them could act with the owner's sign-in.
+          // kiwix-serve's own reader (a fixed part of the program) may run its scripts; whatever comes out of an
+          // archive may not, unless the owner allows it for archives they trust (knowledge.contentScripts).
+          const path = (req.url.split('?')[0] ?? '').slice(ROOT_URL.length);
+          const reader = path === '/' || path === '/viewer' || path === '/nojs' || path === '/viewer_settings.js' || path.startsWith('/skin/');
+          const scripts = reader || ctx.config.value.knowledge.contentScripts === true ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'none'";
+          out['content-security-policy'] = `default-src 'self' data: blob:; ${scripts}; object-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'self'`;
           out['x-content-type-options'] = 'nosniff';
           resolve(reply.code(res.statusCode ?? 502).headers(out).send(res));
         });

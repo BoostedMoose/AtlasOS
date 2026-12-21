@@ -6,10 +6,24 @@ import type { DispatchRequest, Item, Json, Session, Thing } from '@atlas/protoco
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
+import type { Caller } from '../../kernel/actions.ts';
 import { newId } from '../../kernel/store.ts';
 import type { AgentProvider, AgentRuntime, RunContext, RunHandle, ToolRequest } from '../../kernel/services.ts';
 
 const LIVE = new Set(['starting', 'running', 'waiting']);
+
+/** who wrote a task or message: only the owner's own words count as the owner naming a place */
+type Author = 'owner' | 'core' | 'system';
+
+/** callers other than the owner (Core, working agents, the server) never act as the owner here */
+export const authorOf = (kind: Caller['kind']): Author => (kind === 'owner' ? 'owner' : kind === 'system' ? 'system' : 'core');
+
+/** A message that does not come from the owner is marked as such in the conversation and for the agent. */
+export function markFrom(by: Author, text: string): string {
+  if (by === 'owner') return text;
+  const who = by === 'core' ? 'Core, the AtlasOS assistant' : 'AtlasOS itself';
+  return `[From ${who}, not from the owner. It does not widen what the owner asked for.]\n\n${text}`;
+}
 /** how long a finished agent stays on the map */
 const LINGER_MS = 30 * 60 * 1000;
 
@@ -23,7 +37,7 @@ interface Running {
   turn: number;
 }
 
-function create(ctx: ModuleContext): AgentRuntime {
+function create(ctx: ModuleContext): { runtime: AgentRuntime; sendAs: (id: string, text: string, by: Author) => Promise<void> } {
   const { store } = ctx;
   const providers = new Map<string, AgentProvider>();
   const running = new Map<string, Running>();
@@ -47,15 +61,46 @@ function create(ctx: ModuleContext): AgentRuntime {
     showOnMap(s);
   }
 
-  function resolveProject(ref: string): { thing?: Thing; cwd: string } {
+  /** Only the owner may start an agent in any existing folder; everyone else picks a registered project
+   *  outside "on request" places, because the agent may read all of its own project without asking. */
+  function resolveProject(ref: string, by: Author): { thing?: Thing; cwd: string } {
     const projects = ctx.use('projects');
     const thing = projects?.resolve(ref);
     if (thing) {
       const cwd = projects!.pathOf(thing.id);
-      if (cwd) return { thing, cwd };
+      if (cwd) {
+        if (by !== 'owner') refuseOnRequest(cwd, `start an agent in ${thing.name}`);
+        return { thing, cwd };
+      }
     }
-    if (existsSync(ref)) return { thing: projects?.forPath(ref), cwd: resolve(ref) };
+    if (by === 'owner' && existsSync(ref)) return { thing: projects?.forPath(ref), cwd: resolve(ref) };
+    if (by !== 'owner') throw new ActionError(`Project "${ref}" is not a registered project. Core can start agents only in registered projects (see project.list); the owner can start one in any folder.`);
     throw new ActionError(`Project "${ref}" was not found.`);
+  }
+
+  function zoneOf(path: string): string {
+    const policy = ctx.use('policy');
+    if (policy) return policy.zoneOf(path);
+    // without the harness: the deepest place containing the path
+    const fold = (x: string) => (process.platform === 'win32' ? x.toLowerCase() : x);
+    const q = fold(resolve(path));
+    let best: { len: number; zone: string } | undefined;
+    for (const place of ctx.config.value.places) {
+      const r = fold(resolve(place.path)).replace(/[\\/]+$/, '');
+      const inside = q === r || q.startsWith(r + '\\') || q.startsWith(r + '/');
+      if (inside && (!best || r.length > best.len)) best = { len: r.length, zone: place.zone };
+    }
+    return best?.zone ?? 'outside';
+  }
+
+  function refuseOnRequest(path: string, what: string) {
+    if (zoneOf(path) !== 'request') return;
+    throw new ActionError(`${path} lies in a place that is "on request". Only the owner can ${what}; ask the owner to do it.`);
+  }
+
+  /** what a session's project folder is: its registered project, else its working folder */
+  function rootOf(s: Session): string {
+    return (s.project && ctx.use('projects')?.pathOf(s.project)) || s.cwd;
   }
 
   async function pickProvider(want: string): Promise<AgentProvider> {
@@ -118,6 +163,35 @@ function create(ctx: ModuleContext): AgentRuntime {
     store.emit('agent.finished', { thing: thingId(s), to: s.project, text: `${s.title}: ${s.state}`, data: { session: s.id, state: s.state } });
   }
 
+  /** Core may steer an agent only where it may start one, and never one working under the owner's mandate:
+   *  the mandate lets it work without asking, for the owner's task. */
+  function refuseSteering(s: Session, by: Author) {
+    if (by === 'owner') return;
+    if (ctx.use('policy')?.mandateOf(s.id)) {
+      throw new ActionError(`"${s.title}" works under a mandate the owner granted; only the owner can give it new instructions. Tell the owner what it should do.`);
+    }
+    refuseOnRequest(rootOf(s), 'instruct an agent there');
+  }
+
+  async function send(id: string, text: string, by: Author) {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    refuseSteering(s, by);
+    const marked = markFrom(by, text);
+    const r = running.get(id);
+    if (!r?.handle) {
+      // not live any more: continue it as a resumed session
+      if (!s.controllable && !s.nativeId) throw new ActionError('This session was started elsewhere and can only be watched.');
+      await runtime.dispatch({ provider: s.provider, project: s.project ?? s.cwd, task: marked, resume: id }, by);
+      return;
+    }
+    r.turn += 1;
+    store.saveItem({ id: newId('i'), session: id, turn: r.turn, ts: Date.now(), type: 'user', text: marked });
+    s.state = 'running';
+    save(s);
+    await r.handle.send(marked);
+  }
+
   const runtime: AgentRuntime = {
     registerProvider(p) {
       providers.set(p.id, p);
@@ -127,8 +201,9 @@ function create(ctx: ModuleContext): AgentRuntime {
 
     async dispatch(req: DispatchRequest, by) {
       const prev = req.resume ? store.sessions.get(req.resume) : undefined;
+      if (prev) refuseSteering(prev, by);
       const provider = await pickProvider(prev?.provider ?? req.provider);
-      const { thing, cwd } = prev ? { thing: prev.project ? store.things.get(prev.project) : undefined, cwd: prev.cwd } : resolveProject(req.project);
+      const { thing, cwd } = prev ? { thing: prev.project ? store.things.get(prev.project) : undefined, cwd: prev.cwd } : resolveProject(req.project, by);
       const now = Date.now();
       const s: Session = prev
         ? { ...prev, state: 'starting', controllable: true, updatedAt: now }
@@ -184,22 +259,7 @@ function create(ctx: ModuleContext): AgentRuntime {
       return s;
     },
 
-    async send(id, text) {
-      const s = store.sessions.get(id);
-      if (!s) throw new ActionError(`Session ${id} does not exist.`);
-      const r = running.get(id);
-      if (!r?.handle) {
-        // not live any more: continue it as a resumed session
-        if (!s.controllable && !s.nativeId) throw new ActionError('This session was started elsewhere and can only be watched.');
-        await runtime.dispatch({ provider: s.provider, project: s.project ?? s.cwd, task: text, resume: id }, 'owner');
-        return;
-      }
-      r.turn += 1;
-      store.saveItem({ id: newId('i'), session: id, turn: r.turn, ts: Date.now(), type: 'user', text });
-      s.state = 'running';
-      save(s);
-      await r.handle.send(text);
-    },
+    send: (id, text) => send(id, text, 'owner'),
 
     async interrupt(id) {
       const r = running.get(id);
@@ -244,7 +304,7 @@ function create(ctx: ModuleContext): AgentRuntime {
   });
   for (const s of store.sessions.values()) showOnMap(s);
 
-  return runtime;
+  return { runtime, sendAs: send };
 }
 
 export default defineModule({
@@ -253,7 +313,7 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const runtime = create(ctx);
+    const { runtime, sendAs } = create(ctx);
     ctx.provide('agents', runtime);
     const { store } = ctx;
     const sessionParam = { session: { type: 'string' as const, description: 'session id from agent.list' } };
@@ -276,16 +336,16 @@ export default defineModule({
         const s = await runtime.dispatch({
           project: String(p.project), provider: String(p.provider ?? 'auto'), task: String(p.task),
           model: p.model ? String(p.model) : undefined, mandate: caller.kind === 'owner' ? (p.mandate as never) : undefined,
-        }, caller.kind === 'core' ? 'core' : 'owner');
+        }, authorOf(caller.kind));
         store.ui({ c: 'focus', thing: `agent:${s.id}` });
         return { session: s.id, provider: s.provider, project: s.project ?? null };
       },
     });
     ctx.action({
       name: 'agent.send',
-      description: 'Send a follow-up instruction to an agent session (resumes it if it has ended).',
+      description: 'Send a follow-up instruction to an agent session (resumes it if it has ended). Core cannot instruct a session that works under a mandate or in an "on request" place.',
       params: { type: 'object', properties: { ...sessionParam, text: { type: 'string', description: 'the instruction' } }, required: ['session', 'text'] },
-      handler: (p) => runtime.send(String(p.session), String(p.text)),
+      handler: (p, caller) => sendAs(String(p.session), String(p.text), authorOf(caller.kind)),
     });
     ctx.action({
       name: 'agent.interrupt',

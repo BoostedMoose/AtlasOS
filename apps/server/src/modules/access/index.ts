@@ -9,7 +9,7 @@ import { ActionError } from '../../kernel/actions.ts';
 import type { Access } from '../../kernel/services.ts';
 import { HostList, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
 import type { HostPart } from './guard.ts';
-import { Lockout, waitText } from './lockout.ts';
+import { Lockout, lockoutKey, waitText } from './lockout.ts';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
 import { AccessStore, SESSION_MS } from './sessions.ts';
 
@@ -99,9 +99,25 @@ function create(ctx: ModuleContext) {
     return null;
   }
 
+  const BUSY = 'Too many sign-in attempts at once. Try again in a moment.';
+
+  /** While under attack, attempts go through one at a time, each after a pause. Returns a release function (null when not under attack) or 'full'. */
+  async function slowDown(): Promise<(() => void) | null | 'full'> {
+    if (!lockout.underAttack()) return null;
+    const release = await lockout.enter();
+    if (!release) return 'full';
+    await sleep(2000);
+    return release;
+  }
+
   function wrong(key: string, what: string): string {
     const wait = lockout.lockedFor(key);
     return wait ? `${what} Too many wrong attempts: this address is locked for ${waitText(wait)}.` : what;
+  }
+
+  /** Tell the other modules that devices are signed out (push notifications stop going to them, for one). */
+  function ended(ids: string[], why: string) {
+    for (const id of ids) ctx.store.emit('access.device.revoked', { text: why, data: { device: id } });
   }
 
   const access: Access = {
@@ -159,14 +175,18 @@ function create(ctx: ModuleContext) {
     if (store.configured()) return reply.code(409).send({ error: 'AtlasOS is already set up. Sign in with the password.' });
     const ip = clientIp(req);
     const { code, password } = bodyOf(req);
-    const locked = attempt(ip);
+    const key = lockoutKey(ip);
+    const locked = attempt(key);
     if (locked) return reply.code(429).send({ error: locked });
-    if (lockout.underAttack()) await sleep(2000);
+    const turn = await slowDown();
+    if (turn === 'full') return reply.code(429).send({ error: BUSY });
+    try {
     if (!store.checkSetupCode(code)) {
       log.warn(`wrong setup code from ${ip}`);
-      return reply.code(401).send({ error: wrong(ip, 'The setup code is wrong. It is shown on the server console and stored in setup-code.txt in the data folder.') });
+      return reply.code(401).send({ error: wrong(key, 'The setup code is wrong. It is shown on the server console and stored in setup-code.txt in the data folder.') });
     }
-    lockout.clear(ip);
+    } finally { turn?.(); }
+    lockout.clear(key);
     const problem = passwordProblem(password);
     if (problem) return reply.code(400).send({ error: problem });
     const hash = await hashPassword(password as string);
@@ -180,14 +200,18 @@ function create(ctx: ModuleContext) {
   ctx.http.route('POST', '/api/access/login', async (req, reply) => {
     if (!store.configured()) return reply.code(409).send({ error: 'No password is set yet. Enter the setup code from the server console first.' });
     const ip = clientIp(req);
-    const locked = attempt(ip);
+    const key = lockoutKey(ip);
+    const locked = attempt(key);
     if (locked) return reply.code(429).send({ error: locked });
-    if (lockout.underAttack()) await sleep(2000);
-    if (!(await verifyPassword(bodyOf(req).password, store.password()))) {
+    const turn = await slowDown();
+    if (turn === 'full') return reply.code(429).send({ error: BUSY });
+    let ok = false;
+    try { ok = await verifyPassword(bodyOf(req).password, store.password()); } finally { turn?.(); }
+    if (!ok) {
       log.warn(`wrong password from ${ip}`);
-      return reply.code(401).send({ error: wrong(ip, 'Wrong password.') });
+      return reply.code(401).send({ error: wrong(key, 'Wrong password.') });
     }
-    lockout.clear(ip);
+    lockout.clear(key);
     const id = signIn(req, reply);
     log.info(`device ${id} signed in from ${ip}`);
     return { ok: true };
@@ -196,7 +220,7 @@ function create(ctx: ModuleContext) {
   ctx.http.route('POST', '/api/access/logout', async (req, reply) => {
     const s = inspect(req);
     if (s.session) {
-      store.revoke(s.session.id);
+      if (store.revoke(s.session.id)) ended([s.session.id], 'signed out');
       ctx.http.disconnect(s.session.id);
     }
     reply.header('Set-Cookie', cookieValue('', req, 0));
@@ -221,6 +245,7 @@ function create(ctx: ModuleContext) {
       const key = String(id);
       if (!store.revoke(key)) throw new ActionError('This device is not signed in (any more).');
       ctx.http.disconnect(key);
+      ended([key], 'signed out by the owner');
       log.info(`device ${key} signed out by the owner`);
       return { ok: true };
     },
@@ -246,6 +271,7 @@ function create(ctx: ModuleContext) {
       store.setPassword(await hashPassword(params.new as string));
       const gone = store.revokeAllExcept(caller.device);
       for (const id of gone) ctx.http.disconnect(id);
+      ended(gone, 'signed out by a password change');
       log.info(`password changed; ${gone.length} other device(s) signed out`);
       return { ok: true, signedOut: gone.length };
     },

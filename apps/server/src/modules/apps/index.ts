@@ -68,17 +68,21 @@ export default defineModule({
     });
     ctx.action({
       name: 'app.test',
-      description: 'Check once whether an app answers at its address and explain the result in plain words. With url (and health) instead of app, tests an address before it is saved.',
+      description: 'Check once whether an app answers at its address and explain the result in plain words. With url (and health) instead of app, tests an address before it is saved (owner only: Core tests a configured app by its id).',
       params: {
         type: 'object',
         properties: {
           ...appParam,
-          url: { type: 'string', description: 'address to test instead of the saved one' },
-          health: { type: 'string', description: 'health path to test, e.g. /health' },
+          url: { type: 'string', description: 'address to test instead of the saved one (owner only)' },
+          health: { type: 'string', description: 'health path to test, e.g. /health (owner only)' },
         },
       },
-      handler: async (p) => {
+      handler: async (p, caller) => {
         if (!p.app && !p.url) throw new ActionError('"app.test" needs "app" or "url".');
+        // an address of its own choosing would let Core make the server send requests anywhere
+        if ((p.url || p.health) && caller.kind !== 'owner') {
+          throw new ActionError('Only the owner can test an address that is not saved. Test a configured app by its id (app), without url or health.');
+        }
         return apps.test({ app: p.app ? String(p.app) : undefined, url: p.url ? String(p.url) : undefined, health: p.health ? String(p.health) : undefined });
       },
     });

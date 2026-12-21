@@ -11,4 +11,6 @@ export const MIGRATIONS = [
      rel_from TEXT, rel_to TEXT, rel_kind TEXT, created INTEGER NOT NULL, decided INTEGER);
    CREATE INDEX insight_suggestion_batch ON insight_suggestion (batch);
    CREATE TABLE insight_batch (id TEXT PRIMARY KEY, project TEXT NOT NULL, attention TEXT, created INTEGER NOT NULL, state TEXT NOT NULL);`,
+  // when a pair was last announced as relation.found, so a relation that blinks out and back is not announced twice
+  'ALTER TABLE insight_pair ADD COLUMN announced INTEGER',
 ];
