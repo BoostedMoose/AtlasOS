@@ -1,13 +1,13 @@
 // Streams a file with its content type and byte-range support (previews of text, images and PDF).
 import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { basename, extname } from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 const TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
   ico: 'image/x-icon', avif: 'image/avif', svg: 'image/svg+xml', pdf: 'application/pdf',
-  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', mkv: 'video/x-matroska', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
   json: 'application/json; charset=utf-8', csv: 'text/csv; charset=utf-8', xml: 'text/xml; charset=utf-8',
   md: 'text/markdown; charset=utf-8', zip: 'application/zip',
   // pages are shown as source, never run inside AtlasOS
@@ -52,7 +52,10 @@ export async function sendFile(req: FastifyRequest, reply: FastifyReply, file: s
   reply.header('Content-Type', type)
     .header('Accept-Ranges', 'bytes')
     .header('X-Content-Type-Options', 'nosniff')
-    .header('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+    // the browser's own PDF view does not start in a sandbox; a PDF cannot act on this page either way
+    .header('Content-Security-Policy', type === 'application/pdf' ? "frame-ancestors 'self'" : "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'")
+    .header('X-Frame-Options', 'SAMEORIGIN')
+    .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(basename(file)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`)
     .header('Last-Modified', st.mtime.toUTCString())
     .header('Cache-Control', 'private, no-cache');
   const header = req.headers.range;

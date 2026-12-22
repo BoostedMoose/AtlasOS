@@ -93,3 +93,6 @@ export function fileKind(name: string, dir?: boolean): FileKind {
 
 /** last path segment, for both separators */
 export const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+
+/** files that hold keys or passwords by their name: never shown before the owner opens them */
+export const isSecret = (name: string) => /^\.env(\.|$)|^\.(npmrc|netrc|pgpass|git-credentials)$|^id_(rsa|dsa|ecdsa|ed25519)|\.(env|pem|key|p12|pfx|ppk|jks|kdbx?|ovpn|gpg|asc)$|secret|passw(ord|ort|ö|oe)|credential|(^|[-_.])tokens?\.(json|txt|ya?ml)$/i.test(name);

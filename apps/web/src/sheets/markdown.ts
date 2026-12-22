@@ -24,7 +24,8 @@ const REFLIKE = /^(?:[a-z]+:[\w.@/-]+|[\w.@-]+(?:\/[\w.@-]*)+|[\w@-]+\.[a-z0-9]{
 
 const CALLOUT: Record<string, string> = { NOTE: 'info', INFO: 'info', TIP: 'info', IMPORTANT: 'info', WARNING: 'warn', CAUTION: 'bad', DANGER: 'bad' };
 
-export function renderMarkdown(text: string): string {
+/** `picture`: where a picture of the text really is */
+export function renderMarkdown(text: string, picture?: (src: string) => string): string {
   const html = md.parse(text, { async: false }) as string;
   const frag = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['data-ref', 'target'] });
   if (!frag) return '';
@@ -32,6 +33,7 @@ export function renderMarkdown(text: string): string {
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer');
   }
+  if (picture) for (const i of Array.from(frag.querySelectorAll('img[src]'))) i.setAttribute('src', picture(i.getAttribute('src')!));
   for (const c of Array.from(frag.querySelectorAll('code'))) {
     if (c.closest('pre')) continue;
     const t = c.textContent?.trim() ?? '';

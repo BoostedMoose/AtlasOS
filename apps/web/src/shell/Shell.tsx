@@ -14,6 +14,8 @@ import { byId, contextFor, dockPanels, overlayPanels, railPanels } from './regis
 import { BackButton, Brand, Clock, goOut, TopBar, useTrail, useVitals } from './TopBar.tsx';
 import { useUncovered } from '../ui/approval.tsx';
 import { Toasts } from './Toasts.tsx';
+import { ArtifactTile } from '../artifact/Tile.tsx';
+import { useTile } from '../artifact/store.ts';
 import { useFollow } from './follow.ts';
 import { useTalk } from '../ui/talk.ts';
 import { useDropGuard } from '../ui/attachments.tsx';
@@ -210,9 +212,10 @@ function Desktop() {
   const estate = !selected && !(byId(panel)?.slot === 'dock');
   const large = useTalk((s) => s.wide);
   const wide = large && !!byId(panel)?.wide;
+  const tile = useTile((s) => !!s.current);
   useInsets(root, [estate, selected, panel, wide]);
   return (
-    <div ref={root} className={cx('atlas-root', estate && 'estate', wide && 'wide')}>
+    <div ref={root} className={cx('atlas-root', estate && 'estate', wide && 'wide', tile && 'tiled')}>
       <AtlasMap />
       <TopBar />
       <LayersBar layer={layer} setLayer={setLayer} />
@@ -221,6 +224,7 @@ function Desktop() {
       </aside>
       {/* over the whole map there is nothing left to frame: the map keeps its place behind the workspace */}
       <aside className="col side" data-inset={wide ? undefined : 'right'}><SideArea wide={wide} /></aside>
+      <ArtifactTile />
       <Legend />
       <Toasts />
       {overlayPanels().map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
@@ -340,19 +344,23 @@ function Phone() {
   const y0 = useRef<number | null>(null);
   const crumb = trail.length > 1 ? trail.slice(-2).map((t) => t.name).join(' / ') : trail[0]?.name ?? 'Map';
   const current = tabs.find((t) => t.id === tab) ?? tabs[0];
+  // what is opened large is to be seen: the details fold away under it
+  const tile = useTile((s) => s.current);
+  useEffect(() => { if (tile) setOpen(false); }, [tile]);
 
   return (
-    <div ref={root} className="atlas-root phone">
+    <div ref={root} className={cx('atlas-root phone', tile && 'tiled')} style={{ '--sheet': `${Math.round(sheetH)}px` } as React.CSSProperties}>
       <AtlasMap />
       <header className="top" data-inset="top">
         <Brand />
-        {(selected || panel) && <BackButton />}
+        {(selected || panel || tile) && <BackButton />}
         <div className="phcrumb">{crumb}</div>
         <Clock />
       </header>
       <AttnBar />
       <LayersBar layer={layer} setLayer={setLayer} className={cx(!bar && 'noattn')} />
-      {!open && <MachineSwitch bottom={sheetH} />}
+      {!open && !tile && <MachineSwitch bottom={sheetH} />}
+      <ArtifactTile />
       <Toasts events={false} />
       {overlayPanels().filter((p) => p.id !== 'core').map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
       <section ref={sheet} className={cx('bsheet', open && 'open', full && 'full')} style={{ height: full ? undefined : open ? 'min(62dvh, calc(var(--vvh, 100dvh) - var(--top) - env(safe-area-inset-top)))' : undefined }} aria-label="Details" data-inset={full ? undefined : 'bottom'}>

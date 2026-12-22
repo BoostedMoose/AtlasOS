@@ -70,6 +70,8 @@ export class Overlay {
       keep.add(id);
       ids.push(id);
       const prev = this.things.get(id);
+      // a file that was changed gets a new preview
+      if (prev && !e.dir && (prev.attrs.modified !== e.modified || prev.attrs.size !== e.size)) this.patches.delete(id);
       const attrs: Record<string, Json> = { path: e.path };
       if (!e.dir && e.size !== undefined) attrs.size = e.size;
       if (e.modified !== undefined) attrs.modified = e.modified;

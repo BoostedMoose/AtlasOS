@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { cp, lstat, readdir, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
-import type { Json } from '@atlas/protocol';
+import { applyEdits } from '@atlas/protocol';
+import type { Json, TextEdit } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
@@ -14,15 +15,22 @@ import { DATA_DIR, ROOT } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { sendFile } from './content.ts';
 import { FileEngine, MIGRATIONS } from './engine.ts';
+import { newId } from '../../kernel/store.ts';
 import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
 import { peek, PEEK_CHARS, PEEK_MAX } from './peek.ts';
+import { SchematicError, Schematics } from './schematic.ts';
+import { part, readText, writeText } from './textfile.ts';
 import { BIN, deleteForGood, NoBinError, recycle, RecycleError } from './recycle.ts';
 
 /** Who a file action counts as for "on request" places: an owner action handed to Atlas stays Atlas there. */
 const who = (caller: Caller): string => caller.via ?? caller.kind;
 
 const LIST_LIMIT = 5000;
+/** a Word file to read in the artifact tile */
+const OWNER_PEEK = 200_000;
+/** what a model gets of a text file at once */
+const PART_CHARS = 4000;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
@@ -242,9 +250,35 @@ export default defineModule({
         refuseOwn(caller, real);
         const st = await stat(real);
         if (!st.isFile()) throw new ActionError('That is a folder, not a file. Use file.list for a folder.');
-        const chars = Math.min(Math.max(Math.floor(Number(p.chars)) || PEEK_CHARS, 1), PEEK_MAX);
+        const chars = Math.min(Math.max(Math.floor(Number(p.chars)) || PEEK_CHARS, 1), who(caller) === 'owner' ? OWNER_PEEK : PEEK_MAX);
         const r = await peek(real, st.size, chars);
         return { path, name: basename(path), size: st.size, modified: Math.round(st.mtimeMs), ...r };
+      }),
+    });
+
+    ctx.action({
+      name: 'file.read',
+      description: 'Read a text file of a place exactly as it is, in parts of whole lines. Read a file with this before proposing changes with file.propose.',
+      params: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'full path of the file' },
+          from: { type: 'number', description: 'first line, default 1' },
+          version: { type: 'string', description: 'version the caller already has; when it is still the same, no text comes back (owner only)' },
+        },
+        required: ['path'],
+      },
+      handler: guarded(async (p, caller) => {
+        const { real, path } = await guard.resolve(p.path, { caller: who(caller) });
+        refuseOwn(caller, real);
+        if (!(await stat(real)).isFile()) throw new ActionError('That is a folder, not a file. Use file.list for a folder.');
+        const r = await readText(real);
+        const facts = { path, name: basename(path), size: r.size, modified: r.modified };
+        if ('reason' in r) return { ...facts, reason: r.reason };
+        const locked = r.fixed ?? (await guard.resolve(path, { write: true, caller: who(caller) }).then(() => undefined, (e: Error) => e.message));
+        if (who(caller) !== 'owner') return { ...facts, ...part(r.text, Number(p.from) || 1, PART_CHARS), ...(locked ? { readOnly: locked } : {}) };
+        if (p.version && p.version === r.version) return { ...facts, version: r.version, same: true };
+        return { ...facts, version: r.version, text: r.text, ...(locked ? { readOnly: locked } : {}) };
       }),
     });
 
@@ -328,6 +362,62 @@ export default defineModule({
     const previewed = (fn: (p: Params, caller: Caller) => Promise<string>) => async (p: Params, caller: Caller) => (await guarded(fn)(p, caller)) as string;
 
     ctx.action({
+      name: 'file.write',
+      description: 'Save the text of a file that exists. `version` is the one file.read gave; when the file was changed meanwhile, nothing is saved and the answer says so (saved: false). Refused in read-only places.',
+      audience: 'owner',
+      handover: false, // Atlas proposes (file.propose), the owner saves
+      params: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'full path' }, text: { type: 'string', description: 'the whole text' }, version: { type: 'string', description: 'version that was read' } },
+        required: ['path', 'text', 'version'],
+      },
+      handler: guarded(async (p, caller) => {
+        const { real, path, place } = await guard.resolve(p.path, { write: true, caller: who(caller) });
+        const now = await readText(real);
+        if ('reason' in now || now.fixed) throw new ActionError(`${basename(path)} was not saved. ${'reason' in now ? now.reason : now.fixed}`);
+        const r = await writeText(real, str(p.text), str(p.version));
+        if (r.saved) await engine.touch(path, place.id);
+        return { path, ...r };
+      }),
+    });
+
+    ctx.action({
+      name: 'file.propose',
+      description: 'Propose changes to a text file: the owner sees old and new side by side in the artifact tile and accepts or discards them. Nothing is saved before that. Read the file with file.read first.',
+      params: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'full path of the file' },
+          edits: {
+            type: 'array', description: 'the pieces to replace',
+            items: {
+              type: 'object',
+              properties: { old: { type: 'string', description: 'piece of the file, copied exactly, whole lines; empty: add at the end' }, new: { type: 'string', description: 'what stands there instead' } },
+              required: ['old', 'new'],
+            },
+          },
+          note: { type: 'string', description: 'one short sentence: what changes and why' },
+        },
+        required: ['path', 'edits'],
+      },
+      handler: guarded(async (p, caller) => {
+        if (caller.kind === 'agent') throw new ActionError('This is how Atlas proposes changes. Edit the file in your project yourself.');
+        const { real, path } = await guard.resolve(p.path, { write: true, caller: who(caller) });
+        const now = await readText(real);
+        if ('reason' in now || now.fixed) throw new ActionError('reason' in now ? now.reason : now.fixed!);
+        const edits: TextEdit[] = (Array.isArray(p.edits) ? p.edits : []).map((e) => {
+          const x = e && typeof e === 'object' && !Array.isArray(e) ? e : {};
+          return { old: str(x.old), new: str(x.new) };
+        });
+        if (!edits.length) throw new ActionError('"edits" needs at least one { old, new }.');
+        const r = applyEdits(now.text, edits);
+        if ('problem' in r) throw new ActionError(`${r.problem} Read the file again with file.read and copy the piece exactly.`);
+        ctx.store.ui({ c: 'artifact', artifact: { kind: 'file', path, proposal: { id: newId('pr'), edits, ...(str(p.note) ? { note: str(p.note).slice(0, 300) } : {}) } } });
+        return { proposed: path, note: 'The owner sees the change now and accepts or discards it. It is not saved yet.' };
+      }),
+    });
+
+    ctx.action({
       name: 'file.rename',
       description: 'Rename a file or folder inside a place (new name only, same folder). Refused in read-only places.',
       audience: 'owner',
@@ -402,6 +492,26 @@ export default defineModule({
     });
 
     // ── preview ──
+
+    const schematics = new Schematics(join(DATA_DIR, 'files', 'drawings'), () => engine.roots());
+    ctx.http.route('GET', '/api/files/drawing', async (req, reply) => {
+      const { path } = req.query as { path?: string };
+      try {
+        const { real } = await guard.resolve(path);
+        if (!/\.kicad_sch$/i.test(real)) return reply.code(400).send({ ok: false, error: 'Only KiCad schematics are drawn.' });
+        const svg = await schematics.draw(real);
+        const tag = `"${basename(svg, '.svg')}"`;
+        reply.header('ETag', tag);
+        // the tile asks every few seconds whether the schematic was saved anew
+        if (req.headers['if-none-match'] === tag) return reply.header('Cache-Control', 'private, no-cache').code(304).send();
+        return await sendFile(req, reply, svg);
+      } catch (e) {
+        if (e instanceof GuardError) return reply.code(403).send({ ok: false, error: e.message });
+        if (e instanceof SchematicError) return reply.code(422).send({ ok: false, error: e.message });
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return reply.code(404).send({ ok: false, error: 'That file does not exist.' });
+        throw e;
+      }
+    });
 
     ctx.http.route('GET', '/api/files/content', async (req, reply) => {
       const { path } = req.query as { path?: string };

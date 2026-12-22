@@ -26,12 +26,15 @@ export interface AtlasView {
    * need: the map shows a level it has no data for. what 'folder': an area, folder or folder place without
    * contents; list the folder at path and hand its entries in as folder and file things (parent = thing).
    * what 'file': an opened file without a preview; add attrs.head (its first lines) or attrs.image (a URL).
+   * what 'thumb': the same for a file tile in view, nobody opened it; asked again in every frame until it is there.
    */
-  on(event: 'need', fn: (thing: string, path: string, what: 'folder' | 'file') => void): void;
+  on(event: 'need', fn: (thing: string, path: string, what: 'folder' | 'file' | 'thumb') => void): void;
   /** trail: the way to the selection changed, outermost first (machine › place › project › area › folders › file) */
   on(event: 'trail', fn: (crumbs: Crumb[]) => void): void;
   /** more: the owner opened a "+N" tile of a project or folder; path: the first entry that is not drawn, if known */
   on(event: 'more', fn: (thing: string, path: string | null) => void): void;
+  /** open: one more step in on an opened file, or a click on its page: the owner wants the file itself */
+  on(event: 'open', fn: (thing: string) => void): void;
   /** Free space the map should keep clear, in CSS px (panels float over the canvas). */
   setInsets(insets: { top: number; right: number; bottom: number; left: number }): void;
   destroy(): void;

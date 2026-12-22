@@ -15,6 +15,7 @@ import { useCoreSetup } from './setup.ts';
 import { Attachments, DropZone } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
 import { NapButton, NapLine } from '../../ui/nap.tsx';
+import { artifactOf, openArtifact, tileView, useTile } from '../../artifact/store.ts';
 import './core.css';
 
 let historyFor: string | null = null;
@@ -62,13 +63,15 @@ export function ActionRow({ m }: { m: CoreMessage }) {
   const target = p && typeof p === 'object' ? (['app', 'thing', 'project', 'session'].map((k) => p[k]).find((v) => typeof v === 'string') as string | undefined) : undefined;
   const id = target && (things[target] ? target : things[`app:${target}`] ? `app:${target}` : things[`project:${target}`] ? `project:${target}` : things[`agent:${target}`] ? `agent:${target}` : undefined);
   const failed = m.action?.ok === false;
+  const large = m.action?.ok ? artifactOf(m.action.name, m.action.params, m.id, m.ts) : undefined;
   // a file or folder the action was about (file.peek, file.list, file.open, …): shown in Files
   const path = p && typeof p === 'object' ? (['path', 'file', 'to'].map((k) => p[k]).find((v) => typeof v === 'string' && /^([A-Za-z]:[\\/]|\\\\|\/)/.test(v)) as string | undefined) : undefined;
   return (
     <div className="msg act" title={m.text}>
       <span className={cx('ic', failed && 'bad')}>{m.action?.ok === undefined ? '…' : failed ? '✕' : '✓'}</span>
       <span className="tx"><b>{m.action?.name ?? 'action'}</b>{(m.action?.name && m.text.startsWith(m.action.name) ? m.text.slice(m.action.name.length).replace(/^\s*·\s*/, '').trim() : m.text) || summarise(m.action?.params)}</span>
-      {conversation ? <button onClick={() => openConversation(conversation)} title={conversation.kind === 'chat' ? 'Open this chat' : 'Open what this agent does'}>open</button>
+      {large ? <button onClick={() => openArtifact(large)} title="Show it in the artifact tile">show</button>
+        : conversation ? <button onClick={() => openConversation(conversation)} title={conversation.kind === 'chat' ? 'Open this chat' : 'Open what this agent does'}>open</button>
         : id ? <button onClick={() => go(id)}>show</button>
         : path && <button onClick={() => { useHandoff.getState().showFile(path); openPanel('files'); }} title={`${path}\nShow in Files`}>show</button>}
     </div>
@@ -177,7 +180,7 @@ function Form({ onSent, answering, onStop, onBadge, fresh }: { onSent: () => voi
         className="inrow" draft="core" field={input} label="Talk to Atlas" placeholder={onBadge ? 'Talk to Atlas, or name a file' : 'Talk to Atlas'}
         lead={onBadge ? <button type="button" className="corebadge" onClick={onBadge} title={fresh ? 'Atlas has answered. Show the conversation' : 'Show or hide the conversation with Atlas'}>{badge}</button> : <span className="corebadge">{badge}</span>}
         picker={setup ? { label: "Atlas's model", providers: ['local', 'claude'], loadedOnly: ['local'], value: setup.model, onPick: setModel, think: { on: setup.think, set: setThink } } : undefined}
-        onSend={(t, attachments) => { onSent(); jumpToEnd('core'); return sent(call('core.say', { text: t, ...(attachments.length ? { attachments } : {}) })); }}
+        onSend={(t, attachments) => { onSent(); jumpToEnd('core'); return sent(call('core.say', { text: t, ...tileView(), ...(attachments.length ? { attachments } : {}) })); }}
         onStop={answering ? onStop : undefined} stopLabel="Stop Atlas"
         onKey={(e) => {
           if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setSel((n) => Math.min(hits.length - 1, n + 1)); return true; }
@@ -288,14 +291,25 @@ function Dock() {
   const [fresh, setFresh] = useState(false);
   const count = useAtlas((s) => s.core.length);
   // the workspace covers the map: the thread then opens only when asked for, and not at all where Atlas is shown there already
-  const workspace = useAtlas((s) => s.panel === 'chats');
+  // the artifact tile lies over everything, the workspace included
+  const tile = useTile((s) => !!s.current);
+  const workspace = useAtlas((s) => s.panel === 'chats') && !tile;
   const covered = useAtlas((s) => !!byId(s.panel)?.wide);
-  const wide = useTalk((s) => s.wide) && covered;
+  const wide = (useTalk((s) => s.wide) && covered) || tile;
   const shown = useTalk((s) => s.open?.kind === 'core' || (s.wide && !s.open)) && workspace;
   const open = wide ? overPanel : overMap ?? (count > 0 || c.answering);
   const setOpen = wide ? setOverPanel : setOverMap;
   const thread = open && !shown;
   useEffect(() => { if (wide) setOverPanel(false); }, [wide]);
+  // what Atlas has put into the tile is to be seen: its answer folds away after a moment, unless the owner is at it
+  const put = useTile((s) => s.byAtlas);
+  const putSeen = useRef(put);
+  const room = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!tile || c.answering || put === putSeen.current) return;
+    const t = setTimeout(() => { putSeen.current = put; if (!room.current?.querySelector('.thread:hover, .thread.reading') && !useTalk.getState().drafts.core) setOverPanel(false); }, 5000);
+    return () => clearTimeout(t);
+  }, [tile, put, c.answering]);
   useEffect(() => { if (thread || shown) setFresh(false); }, [thread, shown, count]);
   const reveal = () => { if (shown) useTalk.getState().show({ kind: 'core' }); else setOpen(true); };
   const prev = useRef(count);
@@ -311,12 +325,12 @@ function Dock() {
   const say = (text: string) => {
     reveal();
     c.setSentAt(Date.now());
-    sent(call('core.say', { text })).catch(() => {});
+    sent(call('core.say', { text, ...tileView() })).catch(() => {});
   };
   // another conversation fills the workspace and has its own text field: a second one invites writing into the wrong one
   if (wide && workspace && !shown) return null;
   return (
-    <section className={cx('coredock', thread && 'open')} aria-label="Atlas conversation">
+    <section ref={room} className={cx('coredock', thread && 'open')} aria-label="Atlas conversation">
       {/* what the map leaves free: the text field and one row, however much of the conversation shows */}
       <div className="coreroom" data-inset="bottom" aria-hidden="true" />
       <DropZone draft="core" className="coredrop">

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SheetTemplate, Sheet } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
+import { openArtifact } from '../artifact/store.ts';
 import { SheetView } from './SheetView.tsx';
 import { errorText, isMissingAction, useSheetSource } from './source.ts';
 import { closeSheet, openSheet, useSheetViewer } from './store.ts';
@@ -10,7 +11,7 @@ import { ago, GALLERY_ORDER, TEMPLATE_INFO, templateInfo } from './templates.ts'
 import './sheets.css';
 
 export function SheetOverlay() {
-  const { id, sheet: given, gallery, wide } = useSheetViewer();
+  const { id, sheet: given, gallery } = useSheetViewer();
   const source = useSheetSource();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,13 +51,13 @@ export function SheetOverlay() {
   if (gallery) return <div className="sh-overlay" role="dialog" aria-label="New sheet"><Gallery project={gallery} /></div>;
   if (!id) return null;
   return (
-    <div className={`sh-overlay ${wide ? 'wide' : ''}`} role="dialog" aria-label="Sheet">
+    <div className="sh-overlay" role="dialog" aria-label="Sheet">
       {sheet ? (
         <SheetView
           sheet={sheet}
           onClose={closeSheet}
           onNavigate={phone ? closeSheet : undefined}
-          tools={<button type="button" className="sh-btn ghost sm sh-wide-btn" onClick={() => useSheetViewer.setState({ wide: !wide })}>{wide ? 'Beside the map' : 'Full width'}</button>}
+          tools={<button type="button" className="sh-btn ghost sm sh-wide-btn" onClick={() => { closeSheet(); openArtifact({ kind: 'sheet', sheet }); }}>Open large</button>}
         />
       ) : (
         <div className="sh-view">

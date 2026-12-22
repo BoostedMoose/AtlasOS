@@ -52,6 +52,9 @@ export function tighten(text: string, max: number): string {
   return end > max * 0.4 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…';
 }
 
+/** the formats in this description are what the tool works by */
+const LONG: Record<string, number> = { 'artifact.draw': 1200 };
+
 /** A tool schema for one action, descriptions kept short so many actions fit the context. */
 export function toolFor(info: Pick<ActionInfo, 'name' | 'description' | 'params'>, name: string): ChatTool {
   const properties: Record<string, Json> = {};
@@ -65,7 +68,7 @@ export function toolFor(info: Pick<ActionInfo, 'name' | 'description' | 'params'
   }
   const parameters: Record<string, Json> = { type: 'object', properties };
   if (info.params?.required?.length) parameters.required = info.params.required;
-  return { type: 'function', function: { name, description: tighten(info.description, 220), parameters } };
+  return { type: 'function', function: { name, description: tighten(info.description, LONG[info.name] ?? 220), parameters } };
 }
 
 export const REQUEST_TOOL = 'owner_request';

@@ -575,7 +575,8 @@ export default defineModule({
       if (!r) throw new ActionError('"ref" is empty. Use the ref of a search result.');
       const limit = Math.max(500, Math.min(MAX_CHARS, Math.floor(Number(maxChars) || DEFAULT_CHARS)));
       await running();
-      let parsed = parseRef(r);
+      // the address of a page in the artifact tile is a ref too
+      let parsed = parseRef(refFromLink(r, ROOT_URL) ?? r);
       if (!parsed || !books.some((b) => b.name === parsed!.book)) {
         const asked = r.replace(/_/g, ' ');
         const hits = await search(asked, 3);

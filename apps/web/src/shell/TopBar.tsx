@@ -3,12 +3,13 @@ import { useMemo } from 'react';
 import type { LimitGauge, Provider, Thing } from '@atlas/protocol';
 import { needsYou } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
-import { Chevron, cx, go, hms, openPanel, useNow } from '../ui/index.tsx';
+import { baseName, Chevron, cx, go, hms, openPanel, useNow } from '../ui/index.tsx';
 import { useTalk } from '../ui/talk.ts';
 import { openSettings } from '../panels/settings/nav.ts';
 import { byId, dockPanels } from './registry.ts';
 import { useMapView } from './mapview.ts';
-import { thingOf } from './overlay.ts';
+import { closeArtifact, useTile } from '../artifact/store.ts';
+import { thingOf, useThing } from './overlay.ts';
 
 const LIVE = new Set(['running', 'starting', 'waiting']);
 
@@ -45,6 +46,8 @@ export function useTrail(): Pick<Thing, 'id' | 'name' | 'kind'>[] {
 
 export function goOut() {
   const s = useAtlas.getState();
+  if (useTile.getState().asking) return useTile.setState({ asking: false });
+  if (useTile.getState().current) return closeArtifact();
   if (s.panel) return openPanel(null);
   // folders and files the map listed itself are not in the store
   const t = thingOf(s.selected);
@@ -59,14 +62,18 @@ export const BackButton = () => (
 );
 
 export function Crumbs() {
-  const trail = useTrail();
+  const map = useTrail();
+  // what lies in the artifact tile need not be what is selected on the map
+  const tile = useTile((s) => s.current);
+  const here = useThing(map.at(-1)?.id)?.attrs.path;
+  const trail = !tile || (tile.kind === 'file' && tile.path === here) ? map : [{ id: '', name: tile.kind === 'file' ? baseName(tile.path) : tile.kind === 'sheet' ? tile.sheet.title : tile.title, kind: 'file' }];
   return (
     <nav className="crumbs" aria-label="Map zoom path">
       <button className={cx(!trail.length && 'cur')} onClick={() => go(null)}>Map</button>
       {trail.map((t, i) => (
         <span key={t.id} style={{ display: 'contents' }}>
           <span className="sep">/</span>
-          <button className={cx(i === trail.length - 1 && 'cur')} onClick={() => go(t.id)} title={t.name}>{t.name}</button>
+          <button className={cx(i === trail.length - 1 && 'cur')} onClick={() => t.id && go(t.id)} title={t.name}>{t.name}</button>
         </span>
       ))}
     </nav>
@@ -75,7 +82,8 @@ export function Crumbs() {
 
 export function Dock() {
   useAtlas((s) => s); // badges read the store; any change may change them
-  const panel = useAtlas.getState().panel;
+  const tile = useTile((s) => !!s.current);
+  const panel = tile ? null : useAtlas.getState().panel; // under the tile no panel is to be seen
   const list = dockPanels();
   if (!list.length) return null;
   return (
@@ -159,10 +167,11 @@ export function Clock({ className }: { className?: string }) {
 export function TopBar() {
   const selected = useAtlas((s) => s.selected);
   const panel = useAtlas((s) => s.panel);
+  const tile = useTile((s) => !!s.current);
   return (
     <header className="top" data-inset="top">
       <Brand />
-      {(selected || panel) && <BackButton />}
+      {(selected || panel || tile) && <BackButton />}
       <Crumbs />
       {byId('settings') && (
         <button className="tbtn" onClick={() => openSettings('places', 'add')} aria-label="Add a folder">

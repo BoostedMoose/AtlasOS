@@ -6,7 +6,7 @@ import type { Thing } from '@atlas/protocol';
 import { ancestry, Overlay, type Entry } from '../atlas/overlay.ts';
 import { act, useAtlas } from '../state.ts';
 import { useHandoff } from '../ui/bus.ts';
-import { fileKind, message } from '../ui/index.tsx';
+import { fileKind, isSecret, message } from '../ui/index.tsx';
 
 // the Files panel's preview route (panels/files contentUrl); not imported from there: the shell loads this module
 // before the panel registry, and the panel module would pull the registry in half-built
@@ -90,7 +90,9 @@ export async function previewFile(id: string, path: string) {
   const kind = fileKind(thingOf(id)?.name ?? path);
   inflight.add(key);
   try {
-    if (kind === 'img') overlay.patch(id, { image: contentUrl(path) });
+    const v = `&v=${Number(thingOf(id)?.attrs.modified) || 0}`; // a changed picture is another picture
+    if (kind === 'img') overlay.patch(id, { image: contentUrl(path) + v });
+    else if (/\.kicad_sch$/i.test(path) && (await drawn(path))) overlay.patch(id, { image: `/api/files/drawing?path=${encodeURIComponent(path)}${v}` });
     else if (kind === 'code') overlay.patch(id, { head: await readHead(path) });
     else if ((kind === 'pdf' || kind === 'doc') && useAtlas.getState().actions.some((a) => a.name === 'file.peek')) {
       const r = await act<{ text?: string; reason?: string } | null>('file.peek', { path, chars: 3000 });
@@ -101,7 +103,31 @@ export async function previewFile(id: string, path: string) {
   } finally {
     inflight.delete(key);
   }
-  changed();
+  changedSoon();
+}
+
+/** whether KiCad can draw this schematic; the drawing is ready on the server then */
+async function drawn(path: string): Promise<boolean> {
+  const r = await fetch(`/api/files/drawing?path=${encodeURIComponent(path)}`, { credentials: 'same-origin' }).catch(() => null);
+  void r?.body?.cancel().catch(() => undefined);
+  return !!r?.ok;
+}
+
+// previews that arrive together are one change of the map
+let soon: ReturnType<typeof setTimeout> | undefined;
+const changedSoon = () => { soon ??= setTimeout(() => { soon = undefined; changed(); }, 60); };
+
+const THUMB_MB: Partial<Record<ReturnType<typeof fileKind>, number>> = { img: 25, pdf: 15, doc: 15, code: Infinity };
+const THUMB_LANES = 2;
+let thumbs = 0;
+
+/** the preview for a file's tile, a few at a time; the map asks again for what had to wait */
+export async function thumbFile(id: string, path: string) {
+  const t = thingOf(id), name = t?.name ?? path, most = THUMB_MB[fileKind(name)];
+  if (thumbs >= THUMB_LANES || most === undefined || isSecret(name) || (Number(t?.attrs.size) || 0) > most * 1048576) return;
+  if (inflight.has('pv:' + id) || overlay.patched(id)) return;
+  thumbs++;
+  try { await previewFile(id, path); } finally { thumbs--; }
 }
 
 /** the first lines of a text file; null for binary content */

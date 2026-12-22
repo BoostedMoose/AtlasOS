@@ -7,6 +7,7 @@ import { act, useAtlas } from '../../state.ts';
 import { useHandoff } from '../../ui/bus.ts';
 import { DispatchForm } from '../../ui/dispatch.tsx';
 import { addPath } from '../../ui/attachments.tsx';
+import { openArtifact } from '../../artifact/store.ts';
 import { draftKey, openConversation, useTalk } from '../../ui/talk.ts';
 import type { Conversation } from '../../ui/talk.ts';
 import {
@@ -141,7 +142,8 @@ export function FileBody({ file, line, onChanged }: { file: Entry; line?: number
         <div><span className="cap">Project</span><span>{project?.name ?? '–'}</span></div>
       </div>
       <div className="acts" style={{ marginTop: 10 }}>
-        <Btn kind="pri" onClick={() => fire('file.open', { path: file.path })}>{kind === 'code' ? 'Open in editor' : 'Open'}</Btn>
+        {!file.dir && <Btn kind="pri" onClick={() => openArtifact({ kind: 'file', path: file.path, ...(line ? { line } : {}) })} title={kind === 'code' ? 'Read and change it here' : 'Show it large'}>Open large</Btn>}
+        <Btn kind={file.dir ? 'pri' : 'ghost'} onClick={() => fire('file.open', { path: file.path })}>{file.dir ? 'Open' : 'Open in editor'}</Btn>
         <Btn kind="ghost" onClick={() => fire('file.reveal', { path: file.path })}>Reveal in file manager</Btn>
         <Btn kind="ghost" onClick={() => setGive(!give)}>Give to agent as context</Btn>
         {!file.dir && <Btn kind="ghost" onClick={() => attachToChat(file)} title="Adds the file to the conversation open in Chats, or to a new one">Attach to chat</Btn>}

@@ -14,19 +14,21 @@ const layout = {
 type Fns = {
   select: ((thing: string | null) => void)[];
   zoom: ((level: ZoomLevel, thing: string | null) => void)[];
-  need: ((thing: string, path: string, what: 'folder' | 'file') => void)[];
+  need: ((thing: string, path: string, what: 'folder' | 'file' | 'thumb') => void)[];
   trail: ((crumbs: Crumb[]) => void)[];
   more: ((thing: string, path: string | null) => void)[];
+  open: ((thing: string) => void)[];
 };
 
 export const createAtlas: CreateAtlas = (canvas, labels, opts) => {
-  const fns: Fns = { select: [], zoom: [], need: [], trail: [], more: [] };
+  const fns: Fns = { select: [], zoom: [], need: [], trail: [], more: [], open: [] };
   const r = new AtlasRenderer(canvas, labels, {
     select: (id) => { for (const fn of fns.select) fn(id); },
     zoom: (level, id) => { for (const fn of fns.zoom) fn(level, id); },
     need: (id, path, what) => { for (const fn of fns.need) fn(id, path, what); },
     trail: (crumbs) => { for (const fn of fns.trail) fn(crumbs); },
     more: (id, path) => { for (const fn of fns.more) fn(id, path); },
+    open: (id) => { for (const fn of fns.open) fn(id); },
     ...(opts?.remember === false ? {} : { layout }),
   });
   const view: AtlasView = {

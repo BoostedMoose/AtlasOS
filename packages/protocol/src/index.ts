@@ -2,6 +2,7 @@
 // attention items, actions and the wire messages between server and browser.
 // Types only (erasable syntax): the server runs this file directly with Node.
 import type { FreeHand } from './free.ts';
+import type { TextEdit } from './edits.ts';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -211,6 +212,7 @@ export interface AttentionItem {
 }
 
 export * from './attention.ts';
+export * from './edits.ts';
 export * from './events.ts';
 export * from './free.ts';
 
@@ -487,7 +489,19 @@ export type UiCommand =
   | { c: 'focus'; thing: string }
   | { c: 'open'; url: string }
   | { c: 'panel'; panel: string; thing?: string }
-  | { c: 'toast'; text: string; level?: 'ok' | 'warn' | 'bad' };
+  | { c: 'toast'; text: string; level?: 'ok' | 'warn' | 'bad' }
+  | { c: 'artifact'; artifact: Artifact };
+
+/** What the artifact tile shows: one thing, large, over the map. */
+export type Artifact =
+  /** proposal: changes Atlas would make; the owner accepts or discards them there */
+  | { kind: 'file'; path: string; line?: number; proposal?: Proposal }
+  /** a full article of the offline encyclopedia; url: a page of this server */
+  | { kind: 'article'; title: string; url: string }
+  /** temporary: drawn by Atlas and saved nowhere until the owner keeps it */
+  | { kind: 'sheet'; sheet: Sheet; temporary?: boolean };
+
+export interface Proposal { id: string; edits: TextEdit[]; note?: string }
 
 export interface CoreMessage {
   id: string;

@@ -7,11 +7,12 @@ import { onNewChat, onNewSession, useAtlas } from '../state.ts';
 import { sessionName } from '../ui/index.tsx';
 import { isLive, openConversation, startedHere } from '../ui/talk.ts';
 import type { Conversation } from '../ui/talk.ts';
+import { useTile } from '../artifact/store.ts';
 import { notify } from './Toasts.tsx';
 
 /** Would opening another panel now interrupt the owner's writing? The composers keep their drafts, forms do not. */
 function ownerIsWriting(): boolean {
-  if (useAtlas.getState().panel === 'settings') return true;
+  if (useAtlas.getState().panel === 'settings' || useTile.getState().current) return true; // reading something large counts
   const el = document.activeElement;
   if (el instanceof HTMLElement && el.matches('input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true]')) {
     if (el.closest('.coredock')) return false; // stays where it is, with the text and the focus

@@ -63,6 +63,7 @@ export function Canvas({ width, height, children, label }: { width: number; heig
     const end = () => { pinch = null; };
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
+      if (e.deltaY > 0 && scaleRef.current <= MIN && el.closest('.tile')) return; // all the way out: out of the tile
       e.preventDefault();
       zoomTo(scaleRef.current * Math.exp(-e.deltaY / 300), e.clientX, e.clientY);
     };

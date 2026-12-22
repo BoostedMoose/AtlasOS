@@ -10,13 +10,11 @@ export interface SheetViewerState {
   sheet: Sheet | null;
   /** project whose "New sheet" gallery is open */
   gallery: string | null;
-  /** wide: the viewer takes the whole window instead of the side */
-  wide: boolean;
   /** ref of the sheet element under the pointer; the map may light the thing it resolves to */
   hover: { ref: string; context?: string } | null;
 }
 
-export const useSheetViewer = create<SheetViewerState>(() => ({ id: null, sheet: null, gallery: null, wide: false, hover: null }));
+export const useSheetViewer = create<SheetViewerState>(() => ({ id: null, sheet: null, gallery: null, hover: null }));
 
 /** Open a sheet in the viewer, by id or with the sheet in hand. */
 export function openSheet(sheet: string | Sheet) {

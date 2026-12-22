@@ -8,7 +8,8 @@ import { onEvent, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
 import { attach, useMapView } from './mapview.ts';
 import { MapTrail } from './MapTrail.tsx';
-import { listFolder, overlay, previewFile, refresh, showInFiles, useOverlay } from './overlay.ts';
+import { listFolder, overlay, previewFile, refresh, showInFiles, thingOf, thumbFile, useOverlay } from './overlay.ts';
+import { openArtifact } from '../artifact/store.ts';
 import { useSheetViewer } from '../sheets/store.ts';
 import { resolveRef } from '../sheets/refs.ts';
 
@@ -45,8 +46,9 @@ export function AtlasMap() {
       offs.push(() => cancelAnimationFrame(frame));
 
       // the levels the server does not publish, the "+N" lists, the trail
-      v.on('need', (id, path, what) => { void (what === 'file' ? previewFile(id, path) : listFolder(id, path)); });
+      v.on('need', (id, path, what) => { void (what === 'folder' ? listFolder(id, path) : what === 'thumb' ? thumbFile(id, path) : previewFile(id, path)); });
       v.on('more', (id, path) => { if (path) showInFiles(path); else go(id); });
+      v.on('open', (id) => { const path = thingOf(id)?.attrs.path; if (typeof path === 'string') openArtifact({ kind: 'file', path }); });
       v.on('trail', (trail) => useMapView.setState({ trail }));
 
       // selection both ways; a click on the map is not echoed back as a flight

@@ -8,6 +8,7 @@
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Crumb, Layer } from './api.ts';
 import { Labels, pri, PRI, splitName, type Box, type Label } from './labels.ts';
+import { flatten, isVector, Thumbs } from './thumbs.ts';
 import {
   ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, locate, PITCH, PLOT_Z0, PS, restOf, trailOf,
   type AgentN, type DriveN, type LandmarkN, type LinkN, type Located, type MachineN, type Mode, type P3, type PlaceN, type PlotN, type Rect, type Scene, type TileN,
@@ -36,6 +37,8 @@ interface Sel extends Located { mode: Mode; id: string | null }
 const NOSEL: Sel = { mode: 'estate', id: null, m: null, d: null, q: null, p: null, t: null, chain: [], a: null, l: null };
 /** images on opened pages: at most this many are kept */
 const IMG_KEEP = 24;
+/** a file's tile shows a preview from this width on, in px */
+const THUMB_PX = 50;
 
 interface PlotA { sk: number; hover: number; appear: number }
 interface TileA { heat: number; hl: number; oe: number; grow: number }
@@ -64,11 +67,13 @@ export interface RendererHooks {
   select(id: string | null): void;
   zoom(level: ZoomLevel, id: string | null): void;
   /** a level without data is shown: list the folder (what 'folder') or fetch a preview of the file (see api.ts) */
-  need?(id: string, path: string, what: 'folder' | 'file'): void;
+  need?(id: string, path: string, what: 'folder' | 'file' | 'thumb'): void;
   /** the way to the selection, outermost first */
   trail?(crumbs: Crumb[]): void;
   /** a "+N" tile or cell was opened */
   more?(id: string, path: string | null): void;
+  /** one more step in on an opened file */
+  open?(id: string): void;
   /** keeps the positions on the map for the next page; without it every page lays the map out anew */
   layout?: { load(): string | null; save(text: string): void };
 }
@@ -78,6 +83,8 @@ export class AtlasRenderer {
   private ctx: CanvasRenderingContext2D;
   private labels: Labels;
   private hooks: RendererHooks;
+  /** when the opened file was reached */
+  private fileAt = 0;
   private ro: ResizeObserver | null = null;
   private mql: MediaQueryList | null = null;
 
@@ -124,7 +131,8 @@ export class AtlasRenderer {
   private lastTrail = '';
   private crumbs: Crumb[] = [];
   /** images shown on opened pages, by URL; null: it could not be loaded */
-  private imgs = new Map<string, HTMLImageElement | null>();
+  private imgs = new Map<string, HTMLImageElement | HTMLCanvasElement | null>();
+  private thumbs = new Thumbs(() => this.kick());
   /** "+N" tiles and cells drawn in this frame, for picking */
   private MORE: { of: string; path: string | null; quad: Q2[] }[] = [];
 
@@ -296,6 +304,7 @@ export class AtlasRenderer {
   focus(id: string | null, instant = false) {
     if (!this.loaded && id !== null) { this.pendingFocus = id; return; }
     const sel = id ? this.resolve(id) : null;
+    if (sel?.mode === 'file' && id !== this.S.id) this.fileAt = this.T;
     this.S = sel ?? { ...NOSEL };
     const now = instant || this.RM || !this.shown;
     if (now) this.snap = true;
@@ -1568,18 +1577,67 @@ export class AtlasRenderer {
   }
 
   /** an image for a page, loaded once; null until it is there (a frame is asked for when it arrives) */
-  private image(src: string): HTMLImageElement | null {
+  private image(src: string): { im: CanvasImageSource; w: number; h: number } | null {
     const known = this.imgs.get(src);
-    if (known !== undefined) return known && known.complete && known.naturalWidth ? known : null;
+    if (known instanceof HTMLCanvasElement) return { im: known, w: known.width, h: known.height };
+    if (known !== undefined) return known && known.complete && known.naturalWidth && !isVector(src) ? { im: known, w: known.naturalWidth, h: known.naturalHeight } : null;
     if (typeof Image !== 'function') return null;
     if (this.imgs.size >= IMG_KEEP) this.imgs.delete(this.imgs.keys().next().value!);
     const im = new Image();
     im.decoding = 'async';
-    im.onload = () => this.kick();
+    im.onload = () => {
+      if (isVector(src)) this.imgs.set(src, flatten(im, im.naturalWidth || 400, im.naturalHeight || 300, 2000, src));
+      this.kick();
+    };
     im.onerror = () => this.imgs.set(src, null);
     im.src = src;
     this.imgs.set(src, im);
     return null;
+  }
+
+  /** a picture lying on a tile. The tile is a flat quad seen almost from above, so an affine map through three of
+   *  its corners is close enough. sh: how much of the picture's height is shown. */
+  private lay(im: CanvasImageSource, w: number, sh: number, x0: number, z0: number, x1: number, z1: number, y: number) {
+    const ctx = this.ctx, p0 = this.pr(x0, y, z0), p1 = this.pr(x1, y, z0), p3 = this.pr(x0, y, z1);
+    if (!p0.v || !p1.v || !p3.v) return;
+    ctx.save();
+    ctx.transform((p1.x - p0.x) / w, (p1.y - p0.y) / w, (p3.x - p0.x) / sh, (p3.y - p0.y) / sh, p0.x, p0.y);
+    ctx.drawImage(im, 0, 0, w, sh, 0, 0, w, sh);
+    ctx.restore();
+  }
+
+  /**
+   * the small preview on a file's tile, above its name: the picture or the first lines. Returns the height the name
+   * is written at, or null when there is nothing to show (yet) or the tile is too small for it.
+   */
+  private drawThumb(it: Cell, y: number, a: number): number | null {
+    const nd = it.thing, W = it.x1 - it.x0, D = it.z1 - it.z0;
+    if (it.pw < THUMB_PX || a <= 0.02) return null;
+    const top = this.pr(it.cx, y, it.z0), end = this.pr(it.cx, y, it.z1), tall = end.y - top.y;
+    const strip = it.pw > 118 ? 36 : 20;
+    if (!top.v || !end.v || tall - strip < 36) return null;
+    const src = str(nd.attrs.image), head = str(nd.attrs.head);
+    if (!src && !head) {
+      const path = str(nd.attrs.path);
+      if (path && !this.flight && nd.attrs.head === undefined) this.hooks.need?.(nd.id, path, 'thumb');
+      return null;
+    }
+    const pic = src ? this.thumbs.picture(src) : this.thumbs.page(nd.id, head!, it.pw < 190);
+    if (!pic) return null;
+    const m = Math.min(W, D) * 0.06, w0 = W - 2 * m, d0 = D * (1 - strip / tall) - m;
+    let w = w0, d = d0, sh = pic.height;
+    if (src) { const ar = pic.width / pic.height; if (w / d > ar) w = d * ar; else d = w / ar; }
+    else {
+      // a page is cut off at the bottom; on a low, wide tile it keeps the shape of a page
+      w = Math.min(w0, d0 * 1.5);
+      sh = Math.min(pic.height, pic.width * (d / w));
+      d = w * (sh / pic.width);
+    }
+    const x = it.x0 + m + (w0 - w) / 2, z = it.z0 + m + (d0 - d) / 2;
+    this.ctx.globalAlpha = a;
+    this.lay(pic, pic.width, sh, x, z, x + w, z + d, y);
+    this.ctx.globalAlpha = 1;
+    return end.y - strip / 2 - 1;
   }
 
   /**
@@ -1600,22 +1658,17 @@ export class AtlasRenderer {
     ctx.fillText(this.fitText(nd.name, (h1.x - h0.x) * 0.7), h0.x, h0.y);
     ctx.font = fs * 0.9 + 'px ' + F_MONO; ctx.fillStyle = C.muted; ctx.textAlign = 'right';
     ctx.fillText(fmtSize(bytesOf(nd)), h1.x, h0.y);
-    const src = str(nd.attrs.image), img = src ? this.image(src) : null;
+    const src = str(nd.attrs.image);
+    let img = src ? this.image(src) : null;
+    if (src && !img) { const t = this.thumbs.picture(src); if (t) img = { im: t, w: t.width, h: t.height }; } // until the large one is there
     if (img) {
-      // the picture, fitted into the page below the name; the page is a flat quad seen almost from above, so an
-      // affine map through three of its corners is close enough
+      // the picture, fitted into the page below the name
       const x0 = it.x0 + pad, x1 = it.x1 - pad, z0 = it.z0 + pad + D * 0.08, z1 = it.z1 - pad;
-      const ar = img.naturalWidth / img.naturalHeight;
+      const ar = img.w / img.h;
       let w = x1 - x0, d = z1 - z0;
       if (w / d > ar) w = d * ar; else d = w / ar;
       const ix = x0 + (x1 - x0 - w) / 2, iz = z0 + (z1 - z0 - d) / 2;
-      const p0 = this.pr(ix, y, iz), p1 = this.pr(ix + w, y, iz), p3 = this.pr(ix, y, iz + d);
-      if (p0.v && p1.v && p3.v) {
-        ctx.save();
-        ctx.transform((p1.x - p0.x) / img.naturalWidth, (p1.y - p0.y) / img.naturalWidth, (p3.x - p0.x) / img.naturalHeight, (p3.y - p0.y) / img.naturalHeight, p0.x, p0.y);
-        ctx.drawImage(img, 0, 0);
-        ctx.restore();
-      }
+      this.lay(img.im, img.w, img.h, ix, iz, ix + w, iz + d, y);
       ctx.globalAlpha = 1;
       return;
     }
@@ -1707,19 +1760,23 @@ export class AtlasRenderer {
       const al = a * (it.o > 0 ? 1 : 1 - anyO * 0.5);
       const L = Math.min(1, lit + flash);
       const page = selF && (it.os ?? 0) > 0.3;
-      const top = page ? `rgba(${RGB.card},.97)` : it.o > 0 ? `rgba(${RGB.ground2},${0.5 + 0.45 * it.o})` : proj ? `rgba(${Math.round(lerp(30, 97, L))},${Math.round(lerp(38, 209, L))},${Math.round(lerp(40, 194, L))},${0.28 + L * 0.5})` : `rgba(${RGB.text2},${0.13 + L * 0.3})`;
+      // behind a preview the tile is quiet; its edge still tells how fresh the file is
+      const shown = pickable && !isDir && it.pw >= THUMB_PX && (nd.attrs.image || nd.attrs.head);
+      const top = page || shown ? `rgba(${RGB.card},.97)` : it.o > 0 ? `rgba(${RGB.ground2},${0.5 + 0.45 * it.o})` : proj ? `rgba(${Math.round(lerp(30, 97, L))},${Math.round(lerp(38, 209, L))},${Math.round(lerp(40, 194, L))},${0.28 + L * 0.5})` : `rgba(${RGB.text2},${0.13 + L * 0.3})`;
       const line = page ? `rgba(${RGB.teal},1)` : selF ? `rgba(${RGB.text},1)` : selD ? `rgba(${RGB.teal},1)` : proj ? `rgba(${RGB.teal},${0.35 + L * 0.5})` : `rgba(${RGB.text2},${0.3 + L * 0.45})`;
       const sideC = proj ? `rgba(${RGB.tealFill},${0.12 + L * 0.2})` : C.line2;
       const T = this.box(it.x0, it.z0, it.x1, it.z1, y, y + hh, top, sideC, line, al);
       if (isDir && it.o < 0.5) { const tw = (it.x1 - it.x0) * 0.35; this.box(it.x0, it.z0 - it.unit * 0.07, it.x0 + tw, it.z0, y, y + hh, top, sideC, line, al * (1 - it.o * 2)); }
       if (page) this.drawPage(it, y + hh, al * clamp((it.os - 0.3) / 0.4, 0, 1));
       else if (selF) { const c = this.pr(it.cx, y + hh, it.cz); if (c.v) this.glow(this.SPR.teal, c.x, c.y, clamp(it.pw * 1.5, 30, 220), 0.7); }
+      const nameY = pickable && !isDir && !page ? this.drawThumb(it, y + hh, al) : null;
       const ok = T.every((q) => q.v);
       if (it.o < 0.6) this.CELLS.push({ id: nd.id, quad: T, cell: it, y: y + hh + this.YOFF });
       if (ok && pickable) this.hovC(nd.id, T, lvl, nd.id, this.inPoly(this.FPX, this.FPY, T));
       if (it.o > 0.25) { const q0 = this.pr(it.x0, y + hh, it.z0); if (q0.v) this.inscribe(this.fitText(nd.name + '/', Math.max(20, it.pw - 14)), q0.x + 6, q0.y + 4, al * it.o, C.teal, '600 10.5px ' + F_MONO, 'left'); }
       if (it.o < 0.7 && it.pw > 46 && !page) {
-        const c = this.pr(it.cx, y + hh, it.cz);
+        const c = this.pr(it.cx, y + hh, nameY === null ? it.cz : it.z1);
+        if (nameY !== null) c.y = nameY;
         if (c.v) {
           const f = al * (1 - it.o / 0.7);
           const two = it.pw > 118;
@@ -2226,30 +2283,10 @@ export class AtlasRenderer {
     if (this.hlQ) this.brackets(this.hlQ, this.hlA, C.text);
   }
 
-  /** levels where the wheel and the pinch zoom freely instead of stepping: an agent, an app, an opened file */
-  private freeZoom() { return !this.navMode() || this.S.mode === 'file'; }
+  /** levels where the wheel and the pinch zoom freely instead of stepping: an agent, an app */
+  private freeZoom() { return !this.navMode(); }
 
   private zoomAt(sx: number, sy: number, f: number) {
-    if (this.S.mode === 'file') {
-      // an opened page: in as far as one likes, towards the pointer; out to the page as a whole, one more step out
-      // goes back to its folder
-      const g = this.goal().dist;
-      if (f > 1 && this.cam.dist >= g * 0.97) {
-        // the gesture that brought it here does not step on through the levels above
-        if (this.T > this.szLock) { this.szLock = this.T + 0.5; this.ZSTEP = this.T + 0.4; this.pinchStep = this.ptrs.size > 1; this.back(); }
-        return;
-      }
-      this.camStop();
-      this.setView();
-      const d0 = this.cam.dist, d1 = clamp(d0 * f, g * 0.06, g);
-      if (d1 >= g * 0.999) { this.free = false; this.LVL = { ...this.goal(), yaw: this.cam.yaw }; this.camGo(this.LVL); this.kick(); return; }
-      this.cam.dist = d1;
-      this.setView();
-      const k = 1 - d0 / d1;
-      this.panBy((sx - this.V.cx) * k, (sy - this.V.cy) * k);
-      this.kick();
-      return;
-    }
     if (!this.navMode()) {
       // agent, app: free zoom; far enough out goes back to the level above
       this.camStop();
@@ -2280,7 +2317,11 @@ export class AtlasRenderer {
     if (this.PHONE) this.FPM = 0;
   }
   private stepIn() {
-    if (this.S.mode === 'file') return;
+    if (this.S.mode === 'file') {
+      // one more step into an opened page is the file itself, large; not with the gesture that brought it here
+      if (this.S.id && this.T - this.fileAt > 0.7) this.hooks.open?.(this.S.id);
+      return;
+    }
     const c = this.HOVC ? this.HOVC.id : this.NEARC && this.NEARC.d < 280 ? this.NEARC.id : null;
     if (c) this.choose(c);
   }
@@ -2420,8 +2461,7 @@ export class AtlasRenderer {
   private clickPick(x: number, y: number) {
     const h = this.pickAt(x, y);
     if (h?.t === 'more') { this.hooks.more?.(h.of, h.path); return; }
-    // a tap on the page being read keeps the zoom it is read at
-    if (this.S.mode === 'file' && h?.t === 'cell' && h.id === this.S.id) return;
+    if (this.S.mode === 'file' && h?.t === 'cell' && h.id === this.S.id) { this.hooks.open?.(h.id); return; }
     if (this.navMode() && this.HOVC && h && (h.t === 'cell' || h.t === 'tile' || h.t === 'plot' || h.t === 'place')) return this.choose(this.HOVC.id);
     if (!h || h.t === 'place' || h.t === 'machine') {
       const L = this.linkAt(x, y);

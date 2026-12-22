@@ -12,13 +12,14 @@ import type { ChatMessage, ChatResult, ChatTool, LocalModel } from '../../kernel
 import { claudeRefuses } from '../attachments/image.ts';
 import { IMAGE_TOKENS } from '../attachments/render.ts';
 import { createGuests } from './guests.ts';
-import { digest, guessLanguage, languageName, systemPrompt, wantsWeb } from './prompt.ts';
+import { digest, guessLanguage, languageName, systemPrompt, viewLine, wantsWeb } from './prompt.ts';
 import { estimateTokens, ownerWish, requestTool, toolFor, ToolNames, trimResult } from './tools.ts';
 
 /** model calls per owner message */
 const MAX_STEPS = 8;
 const RESULT_CHARS = 5000;
-const MAX_OUTPUT = 1200;
+/** room for a drawing or a proposed change to a file, which are written as one tool call */
+const MAX_OUTPUT = 2500;
 /** on Claude a step may be longer: a cut-off step loses the whole task it was writing for an agent */
 const MAX_OUTPUT_CLAUDE = 4000;
 const STREAM_EVERY_MS = 120;
@@ -440,6 +441,9 @@ function createCore(ctx: ModuleContext) {
   /** tokens the history may take */
   const historyBudget = (contextTokens: number, fixedTokens: number, thinkRoom: number) => Math.max(1500, Math.min(HISTORY_CAP_TOKENS, contextTokens - fixedTokens - RESERVE_TOKENS - thinkRoom));
 
+  /** what lay in front of the owner when they wrote a message, by message id, until it is answered */
+  const views = new Map<string, string>();
+
   async function run(owner: CoreMessage, gen: number) {
     const text = owner.text;
     if (gen !== generation) return;
@@ -477,6 +481,7 @@ function createCore(ctx: ModuleContext) {
       const said = [text || '(no text, only the attached files)', files?.text].filter(Boolean).join('\n\n');
       const pictures = files?.images.length ? { images: files.images } : {};
       const userSeq = addTurn({ role: 'user', content: files ? said : text, ...pictures });
+      const view = views.get(owner.id);
       const live = [buildDigest(), news()].filter(Boolean).join('\n\n');
       const lang = guessLanguage(text);
       // said again right at the question: far above, in the system prompt, a local model overlooks it
@@ -485,7 +490,7 @@ function createCore(ctx: ModuleContext) {
       const done = new Map<string, string>();
       let retried = false;
 
-      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${hint}`, ...pictures } });
+      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${view ? `\n(${view})` : ''}${hint}`, ...pictures } });
 
       for (let step = 0; ; step++) {
         if (abort.signal.aborted) break;
@@ -614,6 +619,7 @@ function createCore(ctx: ModuleContext) {
       try {
         await run(owner, gen);
       } finally {
+        views.delete(owner.id);
         running = false;
         tell();
         if (!busy()) { release(); readAhead(timing.aheadMs); }
@@ -699,7 +705,7 @@ function createCore(ctx: ModuleContext) {
   ctx.onStop(() => { clearInterval(aheadEvery); clearTimeout(aheadTimer); });
 
   return {
-    async say(text: string, files: Attachment[] = []) {
+    async say(text: string, files: Attachment[] = [], view?: string) {
       const pictures = files.filter((f) => f.kind === 'image');
       const lm = ctx.use('localModel');
       if (pictures.length && lm) {
@@ -711,6 +717,7 @@ function createCore(ctx: ModuleContext) {
       }
       if (files.length) ctx.use('attachments')?.use(files, 'core');
       const owner: CoreMessage = { id: newId('cm'), role: 'owner', text, ...(files.length ? { attachments: files } : {}), ts: Date.now(), done: true };
+      if (view) views.set(owner.id, view);
       post(owner);
       enqueue(owner);
       return owner.id;
@@ -750,12 +757,12 @@ export default defineModule({
       name: 'core.say',
       description: 'Say something to Atlas. The answer streams as Atlas messages.',
       audience: 'owner',
-      params: { type: 'object', properties: { text: { type: 'string', description: 'what the owner says' }, attachments: { type: 'array', items: { type: 'string' }, description: 'ids of uploaded files (owner only)' } } },
+      params: { type: 'object', properties: { text: { type: 'string', description: 'what the owner says' }, attachments: { type: 'array', items: { type: 'string' }, description: 'ids of uploaded files (owner only)' }, view: { type: 'object', description: 'what is open in the artifact tile: { kind, path | title, url | id, unsaved?, readOnly?, selected?, proposal? }' } } },
       handler: async (p, caller) => {
         const files = ctx.use('attachments')?.take(p.attachments, caller) ?? [];
         const text = String(p.text ?? '').trim();
         if (!text && !files.length) throw new ActionError('"core.say" needs "text".');
-        return { id: await c.say(text, files) };
+        return { id: await c.say(text, files, viewLine(p.view)) };
       },
     });
     ctx.action({

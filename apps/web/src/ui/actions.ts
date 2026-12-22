@@ -1,5 +1,6 @@
 // Calling actions from the UI: every failure reaches the owner as a toast with the server's message.
 import type { Thing } from '@atlas/protocol';
+import { makeRoom } from '../artifact/store.ts';
 import { act, useAtlas } from '../state.ts';
 
 /** Call an action; show the server's message if it fails, and an optional confirmation when it works. Rejects on failure. */
@@ -21,11 +22,13 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 
 /** Select a thing: the map flies there and the side area shows what it is. */
 export function go(id: string | null) {
+  makeRoom();
   useAtlas.setState({ selected: id, panel: null });
 }
 
 /** Open a dock panel, optionally about a thing. */
 export function openPanel(panel: string | null, thing?: string) {
+  if (panel) makeRoom(panel);
   useAtlas.getState().openPanel(panel, thing);
 }
 
