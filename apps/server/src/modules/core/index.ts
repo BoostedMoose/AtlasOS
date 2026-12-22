@@ -704,6 +704,24 @@ function createCore(ctx: ModuleContext) {
   aheadEvery.unref();
   ctx.onStop(() => { clearInterval(aheadEvery); clearTimeout(aheadTimer); });
 
+  /** Messages from before a time go, and with them the files only they needed. */
+  function forget(before: number): number {
+    const gone = Number(db.run('DELETE FROM core_messages WHERE ts < ?', before).changes);
+    if (gone) {
+      const left = db.all<{ json: string }>("SELECT json FROM core_messages WHERE json_extract(json, '$.attachments') IS NOT NULL");
+      ctx.use('attachments')?.keepOnly?.('core', left.flatMap((r) => (JSON.parse(r.json) as CoreMessage).attachments?.map((a) => a.id) ?? []));
+    }
+    return gone;
+  }
+  ctx.use('storage')?.part({
+    id: 'core', name: 'Conversation with Atlas', about: 'Your messages and the answers. Removed as late as the steps of your own runs.',
+    usage: () => {
+      const r = db.get<{ n: number; b: number | null }>('SELECT (SELECT count(*) FROM core_messages) n, (SELECT sum(length(json)) FROM core_messages) + coalesce((SELECT sum(length(json)) FROM core_turns), 0) b');
+      return { bytes: r?.b ?? 0, count: r?.n ?? 0 };
+    },
+    clean: ({ own }) => (own ? forget(own) : 0),
+  });
+
   return {
     async say(text: string, files: Attachment[] = [], view?: string) {
       const pictures = files.filter((f) => f.kind === 'image');

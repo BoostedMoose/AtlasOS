@@ -20,6 +20,7 @@ import { KnowledgePage } from './pages/knowledge.tsx';
 import { MachinesPage } from './pages/machines.tsx';
 import { AccessPage } from './pages/access.tsx';
 import { NotificationsPage } from './pages/notifications.tsx';
+import { StoragePage } from './pages/storage.tsx';
 import { AdvancedPage } from './pages/advanced.tsx';
 
 interface PageDef { id: PageId; title: string; hint: string; component: ComponentType }
@@ -50,6 +51,7 @@ export const GROUPS: { title?: string; pages: PageDef[] }[] = [
     pages: [
       { id: 'access', title: 'Access', hint: 'Password, devices, HTTPS, port', component: AccessPage },
       { id: 'notifications', title: 'Notifications', hint: 'Push messages to this device', component: NotificationsPage },
+      { id: 'storage', title: 'Storage', hint: 'What takes space, and how long runs are kept', component: StoragePage },
       { id: 'advanced', title: 'Advanced', hint: 'Autostart, restart, stop, settings file', component: AdvancedPage },
     ],
   },

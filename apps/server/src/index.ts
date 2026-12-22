@@ -111,8 +111,6 @@ function showIssues() {
 }
 showIssues();
 config.onIssues(showIssues);
-store.pruneEvents();
-setInterval(() => store.pruneEvents(), 86_400_000).unref();
 await http.listen();
 store.emit('server.started', { text: `AtlasOS ${http.version}` });
 

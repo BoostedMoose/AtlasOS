@@ -5,7 +5,7 @@ import { openPanel } from '../../ui/actions.ts';
 
 export type PageId =
   | 'start' | 'core' | 'models' | 'agents' | 'connections' | 'rules' | 'places' | 'apps' | 'knowledge' | 'machines'
-  | 'access' | 'notifications' | 'advanced';
+  | 'access' | 'notifications' | 'storage' | 'advanced';
 
 /** ids of pages that are now part of another one; they still lead there */
 const MOVED = { corepermissions: 'core', modules: 'advanced', file: 'advanced' } as const;

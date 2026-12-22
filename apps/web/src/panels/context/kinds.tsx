@@ -542,7 +542,7 @@ function Memory({ t }: { t: Thing }) {
         {edit === null ? <div className="memtext">{attr<string>(t, 'text') ?? t.summary}</div> : (
           <textarea className="inp" rows={4} value={edit} onChange={(e) => setEdit(e.target.value)} style={{ marginTop: 8 }} aria-label="Memory text" />
         )}
-        {status === 'check' && <div className="sub">The files this entry refers to changed since it was written.</div>}
+        {status === 'check' && <div className="sub">It may be outdated: {typeof t.attrs.why === 'string' ? t.attrs.why : 'the files it refers to changed since it was written'}.</div>}
         <div className="acts" style={{ marginTop: 8 }}>
           {edit === null ? (
             <>

@@ -239,6 +239,11 @@ function receive(msg: ServerMessage) {
       useAtlas.setState({ sessions: { ...s.sessions, [msg.session.id]: msg.session } });
       if (!s.sessions[msg.session.id]) for (const fn of sessionListeners) fn(msg.session);
       break;
+    case 'session.removed': {
+      const { [msg.id]: _session, ...sessions } = s.sessions;
+      useAtlas.setState({ sessions, ...(s.watching === msg.id ? { items: [] } : {}) });
+      break;
+    }
     case 'item':
       if (msg.item.session === s.watching) {
         useAtlas.setState({ items: upsert(s.items, msg.item) });

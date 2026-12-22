@@ -94,12 +94,17 @@ export class AttachmentStore implements Attachments {
 
   take(ids: Json | undefined, caller: Caller): Attachment[] {
     if (ids === undefined || ids === null || (Array.isArray(ids) && !ids.length)) return [];
-    if (caller.kind !== 'owner' || caller.via) throw new ActionError('Only the owner can attach files to a message.');
+    const atlas = caller.kind === 'core' || caller.via === 'core';
+    if (caller.kind !== 'owner' && !atlas) throw new ActionError('Only the owner can attach files to a message.');
     if (!Array.isArray(ids)) throw new ActionError('"attachments" must be a list of ids.');
     if (ids.length > MAX_FILES) throw new ActionError(`A message can carry up to ${MAX_FILES} files.`);
+    const given = atlas ? this.at('core') : [];
     return [...new Set(ids.map(String))].map((id) => {
-      const a = this.get(id);
-      if (!a || !existsSync(this.file(id))) throw new ActionError('An attached file is no longer there. Attach it again.');
+      const a = atlas ? given.find((x) => x.id === id) ?? given.find((x) => x.name === id) ?? given.find((x) => x.name.toLowerCase() === id.trim().toLowerCase()) : this.get(id);
+      if (atlas && !a) {
+        throw new ActionError(`The owner attached no file "${id.slice(0, 120)}" in this conversation. ${given.length ? `Attached: ${[...new Set(given.map((x) => x.name))].slice(0, 10).join(', ')}.` : 'There are no attached files.'}`);
+      }
+      if (!a || !existsSync(this.file(a.id))) throw new ActionError('An attached file is no longer there. Attach it again.');
       return a;
     });
   }
@@ -128,6 +133,21 @@ export class AttachmentStore implements Attachments {
 
   use(list: Attachment[], place: string) {
     for (const a of list) this.db.run('INSERT OR IGNORE INTO attachment_uses (id, place) VALUES (?, ?)', a.id, place);
+  }
+
+  /** what is used at a place, newest first */
+  private at(place: string): Attachment[] {
+    return this.db.all<{ json: string }>('SELECT a.json FROM attachments a JOIN attachment_uses u ON u.id = a.id WHERE u.place = ? ORDER BY a.created DESC, a.rowid DESC', place)
+      .map((r) => JSON.parse(r.json) as Attachment);
+  }
+
+  keepOnly(place: string, ids: string[]) {
+    const keep = new Set(ids);
+    for (const { id } of this.at(place)) {
+      if (keep.has(id)) continue;
+      this.db.run('DELETE FROM attachment_uses WHERE place = ? AND id = ?', place, id);
+      if (!this.db.get('SELECT id FROM attachment_uses WHERE id = ?', id)) void this.remove(id);
+    }
   }
 
   release(place: string) {

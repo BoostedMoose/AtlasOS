@@ -40,6 +40,8 @@ export interface Cfg {
   editor: string;
   /** newer servers */
   desktop?: { trayIcon: boolean };
+  /** newer servers */
+  storage?: { observedDays: number; ownDays: number };
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
   notifications: { quietHours: { enabled: boolean; from: string; to: string }; agentFinished: { enabled: boolean; minMinutes: number } };

@@ -34,6 +34,7 @@ export default defineModule({
   async setup(ctx) {
     const store = new AttachmentStore(ctx.db, ctx.dataDir());
     ctx.provide('attachments', store);
+    ctx.store.onSessionGone((id) => store.release(`session:${id}`));
     await store.tidy();
     const sweep = () => { store.sweep().catch((e) => ctx.log.warn('old uploads could not be removed:', (e as Error).message)); };
     sweep();

@@ -155,6 +155,8 @@ export interface Config {
   };
   /** this computer's own screen; trayIcon: an icon next to the clock (Windows only) */
   desktop: { trayIcon: boolean };
+  /** days until the steps and pictures of a run are removed; 0: never. observed: runs started outside AtlasOS */
+  storage: { observedDays: number; ownDays: number };
   /** git executable, for branch, changes and last commit of projects */
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
@@ -206,6 +208,7 @@ export function detect(): Config {
     git: 'git',
     desktop: { trayIcon: true },
     notifications: { quietHours: { enabled: true, from: '23:00', to: '07:00' }, agentFinished: { enabled: true, minMinutes: 5 } },
+    storage: { observedDays: 30, ownDays: 90 },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
 }
@@ -246,6 +249,19 @@ export function checkNotifications(n: unknown, defaults: Config['notifications']
     value,
     issues: wrong.length ? [{ key: 'settings:notifications', title: 'Notification settings are not valid', text: `Notifications: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [],
   };
+}
+
+/** A number of days nobody can mean is replaced by the default: a typing error must not delete runs early. */
+export function checkStorage(s: unknown, defaults: Config['storage']): { value: Config['storage']; issues: ConfigIssue[] } {
+  const value = { ...defaults };
+  const wrong: string[] = [];
+  for (const k of ['observedDays', 'ownDays'] as const) {
+    const v = isObj(s) ? s[k] : undefined;
+    if (v === undefined) continue;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 3650) value[k] = v;
+    else wrong.push(`${k} must be a whole number of days from 0 (never) to 3650, not ${JSON.stringify(v)}`);
+  }
+  return { value, issues: wrong.length ? [{ key: 'settings:storage', title: 'Storage settings are not valid', text: `Storage: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
 }
 
 type Listener = (config: Config, changed: string[]) => void;
@@ -327,6 +343,9 @@ export class ConfigStore {
     const checked = checkNotifications(next.notifications, detect().notifications);
     next.notifications = checked.value;
     this.issues.push(...checked.issues);
+    const kept = checkStorage(next.storage, detect().storage);
+    next.storage = kept.value;
+    this.issues.push(...kept.issues);
     this.value = next;
   }
 

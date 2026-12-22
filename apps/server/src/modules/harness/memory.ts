@@ -4,7 +4,8 @@
 // and can be edited by hand.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join, parse as parsePath, resolve } from 'node:path';
 import { ActionError } from '../../kernel/actions.ts';
 
 export type Section = 'owner' | 'machine' | 'projects';
@@ -34,6 +35,8 @@ export interface EntryView extends Entry {
   status: 'active' | 'suggested' | 'check';
   /** files changed since the entry was written */
   changed?: string[];
+  /** status check: why, in a few words */
+  why?: string;
 }
 
 const HEADER = `# Atlas memory
@@ -102,11 +105,25 @@ export function render(entries: Entry[], header = HEADER): string {
   return parts.join('\n');
 }
 
+/** Folders and files a claim names in its text that are not there (any more). Only paths on the drive of the home folder
+ *  count: another drive may be a share that is off right now, and asking it could take long. */
+export function lostPaths(text: string): string[] {
+  const found = text.match(process.platform === 'win32' ? /\b[A-Za-z]:[\\/][^\s"'`<>|*?;,()]+/g : /(?<![\w.:/~])\/[^\s"'`<>|*?;,()]+/g) ?? [];
+  const home = parsePath(homedir()).root.toLowerCase();
+  return [...new Set(found.map((p) => p.replace(/[.:]+$/, '')))].filter((p) => {
+    // one part is as likely a web path ("/settings") as a folder
+    if (parsePath(resolve(p)).root.toLowerCase() !== home || p.split(/[\\/]/).filter(Boolean).length < 3) return false;
+    return !existsSync(p);
+  });
+}
+
 export interface MemoryOptions {
   dir: string;
   limit: () => number;
   /** folder of a project thing, to check an entry's files */
   projectPath: (project: string) => string | undefined;
+  /** the project is known to be gone (not just out of reach) */
+  projectGone?: (project: string) => boolean;
   now?: () => number;
 }
 
@@ -169,7 +186,13 @@ export class MemoryStore {
   list(): EntryView[] {
     const active = this.entries().map((e): EntryView => {
       const changed = this.changed(e);
-      return { ...e, status: changed.length ? 'check' : 'active', changed: changed.length ? changed : undefined };
+      const lost = lostPaths(e.text);
+      const why = [
+        ...(e.project && this.o.projectGone?.(e.project) ? ['its project is gone'] : []),
+        ...(lost.length ? [`${lost.join(', ')} ${lost.length > 1 ? 'do' : 'does'} not exist`] : []),
+        ...(changed.length ? [`${changed.join(', ')} changed since`] : []),
+      ].join('; ');
+      return { ...e, status: why ? 'check' : 'active', changed: changed.length ? changed : undefined, ...(why ? { why } : {}) };
     });
     const suggested = this.suggestions().map((e): EntryView => ({ ...e, status: 'suggested' }));
     return [...active, ...suggested];
@@ -189,10 +212,13 @@ export class MemoryStore {
     return added;
   }
 
-  /** A confirmed suggestion joins memory; it replaces the entry it names (a new fact replaces the old one). */
+  /** A confirmed suggestion joins memory; it replaces the entry it names (a new fact replaces the old one).
+   *  An entry marked to check that the owner confirms is a claim of today. */
   confirm(id: string): Entry {
     const sugg = this.suggestions();
     const s = sugg.find((e) => e.id === id);
+    const known = s ? undefined : this.entries().find((e) => e.id === id);
+    if (known) return this.edit(id, known.text);
     if (!s) throw new ActionError(`There is no suggested memory entry ${id}.`);
     const entries = this.entries();
     const next = entries.filter((e) => e.id !== s.replaces);
@@ -238,7 +264,7 @@ export class MemoryStore {
       parts.push(`### ${s.title}`);
       for (const e of l) {
         const proj = e.project ? projectName(e.project) : undefined;
-        const note = e.status === 'check' ? `; to check: ${e.changed!.join(', ')} changed since` : '';
+        const note = e.status === 'check' ? `; to check: ${e.why}` : '';
         parts.push(`- ${proj && s.id === 'projects' && !e.text.toLowerCase().includes(proj.toLowerCase()) ? `${proj}: ` : ''}${e.text} (as of ${new Date(e.date).toISOString().slice(0, 10)}${note})`);
       }
     }

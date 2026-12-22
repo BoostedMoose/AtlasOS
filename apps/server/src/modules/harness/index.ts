@@ -250,6 +250,7 @@ function setup(ctx: ModuleContext) {
     dir: MEMORY_DIR,
     limit: () => config.value.limits.memoryChars,
     projectPath: (id) => { const t = thingOf(id); return t ? pathOfThing(t) : undefined; },
+    projectGone: (id) => ctx.use('projects')?.missing?.(id) ?? false,
   });
   const machineThing = () => `machine:${config.value.machine.id}`;
   let nativeCache: { at: number; things: Omit<Thing, 'updatedAt' | 'source' | 'kind'>[] } = { at: 0, things: [] };
@@ -283,8 +284,8 @@ function setup(ctx: ModuleContext) {
       parent: e.project && store.things.has(e.project) ? e.project : machineThing(),
       origin: e.status === 'suggested' ? ('suggested' as const) : ('declared' as const),
       state: e.status === 'check' ? ('warn' as const) : undefined,
-      summary: e.status === 'suggested' ? 'suggested memory entry' : e.status === 'check' ? 'to check: its files changed' : undefined,
-      attrs: { layer: 'atlas', text: e.text, status: e.status, section: e.section, task: e.task ?? null, files: e.files, date: e.date } as Record<string, Json>,
+      summary: e.status === 'suggested' ? 'suggested memory entry' : e.status === 'check' ? `to check: ${e.why}` : undefined,
+      attrs: { layer: 'atlas', text: e.text, status: e.status, why: e.why ?? null, section: e.section, task: e.task ?? null, files: e.files, date: e.date } as Record<string, Json>,
     }));
     store.sync('harness', 'memory', [...atlas, ...nativeThings(forceNative)]);
   }
@@ -630,7 +631,7 @@ Answer {"entries":[]} when nothing qualifies.`;
     handler: () => {
       const atlas = memory.list().map((e) => ({
         id: e.id, layer: 'atlas', text: e.text, status: e.status, project: e.project ?? null, section: e.section,
-        origin: { date: new Date(e.date).toISOString(), task: e.task ?? null, files: e.files }, changed: e.changed ?? null, replaces: e.replaces ?? null,
+        origin: { date: new Date(e.date).toISOString(), task: e.task ?? null, files: e.files }, changed: e.changed ?? null, why: e.why ?? null, replaces: e.replaces ?? null,
       }));
       const native = nativeThings().map((t) => ({
         id: t.id, layer: 'native', text: t.attrs.text, status: 'active', project: t.parent?.startsWith('project:') ? t.parent : null,

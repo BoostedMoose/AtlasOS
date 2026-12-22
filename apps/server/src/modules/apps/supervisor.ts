@@ -599,8 +599,8 @@ export class AppSupervisor {
       }
     });
     this.evaluate(d);
-    setTimeout(() => void this.refreshTrees(), 4000);
-    setTimeout(() => void this.refreshTrees(), 30_000);
+    setTimeout(() => void this.refreshTrees(), 4000).unref();
+    setTimeout(() => void this.refreshTrees(), 30_000).unref();
   }
 
   async stop(ref: string, by: By = 'system'): Promise<{ status: 'stopped'; message: string }> {

@@ -70,6 +70,9 @@ function create(ctx: ModuleContext) {
   const providers = new Map<string, AgentProvider>();
   const running = new Map<string, Running>();
 
+  /** deleted by the owner; what their processes still report while they end is dropped */
+  const erased = new Set<string>();
+
   const thingId = (s: Session) => `agent:${s.id}`;
 
   function showOnMap(s: Session) {
@@ -88,6 +91,7 @@ function create(ctx: ModuleContext) {
   }
 
   function save(s: Session, at?: number) {
+    if (erased.has(s.id)) return;
     store.saveSession(s, at);
     showOnMap(s);
   }
@@ -265,6 +269,7 @@ function create(ctx: ModuleContext) {
   }
 
   function finish(s: Session, state: Session['state'], note?: string) {
+    if (erased.has(s.id)) return;
     const r = running.get(s.id);
     if (r) for (const id of r.open) store.withdrawAttention(id);
     running.delete(s.id);
@@ -286,14 +291,16 @@ function create(ctx: ModuleContext) {
     refuseOnRequest(rootOf(s), 'instruct an agent there');
   }
 
+  const fileNames = (files: Attachment[] = []) => files.map((f) => f.name).join(', ');
+
   /** A free hand was given for the owner's task: another task for it needs the owner's yes, whatever Atlas may do otherwise. */
-  async function steerFree(id: string, text: string, caller: Caller) {
+  async function steerFree(id: string, text: string, caller: Caller, files: Attachment[] = []) {
     const s = store.sessions.get(id);
     if (!s || caller.kind === 'owner' || caller.kind === 'system') return;
     refuseSteering(s, authorOf(caller.kind)); // before the owner is asked about something that is refused anyway
     if (!s.free && !caller.ask) return;
     if (caller.kind !== 'core') throw new ActionError(`"${s.title}" works in an Autonomous Loop the owner started; only the owner can give it new instructions.`);
-    await ctx.actions.confirm('agent.send', `Send an instruction to "${s.title}"${s.free ? ', which works in an Autonomous Loop' : ''}`, { session: id, text },
+    await ctx.actions.confirm('agent.send', `Send an instruction to "${s.title}"${s.free ? ', which works in an Autonomous Loop' : ''}`, { session: id, text, ...(files.length ? { attachments: fileNames(files) } : {}) },
       s.free ? 'New instructions for an Autonomous Loop always need your yes.' : ctx.actions.coreLevel('agent.send') === 'yes' ? WEB_WHY : undefined);
   }
 
@@ -385,7 +392,10 @@ function create(ctx: ModuleContext) {
     const plan = await settle(req, by);
     const { provider } = plan;
     const name = plan.thing?.name ?? basename(plan.cwd);
-    const offer = freeOffer({ project: plan.thing?.id, cwd: plan.cwd, provider: provider.id, model: plan.model });
+    const files = req.files ?? [];
+    if (files.length) await pack(provider, plan.model, files); // what the agent cannot take is said before the owner is asked
+    const could = freeOffer({ project: plan.thing?.id, cwd: plan.cwd, provider: provider.id, model: plan.model });
+    const offer = could.ok && could.copy && files.length ? { ...could, ok: false, reason: 'attached files cannot go along into a copy of AtlasOS yet.' } : could;
     let free = !!opts.free;
     if (opts.ask) {
       const model = plan.model ?? (ctx.config.value.providers as unknown as Record<string, { model?: string } | undefined>)[provider.id]?.model;
@@ -398,6 +408,7 @@ function create(ctx: ModuleContext) {
           ...(ctx.actions.coreLevel('agent.dispatch') === 'yes' ? [WEB_WHY] : []),
           `Model: ${model || 'the default'}${plan.effort ? `, effort ${plan.effort}` : ''}\nFolder: ${plan.cwd}`,
           `Task: ${req.task}`,
+          ...(files.length ? [`Attached: ${fileNames(files)}`] : []),
           offer.ok
             ? [
                 `"Allow" starts it so that it asks you before each step.${always ? ' "Always allow" does too, and Atlas no longer asks you before it starts an agent.' : ''}`,
@@ -416,7 +427,7 @@ function create(ctx: ModuleContext) {
           ...(offer.ok ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop' }] : []),
           { id: 'deny', label: 'Deny', style: 'danger' as const },
         ],
-        data: { coreRequest: true, action: 'agent.dispatch', params: { project: plan.thing?.id ?? plan.cwd, provider: provider.id, ...(model ? { model } : {}), task: req.task } },
+        data: { coreRequest: true, action: 'agent.dispatch', params: { project: plan.thing?.id ?? plan.cwd, provider: provider.id, ...(model ? { model } : {}), task: req.task, ...(files.length ? { attachments: fileNames(files) } : {}) } },
       });
       const timer = setTimeout(() => store.withdrawAttention(item.id), START_ASK_MS);
       const choice = await answer;
@@ -467,6 +478,7 @@ function create(ctx: ModuleContext) {
           if (i.prompt) item.prompt = i.prompt;
           if (i.attachments?.length) item.attachments = i.attachments;
           if (i.parentItem) item.parentItem = i.parentItem;
+          if (erased.has(s.id)) return item;
           store.saveItem(item);
           if (item.tool) {
             // a subagent's tools show on the map, but the session's step stays with its own work
@@ -476,7 +488,7 @@ function create(ctx: ModuleContext) {
           }
           return item;
         },
-        update: (item) => store.saveItem(item),
+        update: (item) => { if (!erased.has(s.id)) store.saveItem(item); },
         patch: (fields) => {
           const worked = LIVE.has(s.state);
           Object.assign(s, fields);
@@ -541,14 +553,28 @@ function create(ctx: ModuleContext) {
       // a session AtlasOS controls is not overwritten by what an observer sees of it
       if (old?.controllable && running.has(old.id)) return old;
       const s: Session = { ...old, ...input, controllable: false, updatedAt: input.updatedAt ?? Date.now() };
+      if (!old && store.removedSince([s.id, s.nativeId], s.updatedAt)) return s;
       save(s, s.updatedAt);
       return s;
     },
 
     observeItem(item) {
-      store.saveItem(item);
+      // deleted by the owner while its transcript is still followed
+      if (store.sessions.has(item.session)) store.saveItem(item);
     },
   };
+
+  /** Delete a run with its steps and pictures. Its task report and what it changed stay. */
+  async function erase(id: string) {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    if (LIVE.has(s.state)) throw new ActionError(s.controllable ? 'This run is still working. End it first.' : 'This run is still working. It can be deleted once it has ended.');
+    await runtime.stop(id); // one that waits for a follow-up
+    erased.add(id);
+    store.clear(turnKey(id));
+    store.remove(thingId(s));
+    store.removeSession(id);
+  }
 
   /** Another model for a session of the same provider: from its next step where the provider can, else from the next turn. */
   async function setModel(id: string, want: string, think?: boolean) {
@@ -609,7 +635,7 @@ function create(ctx: ModuleContext) {
   showAll();
   store.on('project.', showAll);
 
-  return { runtime, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
+  return { runtime, erase, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
 }
 
 const refresh = new WeakMap<ModuleContext, () => void>();
@@ -620,11 +646,11 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const { runtime, begin, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
+    const { runtime, erase, begin, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
     ctx.provide('agents', runtime);
     refresh.set(ctx, showAll);
     const { store } = ctx;
-    const attachments = { type: 'array' as const, items: { type: 'string' as const }, description: 'ids of uploaded files (owner only)' };
+    const attachments = { type: 'array' as const, items: { type: 'string' as const }, description: 'files to hand on. Atlas: names of files the owner attached in this conversation, exactly as shown there' };
     const taken = (p: Record<string, Json>, caller: Caller) => {
       const service = ctx.use('attachments');
       if (!service && Array.isArray(p.attachments) && p.attachments.length) throw new ActionError('The attachments module is not loaded.');
@@ -716,7 +742,7 @@ export default defineModule({
         const files = taken(p, caller);
         const text = String(p.text ?? '');
         if (!text.trim() && !files.length) throw new ActionError('"agent.send" needs "text".');
-        await steerFree(String(p.session), text, caller);
+        await steerFree(String(p.session), text, caller, files);
         return sendAs(String(p.session), text, authorOf(caller.kind), files);
       },
     });
@@ -757,6 +783,18 @@ export default defineModule({
       description: 'Stop a running agent session.',
       params: { type: 'object', properties: sessionParam, required: ['session'] },
       handler: async (p) => { await runtime.stop(String(p.session)); settled(String(p.session)); },
+    });
+    ctx.action({
+      name: 'agent.delete',
+      description: 'Delete a run that is not working, with its steps and pictures. Its task report and what it changed in the project stay.',
+      audience: 'owner',
+      params: { type: 'object', properties: sessionParam, required: ['session'] },
+      preview: (p) => {
+        const s = store.sessions.get(String(p.session));
+        if (!s) throw new ActionError(`Session ${String(p.session)} does not exist.`);
+        return `Deletes the run "${s.title}" with its steps and pictures. This cannot be undone.`;
+      },
+      handler: (p) => erase(String(p.session)),
     });
     ctx.action({
       name: 'agent.list',

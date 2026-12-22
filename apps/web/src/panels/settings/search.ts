@@ -72,6 +72,9 @@ export const SETTINGS: Setting[] = [
   s('Quiet hours', 'notifications', 'notifications.quiet', 'night sleep do not disturb silent hold back push ruhezeit nacht'),
   s('Notify when an agent has finished', 'notifications', 'notifications.finished', 'done ready push minutes run agenten fertig'),
 
+  s('Disk space AtlasOS uses', 'storage', 'storage.usage', 'storage size full clean up delete database pictures free speicher speicherplatz festplatte aufräumen platz löschen'),
+  s('How long runs are kept', 'storage', 'storage.keep', 'retention days transcript steps history old sessions aufbewahrung tage verlauf sitzungen'),
+
   s('Start with the computer', 'advanced', 'advanced.autostart', 'autostart boot startup sign in login windows pc run automatically hochfahren automatisch starten'),
   s('Icon next to the clock (Windows taskbar)', 'advanced', 'advanced.tray', 'tray hidden icons system open browser symbol taskleiste ausgeblendete symbole'),
   s('Restart or stop AtlasOS', 'advanced', 'advanced.restart', 'reboot quit exit shut down close end neustart beenden stoppen ausschalten'),

@@ -28,6 +28,7 @@ export class Store {
   private waiting = new Map<string, (resolution: string) => void>();
   private itemListeners: ((item: Item) => void)[] = [];
   private watchListeners: ((session: string) => void)[] = [];
+  private goneListeners: ((session: string) => void)[] = [];
 
   constructor(db: Db) {
     this.db = db;
@@ -38,6 +39,8 @@ export class Store {
        CREATE TABLE items (id TEXT PRIMARY KEY, session TEXT NOT NULL, ts INTEGER NOT NULL, json TEXT NOT NULL);
        CREATE INDEX items_session ON items (session, ts);
        CREATE TABLE attention (id TEXT PRIMARY KEY, state TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);`,
+      // so that an observer does not bring back what the owner deleted; key: session id or the provider's own id
+      'CREATE TABLE sessions_removed (key TEXT PRIMARY KEY, at INTEGER NOT NULL)',
     ]);
     for (const r of db.all<{ json: string }>('SELECT json FROM sessions ORDER BY updated DESC LIMIT 500')) {
       const s = JSON.parse(r.json) as Session;
@@ -160,6 +163,63 @@ export class Store {
     this.db.run('INSERT INTO sessions (id, updated, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET updated = excluded.updated, json = excluded.json',
       session.id, session.updatedAt, JSON.stringify(session));
     this.out({ t: 'session', session });
+  }
+
+  /** The steps of a session are gone, or the whole session: whoever keeps something for it lets go of it. */
+  onSessionGone(fn: (session: string) => void) {
+    this.goneListeners.push(fn);
+  }
+
+  private gone(session: string) {
+    for (const l of this.goneListeners) { try { l(session); } catch (err) { console.error('[store] session listener failed', err); } }
+  }
+
+  /** Remove a session with its steps. One that goes on elsewhere afterwards appears again (see `removedSince`). */
+  removeSession(id: string): boolean {
+    const row = this.db.get<{ json: string }>('SELECT json FROM sessions WHERE id = ?', id);
+    if (!row) return false;
+    const { nativeId } = JSON.parse(row.json) as Session;
+    this.db.tx(() => {
+      this.db.run('DELETE FROM items WHERE session = ?', id);
+      this.db.run('DELETE FROM sessions WHERE id = ?', id);
+      for (const key of [id, nativeId]) if (key) this.db.run('INSERT OR REPLACE INTO sessions_removed (key, at) VALUES (?, ?)', key, Date.now());
+    });
+    this.sessions.delete(id);
+    for (const a of [...this.attention.values()]) if (a.session === id) this.withdrawAttention(a.id);
+    this.gone(id);
+    this.out({ t: 'session.removed', id });
+    return true;
+  }
+
+  /** The owner deleted this session, and it has done nothing since (what it wrote while it ended does not count). */
+  removedSince(keys: (string | undefined)[], updatedAt: number): boolean {
+    return keys.some((k) => k && (this.db.get<{ at: number }>('SELECT at FROM sessions_removed WHERE key = ?', k)?.at ?? -Infinity) + 10_000 >= updatedAt);
+  }
+
+  /** Sessions that have done nothing since `before` lose their steps; the entry in the list stays. */
+  forgetSteps(before: number, controllable: boolean): number {
+    const rows = this.db.all<{ json: string }>(
+      `SELECT json FROM sessions WHERE updated < ? AND json_extract(json, '$.controllable') = ?
+       AND (json_extract(json, '$.forgotten') IS NULL OR id IN (SELECT DISTINCT session FROM items))`, before, controllable ? 1 : 0);
+    let n = 0;
+    for (const r of rows) {
+      const old = JSON.parse(r.json) as Session;
+      const s = this.sessions.get(old.id) ?? old;
+      if (s.updatedAt >= before || s.state === 'running' || s.state === 'starting' || s.state === 'waiting') continue;
+      this.db.run('DELETE FROM items WHERE session = ?', s.id);
+      s.forgotten = Date.now();
+      this.db.run('UPDATE sessions SET json = ? WHERE id = ?', JSON.stringify(s), s.id);
+      this.gone(s.id);
+      if (this.sessions.has(s.id)) this.out({ t: 'session', session: s });
+      n++;
+    }
+    return n;
+  }
+
+  /** Forget settled attention items and the marks of deleted sessions from before a time. */
+  pruneSettled(before: number): number {
+    this.db.run('DELETE FROM sessions_removed WHERE at < ?', before);
+    return Number(this.db.run("DELETE FROM attention WHERE state <> 'open' AND created < ?", before).changes);
   }
 
   /** Insert or update one step of a run (a tool item is saved again when its result arrives). */

@@ -330,6 +330,7 @@ export class Chats {
 
   /** The files of a message, checked for the model before anything is stopped or sent. */
   private async files(ids: Json | undefined, caller: Caller, chat: Chat, text: string, before: Attachment[] = []): Promise<Attachment[]> {
+    if (Array.isArray(ids) && ids.length && (caller.kind !== 'owner' || caller.via)) throw new ActionError('Only the owner can attach files to a message.');
     const files = ids === undefined ? before : this.d.use('attachments')?.take(ids, caller) ?? [];
     if (!text && !files.length) throw new ActionError('The message is empty.');
     if (files.length) {

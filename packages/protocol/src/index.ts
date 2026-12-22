@@ -114,6 +114,8 @@ export interface Session {
   usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number; turns?: number };
   /** current step in a few words, for the map */
   step?: string;
+  /** its steps and pictures were removed at this time to save space; what stays is this entry and the task report */
+  forgotten?: number;
 }
 
 export type ItemType = 'user' | 'assistant' | 'thinking' | 'tool' | 'permission' | 'system' | 'error' | 'result';
@@ -464,6 +466,7 @@ export type ServerMessage =
   | { t: 'relations'; upsert?: Relation[]; remove?: string[] }
   | { t: 'event'; event: AtlasEvent }
   | { t: 'session'; session: Session }
+  | { t: 'session.removed'; id: string }
   | { t: 'item'; item: Item }
   | { t: 'attention'; item: AttentionItem }
   | { t: 'limits'; limits: LimitGauge[] }

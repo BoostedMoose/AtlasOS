@@ -22,12 +22,14 @@ export interface RenderOptions {
 }
 
 export interface Attachments {
-  /** The files behind the ids of a message. Refuses everybody but the owner. */
+  /** The files behind the ids of a message: any upload for the owner; for Atlas what the owner attached in its conversation, by name as well. Refuses everybody else. */
   take(ids: Json | undefined, caller: Caller): Attachment[];
   /** Keep them as long as this place exists (chat:<id>, session:<id>, core); unused uploads go after a day. */
   use(list: Attachment[], place: string): void;
   /** The place is gone: remove what nothing else uses. */
   release(place: string): void;
+  /** Only these are still needed at this place. */
+  keepOnly?(place: string, ids: string[]): void;
   /** What a model is sent. `attachments` is the list with notes on what was cut. */
   render(list: Attachment[], opts: RenderOptions): { text: string; images: ImagePart[]; attachments: Attachment[] };
   /** A picture a tool showed an agent: kept once per content and bound to the place. undefined when it is no picture or too large. */
@@ -391,7 +393,23 @@ export interface CoreService {
   respond(req: CoreServiceRequest): Promise<ChatResult & { via: 'local' | 'claude' }>;
 }
 
+/** One thing that takes space, for Settings → Storage. */
+export interface StoragePart {
+  id: string;
+  name: string;
+  /** what it is, and what happens to it with time */
+  about: string;
+  usage(): Promise<{ bytes: number; count?: number }> | { bytes: number; count?: number };
+  /** remove what is past its time; returns how many things went */
+  clean?(limits: { observed: number; own: number }): Promise<number> | number;
+}
+
+export interface Storage {
+  part(part: StoragePart): void;
+}
+
 export interface Services {
+  storage: Storage;
   access: Access;
   core: CoreService;
   agents: AgentRuntime;

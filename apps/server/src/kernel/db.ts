@@ -35,6 +35,20 @@ export class Db {
   get<T = Row>(sql: string, ...params: unknown[]): T | undefined {
     return this.raw.prepare(sql).get(...(params as never[])) as T | undefined;
   }
+  /** Bytes in the file that hold nothing any more. */
+  spare(): number {
+    const of = (name: string) => Number(Object.values(this.get(`PRAGMA ${name}`) ?? {})[0] ?? 0);
+    return of('freelist_count') * of('page_size');
+  }
+
+  /** Give space back to the disk once it is worth rewriting the file. Returns the bytes given back. */
+  compact(worth = 2 * 1024 * 1024): number {
+    const spare = this.spare();
+    if (spare < worth) return 0;
+    this.raw.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
+    return spare - this.spare();
+  }
+
   /** Run many writes in one transaction. */
   tx<T>(fn: () => T): T {
     this.raw.exec('BEGIN');

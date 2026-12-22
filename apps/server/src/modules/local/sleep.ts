@@ -93,8 +93,10 @@ export function createSleep(d: Deps) {
   async function finished() {
     const end = Date.now() + times.finishMs;
     let quiet = Date.now();
-    while (Date.now() < end && Date.now() - quiet < times.quietMs) {
+    while (Date.now() < end) {
+      // asked right before deciding: a pause can take much longer than it should when the computer is loaded
       if (d.busy()) quiet = Date.now();
+      else if (Date.now() - quiet >= times.quietMs) return;
       await pause(times.stepMs);
     }
   }

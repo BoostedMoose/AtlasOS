@@ -51,7 +51,12 @@ export interface ProcessRunner {
   run(command: string, cwd: string, logFile: string, timeoutMs: number): Promise<number | null>;
 }
 
-export interface ProcInfo { pid: number; ppid: number; name: string; command?: string }
+export interface ProcInfo { pid: number; ppid: number; name: string; command?: string; started?: number }
+
+/** stopped this soon after its start, an app may just be coming up behind the process that is being ended */
+const YOUNG_MS = 60_000;
+/** systeminformation gives the same list again for half a second */
+const LIST_AGE_MS = 600;
 
 const cleanEnv = () => {
   const env: Record<string, string | undefined> = { ...process.env };
@@ -87,7 +92,7 @@ export async function listProcesses(): Promise<ProcInfo[]> {
   try {
     const si = (await import('systeminformation')).default;
     const res = await si.processes();
-    return res.list.map((p) => ({ pid: p.pid, ppid: p.parentPid, name: p.name, command: p.command }));
+    return res.list.map((p) => ({ pid: p.pid, ppid: p.parentPid, name: p.name, command: p.command, started: Date.parse(p.started) || undefined }));
   } catch {
     return [];
   }
@@ -112,6 +117,12 @@ export function descendants(roots: number[], list: ProcInfo[]): ProcInfo[] {
     }
   }
   return [...out.values()];
+}
+
+/** Processes that came up while their parents were being ended: `taskkill /T` ends the tree it saw a moment before.
+ *  Windows keeps the parent's pid on them; the start time tells them from strangers whose parent had the same pid. */
+export function lateChildren(ended: number[], since: number, list: ProcInfo[]): number[] {
+  return descendants(ended, list.filter((p) => ended.includes(p.pid) || (p.started ?? 0) >= since)).map((p) => p.pid).filter((pid) => !ended.includes(pid));
 }
 
 /** End one pid and its descendants (for processes AtlasOS did not start, found by their port). */
@@ -253,14 +264,22 @@ export class ChildRunner implements ProcessRunner {
         const name = known.get(pid);
         return p && (!name || sameImage(name, p.name));
       });
-      rec.tree = descendants([...new Set(roots)], all).map((p) => ({ pid: p.pid, name: p.name }));
+      // the list may be a moment old: what runs but is not in it yet has only just been started
+      const fresh = rec.tree.filter((p) => pidAlive(p.pid) && !all.some((x) => x.pid === p.pid));
+      rec.tree = [...fresh, ...descendants([...new Set(roots)], all).map((p) => ({ pid: p.pid, name: p.name }))];
     }
   }
 
   async stop(rec: ProcRecord, graceMs = 5000): Promise<void> {
     if (WIN) {
-      const pids = rec.tree.map((p) => p.pid).filter(pidAlive);
+      const tree = rec.tree.map((p) => p.pid); // a refresh running beside this may replace the list
+      const pids = tree.filter(pidAlive);
       if (pids.length) await exec('taskkill', [...pids.flatMap((p) => ['/PID', String(p)]), '/T', '/F']);
+      if (Date.now() - rec.startedAt < YOUNG_MS) {
+        await sleep(LIST_AGE_MS); // else the list may be from before they were ended
+        const late = lateChildren(tree, rec.startedAt - 10_000, await listProcesses());
+        if (late.length) await exec('taskkill', [...late.flatMap((p) => ['/PID', String(p)]), '/T', '/F']);
+      }
     } else {
       const signal = (sig: NodeJS.Signals) => {
         if (rec.group) { try { process.kill(-rec.pid, sig); } catch { /* group gone */ } }

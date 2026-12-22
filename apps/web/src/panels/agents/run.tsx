@@ -368,7 +368,8 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
       <div className="steps">
         {subStart ? <SubView start={subStart} steps={nested.get(subStart.id)!} nested={nested} back={() => setSub(null)} /> : <>
         {items === null && <Empty>Loading the run…</Empty>}
-        {items !== null && !list.length && <Empty>No steps yet. They appear here as the agent works.</Empty>}
+        {items !== null && !!s.forgotten && <Empty>{`${list.length ? 'Earlier steps' : 'The steps'} and pictures of this run were removed on ${new Date(s.forgotten).toLocaleDateString()} to save space.${s.controllable ? ' Its task report stays in the project.' : ''}`}</Empty>}
+        {items !== null && !list.length && !s.forgotten && <Empty>No steps yet. They appear here as the agent works.</Empty>}
         {from > 0 && <button className="more" onClick={() => setShown(shown + WINDOW)}>Show {Math.min(WINDOW, from)} earlier steps ({from} hidden)</button>}
         {list.slice(from).map((it, i) => (
           <Step key={it.id} item={it} n={from + i + 1} live={live && from + i === list.length - 1} nested={nested.has(it.id) ? nested : undefined} />
