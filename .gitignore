@@ -8,3 +8,5 @@ todos.json
 mocks/**/*.png
 # task reports and sheets the harness writes into this checkout
 .atlas/
+# browser profiles and leftovers of test runs
+.scratch/

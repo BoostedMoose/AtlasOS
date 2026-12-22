@@ -6,17 +6,17 @@
 // Going in, the selected element stays where it is while its mother layer drops away below it and is veiled.
 // The camera never jumps: every move is a new target for one critically damped spring.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
-import type { Layer } from './api.ts';
+import type { Crumb, Layer } from './api.ts';
 import { Labels, pri, PRI, splitName, type Box, type Label } from './labels.ts';
 import {
-  ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, PITCH, PLOT_Z0, PS, restOf,
-  type AgentN, type DriveN, type LandmarkN, type LinkN, type MachineN, type P3, type PlaceN, type PlotN, type Rect, type Scene, type TileN,
+  ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, locate, PITCH, PLOT_Z0, PS, restOf, trailOf,
+  type AgentN, type DriveN, type LandmarkN, type LinkN, type Located, type MachineN, type Mode, type P3, type PlaceN, type PlotN, type Rect, type Scene, type TileN,
 } from './scene.ts';
 import {
   agoShort, bytesOf, C, clamp, ease, F_MONO, F_SANS, fmtAgo, fmtDisk, fmtDur, fmtSize, hashStr, lastOf, lerp, num, RGB, shortName as shortLabel, smooth, sprite, str,
 } from './util.ts';
 
-export type Mode = 'estate' | 'machine' | 'drive' | 'place' | 'project' | 'folder' | 'file' | 'agent' | 'app';
+export type { Mode } from './scene.ts';
 export type ZoomLevel = 'estate' | 'project' | 'detail';
 interface Cam { tx: number; ty: number; tz: number; dist: number; pitch: number; yaw: number }
 interface Q2 { v: boolean; x: number; y: number; z: number; s: number }
@@ -31,20 +31,11 @@ const ORIGIN: Record<string, { dash: number[]; w: number; t: string }> = {
 };
 const LINK_RGB = { mem: RGB.violet, ref: RGB.teal, handoff: RGB.text } as const;
 
-interface Sel {
-  mode: Mode;
-  id: string | null;
-  m: MachineN | null;
-  d: DriveN | null;
-  q: PlaceN | null;
-  p: PlotN | null;
-  t: TileN | null;
-  /** folders (and the file) below the tile, outermost first */
-  chain: string[];
-  a: AgentN | null;
-  l: LandmarkN | null;
-}
+/** the selection: where it is shown (scene.ts locate) and what was asked for */
+interface Sel extends Located { mode: Mode; id: string | null }
 const NOSEL: Sel = { mode: 'estate', id: null, m: null, d: null, q: null, p: null, t: null, chain: [], a: null, l: null };
+/** images on opened pages: at most this many are kept */
+const IMG_KEEP = 24;
 
 interface PlotA { sk: number; hover: number; appear: number }
 interface TileA { heat: number; hl: number; oe: number; grow: number }
@@ -64,12 +55,22 @@ type Pick =
   | { t: 'plot'; p: PlotN }
   | { t: 'drive'; d: DriveN }
   | { t: 'place'; q: PlaceN }
-  | { t: 'machine'; m: MachineN };
+  | { t: 'machine'; m: MachineN }
+  /** a "+N" tile or cell: of is the project or folder it stands in */
+  | { t: 'more'; of: string; path: string | null };
 interface Hov { k: string; q: Q2[]; lvl: number; id: string }
 
 export interface RendererHooks {
   select(id: string | null): void;
   zoom(level: ZoomLevel, id: string | null): void;
+  /** a level without data is shown: list the folder (what 'folder') or fetch a preview of the file (see api.ts) */
+  need?(id: string, path: string, what: 'folder' | 'file'): void;
+  /** the way to the selection, outermost first */
+  trail?(crumbs: Crumb[]): void;
+  /** a "+N" tile or cell was opened */
+  more?(id: string, path: string | null): void;
+  /** keeps the positions on the map for the next page; without it every page lays the map out anew */
+  layout?: { load(): string | null; save(text: string): void };
 }
 
 export class AtlasRenderer {
@@ -81,7 +82,8 @@ export class AtlasRenderer {
   private mql: MediaQueryList | null = null;
 
   private scene: Scene;
-  private mem = new LayoutMemory();
+  private mem: LayoutMemory;
+  private memText = '';
   private thingsSig = '';
   private relsSig = '';
   private loaded = false;
@@ -101,7 +103,8 @@ export class AtlasRenderer {
   private camVel: Cam = { tx: 0, ty: 0, tz: 0, yaw: 0, pitch: 0, dist: 0 };
   private flight = false;
   private LVL: Cam | null = null;
-  private V = { cx: 0, cy: 0, f: 1, ex: 0, ey: 0, ez: 0, rx: 0, rz: 0, ux: 0, uy: 0, uz: 0, fx: 0, fy: 0, fz: 0 };
+  /** the view; near: what is closer to the eye is not drawn (scales with the distance, for deep folders) */
+  private V = { cx: 0, cy: 0, f: 1, ex: 0, ey: 0, ez: 0, rx: 0, rz: 0, ux: 0, uy: 0, uz: 0, fx: 0, fy: 0, fz: 0, near: 2 };
   private VCX: number | null = null; private VCY = 0;
   private YS = 1; private YOFF = 0; private YLIFT = 0; private DESC = 0;
   private T = 0; private DT = 0;
@@ -118,6 +121,12 @@ export class AtlasRenderer {
   private linkN = 0;
   private pendingFocus: string | null | undefined = undefined;
   private lastZoom = '';
+  private lastTrail = '';
+  private crumbs: Crumb[] = [];
+  /** images shown on opened pages, by URL; null: it could not be loaded */
+  private imgs = new Map<string, HTMLImageElement | null>();
+  /** "+N" tiles and cells drawn in this frame, for picking */
+  private MORE: { of: string; path: string | null; quad: Q2[] }[] = [];
 
   private plotA = new Map<string, PlotA>();
   private tileA = new Map<string, TileA>();
@@ -155,7 +164,10 @@ export class AtlasRenderer {
     this.ctx = canvas.getContext('2d')!;
     this.labels = new Labels(labelsEl, this.ctx);
     this.hooks = hooks;
-    this.scene = buildScene([], [], this.mem, Date.now());
+    this.memText = hooks.layout?.load() ?? '';
+    this.mem = LayoutMemory.load(this.memText);
+    // only for the time before the first data: it must not touch the remembered layout
+    this.scene = buildScene([], [], new LayoutMemory(), Date.now());
     this.SPR = { teal: sprite(RGB.teal, 64), white: sprite(RGB.text, 64, 0.08), warn: sprite(RGB.warn, 64), violet: sprite(RGB.violet, 64), bad: sprite(RGB.bad, 64) };
     canvas.style.touchAction = 'none';
     canvas.style.display = 'block';
@@ -179,6 +191,8 @@ export class AtlasRenderer {
   // ───────────────────────── public ─────────────────────────
 
   setData(things: Thing[], relations: Relation[]) {
+    // before the server's first answer there is nothing: showing that would make the real map grow in afterwards
+    if (!this.loaded && !things.length) return;
     let ts = '';
     for (const t of things) ts += t.id + '\u0001' + t.updatedAt + '\u0001' + (t.state ?? '') + '\u0001' + (t.parent ?? '') + '\u0002';
     let rs = '';
@@ -189,6 +203,10 @@ export class AtlasRenderer {
     const old = this.scene;
     const now = Date.now();
     this.scene = buildScene(things, relations, this.mem, now);
+    if (this.hooks.layout) {
+      const text = this.mem.save((id) => this.scene.things.has(id));
+      if (text !== this.memText) this.hooks.layout.save((this.memText = text));
+    }
     this.rels = relations;
     this.kidsCache.clear();
     this.hl = this.hlId ? drawnAncestor(this.scene, this.hlId) : null;
@@ -232,6 +250,7 @@ export class AtlasRenderer {
     }
     this.fitCache.k = '';
     this.emitZoom();
+    this.emitTrail();
     this.kick();
   }
 
@@ -245,7 +264,7 @@ export class AtlasRenderer {
       const A = this.agentA.get(a);
       if (A) { A.ring = 1; A.spawn = Math.min(A.spawn, 0.3); }
     }
-    if ((type === 'app.started' || type === 'app.stopped') && a) {
+    if ((type === 'app.started' || type === 'app.stopped' || type === 'app.crashed') && a) {
       const L = this.lm(a);
       L.flash = 1;
     }
@@ -310,6 +329,12 @@ export class AtlasRenderer {
     return { mode: this.S.mode, id: this.S.id, dist: this.cam.dist, tx: this.cam.tx, tz: this.cam.tz, yaw: this.cam.yaw, pitch: this.cam.pitch, flight: this.flight, phone: this.PHONE };
   }
 
+  /** the way to the selection, outermost first (the breadcrumb trail) */
+  get trail(): Crumb[] { return this.crumbs; }
+
+  /** for tests and screenshots: zoom at a screen point as the wheel does (f < 1: in) */
+  zoomBy(sx: number, sy: number, f: number) { this.zoomAt(sx, sy, f); }
+
   destroy() {
     this.alive = false;
     cancelAnimationFrame(this.raf);
@@ -325,31 +350,8 @@ export class AtlasRenderer {
   // ───────────────────────── selection ─────────────────────────
 
   private resolve(id: string): Sel | null {
-    const sc = this.scene;
-    const w = sc.where.get(id);
-    const base: Sel = { ...NOSEL, chain: [], id };
-    if (!w) {
-      const up = drawnAncestor(sc, id);
-      if (!up || up === id) return null;
-      const s = this.resolve(up);
-      return s ? { ...s, id } : null;
-    }
-    switch (w.k) {
-      case 'machine': return { ...base, mode: 'machine', m: w.m };
-      case 'drive': return { ...base, mode: 'drive', d: w.d, m: w.d.machine };
-      case 'place': return { ...base, mode: 'place', q: w.q, m: w.q.machine };
-      case 'plot': return { ...base, mode: 'project', p: w.p, q: w.p.place, m: w.p.machine };
-      case 'tile': return { ...base, mode: 'folder', t: w.t, p: w.t.plot, q: w.t.place ?? w.t.plot!.place, m: (w.t.plot ?? { machine: w.t.place!.machine }).machine };
-      case 'kid': {
-        const th = sc.things.get(id)!;
-        const isFile = th.kind !== 'folder' && !(sc.children.get(id)?.length);
-        return { ...base, mode: isFile ? 'file' : 'folder', t: w.t, chain: w.chain, p: w.t.plot, q: w.t.place ?? w.t.plot!.place, m: (w.t.plot ?? { machine: w.t.place!.machine }).machine };
-      }
-      case 'agent': return { ...base, mode: 'agent', a: w.a, p: w.a.plot, q: w.a.plot?.place ?? null, m: w.a.machine };
-      case 'landmark': return { ...base, mode: 'app', l: w.l, m: w.l.machine };
-      case 'memory': case 'satellite':
-        return w.p ? { ...base, mode: 'project', p: w.p, q: w.p.place, m: w.p.machine } : { ...base, mode: 'machine', m: w.m };
-    }
+    const at = locate(this.scene, id);
+    return at ? { ...at, id } : null;
   }
 
   private navMode() {
@@ -370,7 +372,34 @@ export class AtlasRenderer {
     if (this.navMode()) this.LVL.yaw = this.cam.yaw;
     this.camGo(this.LVL, instant);
     this.emitZoom();
+    this.emitTrail();
+    this.ask();
     this.kick();
+  }
+
+  private emitTrail() {
+    const crumbs = trailOf(this.scene, this.S.id ? this.S : null, this.S.id);
+    const key = crumbs.map((c) => c.id + '\u0001' + c.name).join('\u0002');
+    if (key === this.lastTrail) return;
+    this.lastTrail = key;
+    this.crumbs = crumbs;
+    this.hooks.trail?.(crumbs);
+  }
+
+  /**
+   * Ask the shell for what a level needs and the server does not publish: the contents of an area, a folder or a
+   * folder place that has none yet, the first lines (or the picture) of an opened file. The shell decides whether
+   * it has them already; once they arrive as things, the level opens like any other. Public for a listener that
+   * comes late.
+   */
+  ask() {
+    const S = this.S, id = S.id, need = this.hooks.need;
+    if (!id || !need) return;
+    const th = this.scene.things.get(id), path = th ? str(th.attrs.path) : undefined;
+    if (!th || !path) return;
+    if (S.mode === 'place' && S.q?.thing === th && S.q.kind === 'files' && !S.q.tiles.length) need(id, path, 'folder');
+    else if (S.mode === 'folder' && (th.kind === 'area' || th.kind === 'folder') && !this.kids(id).length) need(id, path, 'folder');
+    else if (S.mode === 'file' && th.kind === 'file' && th.attrs.head === undefined && th.attrs.image === undefined) need(id, path, 'file');
   }
 
   private emitZoom() {
@@ -470,7 +499,8 @@ export class AtlasRenderer {
         const side = Math.max(F.x1 - F.x0, F.z1 - F.z0);
         const kf = S.mode === 'file' ? 0.86 : 1, pw = (B.r - B.l) * 0.74 * kf, ph = (B.b - B.t) * 0.74 * kf;
         const cy = Math.abs(Math.cos(this.cam.yaw)), sy = Math.abs(Math.sin(this.cam.yaw)), fw = F.x1 - F.x0, fd = F.z1 - F.z0;
-        const d = clamp(Math.max(((fw * cy + fd * sy) * this.V.f) / pw, ((fw * sy + fd * cy) * this.V.f) / ph), 8, 3000);
+        // no lower bound worth the name: folders nest as deep as they go, and each level is a few times smaller
+        const d = clamp(Math.max(((fw * cy + fd * sy) * this.V.f) / pw, ((fw * sy + fd * cy) * this.V.f) / ph), 0.01, 3000);
         return { tx: (F.x0 + F.x1) / 2, ty: F.y, tz: (F.z0 + F.z1) / 2 + side * 0.04, dist: d, pitch: this.navPitch(d), yaw: 0 };
       }
       case 'app': { const l = S.l!; return { tx: l.x, ty: 10, tz: l.z - 70, dist: PH ? 560 : 520, pitch: 0.86, yaw: 0 }; }
@@ -582,6 +612,7 @@ export class AtlasRenderer {
     const rl = Math.hypot(rx, rz) || 1;
     rx /= rl; rz /= rl;
     V.fx = fx; V.fy = fy; V.fz = fz; V.rx = rx; V.rz = rz;
+    V.near = Math.min(2, cam.dist * 0.02);
     V.ux = -rz * fy; V.uy = rz * fx - rx * fz; V.uz = rx * fy;
     if (this.VCX === null) this.stepViewCentre();
     V.cx = cx ?? this.VCX!;
@@ -594,7 +625,7 @@ export class AtlasRenderer {
     y = (y + this.YOFF + this.YLIFT) * this.YS;
     const dx = x - V.ex, dy = y - V.ey, dz = z - V.ez;
     const zc = dx * V.fx + dy * V.fy + dz * V.fz;
-    if (zc < 2) return { v: false, x: 0, y: 0, z: zc, s: 0 };
+    if (zc < V.near) return { v: false, x: 0, y: 0, z: zc, s: 0 };
     const s = V.f / zc;
     return { v: true, x: V.cx + (dx * V.rx + dz * V.rz) * s, y: V.cy - (dx * V.ux + dy * V.uy + dz * V.uz) * s, z: zc, s };
   }
@@ -881,6 +912,7 @@ export class AtlasRenderer {
     this.stepLean();
     this.stepCamera(dt);
     this.CELLS = [];
+    this.MORE = [];
     this.HOVC = null;
     this.NEARC = null;
     this.stepSink();
@@ -1449,6 +1481,8 @@ export class AtlasRenderer {
       const st2 = live ? live + (live === 1 ? ' agent' : ' agents') + (w ? ' · ' + w + ' waiting' : '')
         : !p.thing ? (ag.length ? ag.length + (ag.length === 1 ? ' session' : ' sessions') : 'not scanned yet')
         : 'idle · ' + fmtAgo(now - p.last);
+      // the server stopped counting this project early (depth 12, 20,000 files or its time limit): say so up close
+      const cut = S.mode === 'project' && S.p === p && p.thing?.attrs.truncated === true ? ' · scan truncated' : '';
       const ph = PH && S.mode === 'estate';
       const est = S.mode === 'estate' || S.mode === 'machine' || S.mode === 'drive';
       const mark = sel || this.hl === p.id;
@@ -1459,7 +1493,7 @@ export class AtlasRenderer {
       if (!tiny) {
         const f1 = (ph || small ? '600 11px ' : '600 12px ') + F_SANS, h1 = ph || small ? 14 : 16;
         const nm = this.shortName(p.name, Math.max(ph ? 56 : 64, wdt), f1);
-        const line2 = small ? '' : ph ? (w ? w + ' waiting' : '') : st2;
+        const line2 = small ? '' : ph ? (w ? w + ' waiting' : '') : st2 + cut;
         // the second line only where it stays clear of the next row's plots; otherwise it follows the name
         const next = this.pr(p.x, 0, p.z + PITCH - PS / 2);
         const two = !next.v || next.y - ly >= h1 + 14;
@@ -1533,9 +1567,25 @@ export class AtlasRenderer {
     return out;
   }
 
+  /** an image for a page, loaded once; null until it is there (a frame is asked for when it arrives) */
+  private image(src: string): HTMLImageElement | null {
+    const known = this.imgs.get(src);
+    if (known !== undefined) return known && known.complete && known.naturalWidth ? known : null;
+    if (typeof Image !== 'function') return null;
+    if (this.imgs.size >= IMG_KEEP) this.imgs.delete(this.imgs.keys().next().value!);
+    const im = new Image();
+    im.decoding = 'async';
+    im.onload = () => this.kick();
+    im.onerror = () => this.imgs.set(src, null);
+    im.src = src;
+    this.imgs.set(src, im);
+    return null;
+  }
+
   /**
    * an opened file reads as a page: name and size on top, then its first lines when the file thing carries them
-   * (attrs.head), otherwise one faint bar per line so the length of the file still shows
+   * (attrs.head), its picture (attrs.image, a URL), otherwise one faint bar per line so the length of the file
+   * still shows. The type sizes follow the zoom, so that zooming in on a page makes it readable.
    */
   private drawPage(it: Cell, y: number, a: number) {
     if (a <= 0.02) return;
@@ -1543,13 +1593,32 @@ export class AtlasRenderer {
     const W = it.x1 - it.x0, D = it.z1 - it.z0, pad = W * 0.05;
     const h0 = this.pr(it.x0 + pad, y, it.z0 + pad), h1 = this.pr(it.x1 - pad, y, it.z0 + pad);
     if (!h0.v || !h1.v) return;
-    const fs = clamp((h1.x - h0.x) / 36, 5, 12);
+    const fs = clamp((h1.x - h0.x) / 36, 5, 26);
     ctx.globalAlpha = a;
     ctx.textBaseline = 'top';
     ctx.font = '600 ' + fs + 'px ' + F_MONO; ctx.fillStyle = C.text; ctx.textAlign = 'left';
     ctx.fillText(this.fitText(nd.name, (h1.x - h0.x) * 0.7), h0.x, h0.y);
     ctx.font = fs * 0.9 + 'px ' + F_MONO; ctx.fillStyle = C.muted; ctx.textAlign = 'right';
     ctx.fillText(fmtSize(bytesOf(nd)), h1.x, h0.y);
+    const src = str(nd.attrs.image), img = src ? this.image(src) : null;
+    if (img) {
+      // the picture, fitted into the page below the name; the page is a flat quad seen almost from above, so an
+      // affine map through three of its corners is close enough
+      const x0 = it.x0 + pad, x1 = it.x1 - pad, z0 = it.z0 + pad + D * 0.08, z1 = it.z1 - pad;
+      const ar = img.naturalWidth / img.naturalHeight;
+      let w = x1 - x0, d = z1 - z0;
+      if (w / d > ar) w = d * ar; else d = w / ar;
+      const ix = x0 + (x1 - x0 - w) / 2, iz = z0 + (z1 - z0 - d) / 2;
+      const p0 = this.pr(ix, y, iz), p1 = this.pr(ix + w, y, iz), p3 = this.pr(ix, y, iz + d);
+      if (p0.v && p1.v && p3.v) {
+        ctx.save();
+        ctx.transform((p1.x - p0.x) / img.naturalWidth, (p1.y - p0.y) / img.naturalWidth, (p3.x - p0.x) / img.naturalHeight, (p3.y - p0.y) / img.naturalHeight, p0.x, p0.y);
+        ctx.drawImage(img, 0, 0);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
     const head = str(nd.attrs.head);
     const lines = head ? head.split('\n') : [];
     const total = num(nd.attrs.lines) ?? Math.max(1, Math.round((bytesOf(nd) || 600) / 34));
@@ -1560,9 +1629,11 @@ export class AtlasRenderer {
       const z = z0 + i * step;
       const l = this.pr(it.x0 + pad, y, z), r = this.pr(it.x1 - pad, y, z);
       if (!l.v || !r.v) continue;
+      if (l.y > this.VH + 40 && r.y > this.VH + 40) continue;
       if (head) {
-        const f = clamp(fs * 0.95 * (l.s / h0.s), 4, 11);
+        const f = clamp(l.s * step * 0.8, 4, 40);
         if (f < 4.5) break;
+        if (l.y < -f) continue;
         ctx.font = f + 'px ' + F_MONO; ctx.fillStyle = C.text2;
         ctx.fillText(this.fitText(lines[i].replace(/\t/g, '    '), r.x - l.x), l.x, l.y);
       } else {
@@ -1615,9 +1686,12 @@ export class AtlasRenderer {
       if (!c0.v || c0.x < -it.pw || c0.x > this.VW + it.pw || c0.y < -it.pw * 1.2 || c0.y > this.VH + it.pw * 1.2) continue;
       if (it.more) {
         this.ctx.globalAlpha = a;
-        this.strokeRect(it.x0, it.z0, it.x1, it.z1, y, `rgba(${RGB.muted},.5)`, [2, 3]);
+        const mq = this.strokeRect(it.x0, it.z0, it.x1, it.z1, y, `rgba(${RGB.muted},.5)`, [2, 3]);
         this.ctx.globalAlpha = 1;
-        if (it.pw > 34) this.inscribe('+' + it.more.toLocaleString('en'), c0.x, c0.y, a, C.text2, '600 11px ' + F_MONO);
+        if (it.pw > 34) this.inscribe('+' + it.more.toLocaleString('en'), c0.x, c0.y - (it.pw > 70 ? 6 : 0), a, C.text2, '600 11px ' + F_MONO);
+        if (it.pw > 70) this.inscribe('list', c0.x, c0.y + 8, a * 0.8, C.muted, '10px ' + F_MONO);
+        // a click on it lists them all; the path of the first one not drawn shows where the list goes on
+        if (pickable && mq.every((q) => q.v)) this.MORE.push({ of: parent, path: str(it.thing.attrs.path) ?? null, quad: mq });
         continue;
       }
       const isDir = nd.kind === 'folder';
@@ -2152,7 +2226,30 @@ export class AtlasRenderer {
     if (this.hlQ) this.brackets(this.hlQ, this.hlA, C.text);
   }
 
+  /** levels where the wheel and the pinch zoom freely instead of stepping: an agent, an app, an opened file */
+  private freeZoom() { return !this.navMode() || this.S.mode === 'file'; }
+
   private zoomAt(sx: number, sy: number, f: number) {
+    if (this.S.mode === 'file') {
+      // an opened page: in as far as one likes, towards the pointer; out to the page as a whole, one more step out
+      // goes back to its folder
+      const g = this.goal().dist;
+      if (f > 1 && this.cam.dist >= g * 0.97) {
+        // the gesture that brought it here does not step on through the levels above
+        if (this.T > this.szLock) { this.szLock = this.T + 0.5; this.ZSTEP = this.T + 0.4; this.pinchStep = this.ptrs.size > 1; this.back(); }
+        return;
+      }
+      this.camStop();
+      this.setView();
+      const d0 = this.cam.dist, d1 = clamp(d0 * f, g * 0.06, g);
+      if (d1 >= g * 0.999) { this.free = false; this.LVL = { ...this.goal(), yaw: this.cam.yaw }; this.camGo(this.LVL); this.kick(); return; }
+      this.cam.dist = d1;
+      this.setView();
+      const k = 1 - d0 / d1;
+      this.panBy((sx - this.V.cx) * k, (sy - this.V.cy) * k);
+      this.kick();
+      return;
+    }
     if (!this.navMode()) {
       // agent, app: free zoom; far enough out goes back to the level above
       this.camStop();
@@ -2249,14 +2346,21 @@ export class AtlasRenderer {
       if (!L?.v) continue;
       if (Math.hypot(L.sx - x, L.sy - y) < 24 || Math.hypot(L.bx - x, L.by - y) < 22 || (x > L.bx - 6 && x < L.bx + 6 && y > L.sy && y < L.by)) return { t: 'landmark', l };
     }
+    for (const m of this.MORE) if (this.inPoly(x, y, m.quad)) return { t: 'more', of: m.of, path: m.path };
     for (let i = this.CELLS.length - 1; i >= 0; i--) { const c = this.CELLS[i]; if (c.quad.every((p) => p.v) && this.inPoly(x, y, c.quad)) return { t: 'cell', id: c.id }; }
     if (S.p && (S.mode === 'project' || S.mode === 'folder' || S.mode === 'file')) {
       const yo = this.YOFF;
       this.YOFF = this.plot(S.p.id).sk * STEP_PROJ;
       for (const t of S.p.tiles) {
-        if (t.more) continue;
+        if (t.more && S.mode !== 'project') continue;
         const q = this.rectPts(t.x0, t.z0, t.x1, t.z1, t.top ?? t.h);
-        if (q.every((p) => p.v) && this.inPoly(x, y, q)) { this.YOFF = yo; return { t: 'tile', tile: t }; }
+        if (!q.every((p) => p.v) || !this.inPoly(x, y, q)) continue;
+        this.YOFF = yo;
+        if (!t.more) return { t: 'tile', tile: t };
+        // the "+N" tile: the areas that are not drawn; the first of them shows where the list goes on
+        const shown = new Set(S.p.tiles.map((k) => k.id));
+        const hidden = (sc.children.get(S.p.id) ?? []).filter((k) => k.kind === 'area' && !shown.has(k.id)).sort((a, b) => a.name.localeCompare(b.name, 'en'))[0];
+        return { t: 'more', of: S.p.id, path: (hidden && str(hidden.attrs.path)) ?? str(S.p.thing?.attrs.path) ?? null };
       }
       this.YOFF = yo;
     }
@@ -2294,6 +2398,7 @@ export class AtlasRenderer {
       case 'drive': return h.d.id;
       case 'place': return h.q.id;
       case 'machine': return h.m.id;
+      case 'more': return h.of;
     }
   }
 
@@ -2314,6 +2419,9 @@ export class AtlasRenderer {
 
   private clickPick(x: number, y: number) {
     const h = this.pickAt(x, y);
+    if (h?.t === 'more') { this.hooks.more?.(h.of, h.path); return; }
+    // a tap on the page being read keeps the zoom it is read at
+    if (this.S.mode === 'file' && h?.t === 'cell' && h.id === this.S.id) return;
     if (this.navMode() && this.HOVC && h && (h.t === 'cell' || h.t === 'tile' || h.t === 'plot' || h.t === 'place')) return this.choose(this.HOVC.id);
     if (!h || h.t === 'place' || h.t === 'machine') {
       const L = this.linkAt(x, y);
@@ -2358,7 +2466,7 @@ export class AtlasRenderer {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       if (this.pinch0 > 0) {
-        if (this.navMode()) {
+        if (!this.freeZoom()) {
           // one level per pinch, like one wheel notch; after the step the camera flies and the fingers no longer pan
           const r = this.pinch0 / d;
           if (!this.pinchStep && (r < 0.8 || r > 1.25)) { this.queueStep(r < 1 ? -1 : 1, mid.x, mid.y); this.pinchStep = true; }
@@ -2417,7 +2525,7 @@ export class AtlasRenderer {
     e.preventDefault();
     const p = this.local(e);
     const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
-    if (e.ctrlKey && !this.navMode()) { this.zoomAt(p.x, p.y, Math.exp(clamp(dy, -240, 240) * 0.01)); return; }
+    if (e.ctrlKey && this.freeZoom()) { this.zoomAt(p.x, p.y, Math.exp(clamp(dy, -240, 240) * 0.01)); return; }
     this.zoomAt(p.x, p.y, Math.exp(clamp(dy, -240, 240) * 0.0013));
   };
   private onMenu = (e: Event) => e.preventDefault();

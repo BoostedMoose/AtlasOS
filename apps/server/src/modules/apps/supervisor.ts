@@ -8,6 +8,7 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import type { Config } from '../../kernel/config.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import { slug } from '../../kernel/store.ts';
+import { launchOf } from '../local/managed.ts';
 import { splitCommand } from './cmdline.ts';
 import { explain, healthOf, healthTarget, isLoopbackUrl, isThisMachine, machineReachable, portOf, probe } from './health.ts';
 import type { Health, Probe } from './health.ts';
@@ -47,6 +48,10 @@ export interface AppDef {
   remote: boolean;
   project?: string;
   builtin?: 'local-model';
+  /** AtlasOS runs it as a part of itself: it stays over a restart of the server, and ends when AtlasOS is stopped */
+  own?: boolean;
+  /** why it cannot be started now, in plain words */
+  problem?: string;
   /** removed from the settings while a process AtlasOS started still runs */
   orphan?: boolean;
 }
@@ -61,8 +66,14 @@ interface Live {
   phase?: 'starting' | 'stopping';
   everUp: boolean;
   exitCode?: number | null;
+  /** ended on request; its exit code says nothing */
+  stopped?: ProcRecord;
+  /** started by this server; its exit code has not arrived yet */
+  running?: ProcRecord;
   question?: string;
   questionDone?: Promise<void>;
+  /** waits until the local model has made room on the GPU */
+  waiting?: Promise<void>;
   busy?: Promise<unknown>;
   /** the local model without a start command appears once it has answered */
   seen: boolean;
@@ -77,6 +88,10 @@ export interface StartResult {
   done?: Promise<void>;
 }
 
+/** Windows: closed with Ctrl+C or by closing its console window */
+const CLOSED_BY_USER = 0xC000013A;
+const failed = (code?: number | null) => code !== undefined && code !== null && code !== 0 && code !== CLOSED_BY_USER;
+const crashKey = (d: AppDef) => `app-crash:${d.id}`;
 const osName = () => (platform() === 'win32' ? `Windows ${release()}` : platform() === 'darwin' ? `macOS ${release()}` : `${platform()} ${release()}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const originOf = (url: string) => { try { const u = new URL(url); return `${u.protocol}//${u.host}`.toLowerCase(); } catch { return url; } };
@@ -94,6 +109,8 @@ export class AppSupervisor {
   private timers: NodeJS.Timeout[] = [];
   private sampling = false;
   private checkingMachines = false;
+  private restarting = false;
+  private closing = false;
   private refreshing?: Promise<void>;
   private recordsFile: string;
   private logDir: string;
@@ -105,6 +122,7 @@ export class AppSupervisor {
     mkdirSync(this.logDir, { recursive: true });
     this.loadRecords();
     this.loadDefs();
+    this.store.on('server.restarting', () => { this.restarting = true; });
   }
 
   private get cfg(): Config { return this.ctx.config.value; }
@@ -155,9 +173,10 @@ export class AppSupervisor {
     if (!lp?.enabled || !lp.baseUrl || !isThisMachine(lp.baseUrl)) return undefined;
     const url = originOf(lp.baseUrl);
     if (apps.some((a) => a.url && originOf(a.url) === url)) return undefined;
+    const own = launchOf(lp);
     return {
       id: LOCAL_MODEL_ID, thing: `app:${LOCAL_MODEL_ID}`, name: 'Local model', url, healthPath: '/health',
-      start: lp.start?.trim() || undefined, gpu: true, keepRunning: true, machine: c.machine.id, remote: false, builtin: 'local-model',
+      start: own.managed ? own.command : lp.start?.trim() || undefined, own: own.managed, problem: own.problem, gpu: true, keepRunning: true, machine: c.machine.id, remote: false, builtin: 'local-model',
     };
   }
 
@@ -171,7 +190,7 @@ export class AppSupervisor {
   }
 
   private visible(d: AppDef) {
-    return !d.builtin || !!d.start || this.liveOf(d).seen || this.records.has(d.id);
+    return !d.builtin || !!d.start || !!d.problem || this.liveOf(d).seen || this.records.has(d.id);
   }
 
   /** by id, thing id or name */
@@ -266,7 +285,8 @@ export class AppSupervisor {
     if (d.project) {
       const p = this.ctx.use('projects')?.resolve(d.project);
       if (p) return p.id;
-      return d.project.startsWith('project:') ? d.project : `project:${slug(d.project)}`;
+      const id = d.project.startsWith('project:') ? d.project : `project:${slug(d.project)}`;
+      if (!this.ctx.use('projects')?.missing?.(id)) return id;
     }
     return `machine:${slug(d.machine)}`;
   }
@@ -277,11 +297,12 @@ export class AppSupervisor {
     const holds = d.gpu && this.gpuHolder() === d.thing;
     const reach = d.remote ? this.reach.get(d.machine) : undefined;
     let summary: string;
-    if (l.question) summary = 'waits for the GPU';
+    if (l.question || l.waiting) summary = 'waits for the GPU';
     else if (reach && !reach.reachable && l.state === 'stopped') summary = `${this.machineName(d.machine)} is not reachable`;
     else if (l.state === 'running') summary = [l.health === 'down' ? 'not answering' : 'running', holds ? 'holds the GPU' : '', rec || d.remote || !d.start ? '' : 'started outside AtlasOS'].filter(Boolean).join(' · ');
     else if (l.state === 'starting') summary = 'starting…';
     else if (l.state === 'stopping') summary = 'stopping…';
+    else if (d.problem) summary = d.problem;
     else summary = d.start || d.remote ? 'stopped' : d.url ? 'not answering' : 'stopped';
     return {
       id: d.thing, name: d.name, parent: this.parentOf(d), state: l.state, summary,
@@ -308,7 +329,8 @@ export class AppSupervisor {
     const rec = this.records.get(d.id);
     let alive = false;
     if (rec) {
-      alive = this.runner.alive(rec);
+      // the exit code arrives a moment after the process is gone; without it a crash looks like a normal stop
+      alive = this.runner.alive(rec) || l.running === rec;
       if (!alive) this.dropRecord(d, rec);
     }
     const health: Health = d.url ? healthOf(l.probe) : 'unknown';
@@ -325,6 +347,10 @@ export class AppSupervisor {
     const prev = l.state;
     l.state = state;
     l.health = health;
+    if (state === 'running' && prev !== 'running') {
+      this.store.clear(crashKey(d));
+      if (!rec) l.exitCode = undefined;
+    }
     if (l.initialized && prev !== state) {
       if (state === 'running' && prev !== 'running') {
         if (rec && this.appPid(rec) === null) void this.refreshTrees().then(() => this.show(d));
@@ -332,16 +358,34 @@ export class AppSupervisor {
           thing: d.thing, text: `${d.name} is running`,
           data: { by: rec ? 'atlas' : 'outside', pid: this.appPid(rec), url: d.url ?? null },
         });
+      } else if (state === 'stopped' && prev !== 'stopping' && failed(l.exitCode)) {
+        this.crashed(d, l);
       } else if (state === 'stopped') {
-        this.store.emit('app.stopped', {
-          thing: d.thing, text: `${d.name} stopped${l.exitCode !== undefined && l.exitCode !== null && l.exitCode !== 0 ? ` (exit code ${l.exitCode})` : ''}`,
-          data: { exitCode: l.exitCode ?? null },
-        });
+        this.store.emit('app.stopped', { thing: d.thing, text: `${d.name} stopped`, data: { exitCode: l.exitCode ?? null } });
       }
     }
     l.initialized = l.initialized || !d.url || !!l.probe || d.remote;
     if (!this.visible(d) && answers) this.syncThings();
     this.show(d);
+  }
+
+  /** An app ended by itself with an error. The event is shown at once; the notice stays until it runs again. */
+  private crashed(d: AppDef, l: Live) {
+    // announced by the restart, or by the notice that it keeps crashing
+    if (d.builtin === 'local-model' && d.start && l.everUp) return;
+    const atStart = !l.everUp && !!d.url;
+    this.store.emit('app.crashed', {
+      thing: d.thing, text: `${d.name} ${atStart ? 'stopped right after it was started' : 'crashed'} (exit code ${l.exitCode})`, data: { exitCode: l.exitCode ?? null },
+    });
+    if (atStart) return;
+    this.store.notice(`${d.name} crashed`, `It ended by itself with exit code ${l.exitCode}.${this.lastOutput(this.logFile(d.id))}`, d.thing, { level: 2, key: crashKey(d), quiet: true });
+  }
+
+  private lastOutput(file: string) {
+    const all = tailLines(file, 80);
+    const lines = all.slice(all.findLastIndex((x) => x.startsWith('── ') && x.includes(' AtlasOS starts ')) + 1);
+    const tail = lines.filter((x) => !/^\s+at /.test(x) && !x.startsWith('── ')).slice(-12).join('\n');
+    return tail ? `\n\nLast output:\n${tail}` : '';
   }
 
   private dropRecord(d: AppDef, rec: ProcRecord) {
@@ -350,11 +394,11 @@ export class AppSupervisor {
     this.saveRecords();
     const l = this.liveOf(d);
     if (l.phase !== 'stopping' && !l.everUp && d.url) {
-      const tail = tailLines(rec.logFile, 80).filter((x) => !/^\s+at /.test(x) && !x.startsWith('── ')).slice(-12).join('\n');
       this.store.notice(
         `${d.name} stopped right after it was started${l.exitCode !== undefined && l.exitCode !== null ? ` (exit code ${l.exitCode})` : ''}`,
-        `Check its start command and working folder in Settings → Apps.${tail ? `\n\nLast output:\n${tail}` : ''}`,
+        `${d.own ? 'Check the model file, the context size and the further arguments in Settings → Models.' : d.builtin ? 'Check its start command in Settings → Models.' : 'Check its start command and working folder in Settings → Apps.'}${this.lastOutput(rec.logFile)}`,
         d.thing,
+        { level: 2, key: crashKey(d), quiet: failed(l.exitCode) },
       );
     }
     if (d.orphan) queueMicrotask(() => this.loadDefs());
@@ -405,25 +449,52 @@ export class AppSupervisor {
 
   // ── start and stop ──
 
-  async start(ref: string, by: By): Promise<StartResult> {
+  /** `ask` false: an app that needs the GPU while another holds it is refused instead of put to the owner */
+  async start(ref: string, by: By, ask = true): Promise<StartResult> {
     const d = this.resolve(ref);
     if (d.remote) throw new ActionError(`${d.name} runs on ${this.machineName(d.machine)}. Starting apps on another machine comes later; for now AtlasOS checks it and opens it by its address.`);
     if (!d.start) {
-      throw new ActionError(d.builtin
-        ? 'AtlasOS does not know how to start the local model server. Set its command line in Settings → Providers → Local (providers.local.start).'
-        : `${d.name} has no start command. Add one in Settings → Apps, or open it by its address.`);
+      throw new ActionError(d.problem ?? (d.builtin
+        ? 'AtlasOS does not know how to start the local model server. Set its command line in Settings → Models.'
+        : `${d.name} has no start command. Add one in Settings → Apps, or open it by its address.`));
     }
     const l = this.liveOf(d);
     if (l.busy) await l.busy.catch(() => {});
     if (l.question && this.store.attention.has(l.question)) {
       return { status: 'asked', question: l.question, done: l.questionDone, message: `${d.name} is waiting for your answer about the GPU.` };
     }
+    if (l.waiting) return { status: 'started', done: l.waiting, message: `${d.name} starts as soon as the local model sleeps.` };
     if (l.state === 'running' || l.state === 'starting') return { status: 'running', message: `${d.name} is already ${l.state}.` };
 
     const holder = d.gpu ? this.holderDef(d.id) : undefined;
+    if (holder && !ask) throw new ActionError(`${d.name} needs the GPU and ${holder.name} holds it, so it was not started.`);
+    if (holder?.own && this.ctx.use('localModel')?.yields?.()) return this.takeTurns(d, holder, by);
     if (holder) return this.askForGpu(d, holder, by);
     await this.launch(d, by);
     return { status: 'started', message: `${d.name} is starting.` };
+  }
+
+  /** End what holds the GPU. The local model only sleeps: it comes back once the app has ended. */
+  private async clearGpu(holder: AppDef, d: AppDef, by: By) {
+    const lm = this.ctx.use('localModel');
+    if (holder.own && lm?.makeRoom) await lm.makeRoom({ id: d.thing, name: d.name });
+    else await this.stop(holder.id, by);
+  }
+
+  /** The local model finishes what it is doing (Core may be the one who asked) and makes room without a question. */
+  private takeTurns(d: AppDef, holder: AppDef, by: By): StartResult {
+    const l = this.liveOf(d);
+    const done = this.clearGpu(holder, d, by).then(() => this.launch(d, by)).finally(() => { l.waiting = undefined; this.show(d); });
+    l.waiting = done;
+    this.show(d);
+    this.reportFailure(d, done);
+    return { status: 'started', done, message: `${d.name} starts as soon as the local model has finished and gone to sleep. The model wakes up by itself once ${d.name} is stopped.` };
+  }
+
+  private reportFailure(d: AppDef, done: Promise<void>) {
+    done.catch((e) => {
+      if (!/was not started\.$/.test((e as Error).message)) this.store.notice(`${d.name} could not be started`, (e as Error).message, d.thing, { level: 2, key: crashKey(d) });
+    });
   }
 
   private askForGpu(d: AppDef, holder: AppDef, by: By): StartResult {
@@ -433,7 +504,7 @@ export class AppSupervisor {
     const managed = this.records.has(holder.id);
     const { item, answer } = this.store.ask({
       kind: 'question', title, thing: d.thing,
-      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}${holder.builtin === 'local-model' ? ' Stopping the local model ends its server: Core and the local agent then stop working, or run on the Claude fallback if one is set, until the model is started again. Loading it again takes a few minutes.' : ''}`,
+      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}${holder.builtin === 'local-model' ? ` Stopping the local model ends its server: Core and the local agent then stop working, or run on the Claude fallback if one is set, until the model runs again.${holder.own ? ` It comes back by itself once ${d.name} is stopped.` : ''} Loading it again takes a few minutes.` : ''}`,
       options: [
         { id: 'stop', label: `Stop ${who}, start ${d.name}`, style: 'primary' },
         { id: 'anyway', label: 'Start anyway', style: 'danger' },
@@ -443,12 +514,11 @@ export class AppSupervisor {
     });
     l.question = item.id;
     this.show(d);
-    this.ctx.use('notifier')?.notify({ title: 'GPU needed', body: title, thing: d.thing }).catch(() => {});
     const done = answer.then(async (choice) => {
       l.question = undefined;
       this.show(d);
       if (choice === 'stop') {
-        await this.stop(holder.id, by);
+        await this.clearGpu(holder, d, by);
         await this.launch(d, by);
       } else if (choice === 'anyway') {
         await this.launch(d, by);
@@ -457,9 +527,7 @@ export class AppSupervisor {
       }
     });
     l.questionDone = done;
-    done.catch((e) => {
-      if (!/was not started\.$/.test((e as Error).message)) this.store.notice(`${d.name} could not be started`, (e as Error).message, d.thing);
-    });
+    this.reportFailure(d, done);
     return { status: 'asked', question: item.id, done, message: `${title} The question is waiting for the owner.` };
   }
 
@@ -497,22 +565,26 @@ export class AppSupervisor {
       throw new ActionError(`${d.name} could not be started: ${(e as Error).message}`);
     }
     const rec = started.record;
+    l.running = rec;
     this.records.set(d.id, rec);
     this.saveRecords();
     l.phase = undefined;
     l.nextProbe = Date.now() + 300;
     started.exit.then((code) => {
-      l.exitCode = code;
+      if (l.running === rec) l.running = undefined;
+      if (this.closing) return;
+      const asked = l.phase === 'stopping' || l.stopped === rec;
+      l.exitCode = asked ? undefined : code;
       appendLine(log, `── ${new Date().toISOString()} ${d.name} ended${code !== null ? ` with exit code ${code}` : ''}`);
       const cur = this.defs.get(d.id);
-      const crashed = l.phase !== 'stopping' && l.everUp && code !== 0 && code !== null;
+      const crashed = !asked && l.everUp && failed(code);
       if (cur && this.records.get(d.id) === rec) this.evaluate(cur);
       // the local model server is what Core runs on: bring it back after a crash, a few times an hour at most
       if (cur && crashed && cur.builtin === 'local-model' && cur.start) {
         const hourAgo = Date.now() - 3_600_000;
         this.crashRestarts = this.crashRestarts.filter((t) => t > hourAgo);
         if (this.crashRestarts.length >= 3) {
-          this.store.notice('The local model keeps crashing', `It ended ${this.crashRestarts.length + 1} times within an hour (last exit code ${code}); AtlasOS stopped restarting it. Its output is in ${log}.`, cur.thing);
+          this.store.notice('The local model keeps crashing', `It ended ${this.crashRestarts.length + 1} times within an hour (last exit code ${code}); AtlasOS stopped restarting it. Its output is in ${log}.`, cur.thing, { level: 1, key: crashKey(cur) });
         } else {
           this.crashRestarts.push(Date.now());
           this.store.emit('app.restarting', { thing: cur.thing, text: `The local model crashed (exit code ${code}); starting it again`, data: { exitCode: code } });
@@ -521,7 +593,7 @@ export class AppSupervisor {
             if (!now?.start) return;
             if (this.records.get(d.id) === rec) this.dropRecord(now, rec);
             if (this.records.has(d.id) || this.liveOf(now).phase) return;
-            this.launch(now, 'system').catch((e) => this.store.notice('The local model could not be restarted', (e as Error).message, now.thing));
+            this.launch(now, 'system').catch((e) => this.store.notice('The local model could not be restarted', (e as Error).message, now.thing, { level: 1, key: crashKey(now) }));
           }, 3000);
         }
       }
@@ -552,6 +624,7 @@ export class AppSupervisor {
     const log = this.logFile(d.id);
     const job = (async () => {
       l.phase = 'stopping';
+      l.stopped = rec;
       this.evaluate(d);
       appendLine(log, `── ${new Date().toISOString()} AtlasOS stops ${d.name} (asked by ${by})`);
       const gone = () => !(rec && this.runner.alive(rec)) && !(d.url && l.probe?.answered);
@@ -562,6 +635,8 @@ export class AppSupervisor {
       }
       if (rec && this.runner.alive(rec)) await this.runner.stop(rec);
       if (d.url) await this.probeNow(d);
+      // a large process answers for a moment longer while it ends; only what still does then is another one
+      for (let i = 0; i < 10 && rec && d.url && l.probe?.answered; i++) { await sleep(500); await this.probeNow(d); }
       if (d.url && l.probe?.answered && local) {
         const port = portOf(d.url);
         const pid = port ? await findListener(port) : undefined;
@@ -596,6 +671,16 @@ export class AppSupervisor {
   }
 
   // ── actions' helpers ──
+
+  look(ref: string) {
+    const d = this.defs.get(ref);
+    return d && { state: this.liveOf(d).state, command: this.records.get(d.id)?.command };
+  }
+
+  /** One check of every app on this machine, so it is known what runs already. */
+  async checkAll() {
+    await Promise.all([...this.defs.values()].filter((d) => d.url && !d.remote).map((d) => this.probeNow(d).catch(() => undefined)));
+  }
 
   list() {
     return [...this.defs.values()].filter((d) => this.visible(d)).map((d) => {
@@ -747,13 +832,16 @@ export class AppSupervisor {
     }
   }
 
-  /** Server stops: apps with keepRunning stay (their pids are remembered), the others are ended. */
+  /** Server stops: apps with keepRunning stay (their pids are remembered), the others are ended. What AtlasOS runs as
+   *  a part of itself stays only over a restart. */
   async shutdown() {
+    this.closing = true;
     for (const t of this.timers) clearInterval(t);
     if (!this.records.size) return;
     await this.refreshTrees().catch(() => {});
     await Promise.all([...this.records.values()].map(async (rec) => {
-      const keep = this.defs.get(rec.app)?.keepRunning ?? rec.keepRunning;
+      const d = this.defs.get(rec.app);
+      const keep = d?.own ? this.restarting : d?.keepRunning ?? rec.keepRunning;
       if (keep) return;
       appendLine(rec.logFile, `── ${new Date().toISOString()} AtlasOS stops with the server`);
       await this.runner.stop(rec, 3000).catch(() => {});

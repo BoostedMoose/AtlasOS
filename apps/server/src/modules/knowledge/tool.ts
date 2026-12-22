@@ -1,39 +1,19 @@
 // Finding and installing kiwix-serve (kiwix-tools). The official builds live in a plain directory listing at
 // download.kiwix.org; the newest file for this platform is picked from that listing, never from a fixed name.
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { ROOT } from '../../kernel/config.ts';
+import { extract, findFile, isFile, run } from '../../kernel/unpack.ts';
 
 export const LISTING = 'https://download.kiwix.org/release/kiwix-tools/';
 export const TOOL_DIR = join(ROOT, '.tools', 'kiwix');
 const win = process.platform === 'win32';
 export const EXE = win ? 'kiwix-serve.exe' : 'kiwix-serve';
 
-function isFile(p: string) {
-  try { return statSync(p).isFile(); } catch { return false; }
-}
-
-/** A path, or a bare name looked up on PATH (with the Windows extensions). */
-export function resolveCommand(cmd: string): string | undefined {
-  if (!cmd) return undefined;
-  if (isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\')) return isFile(cmd) ? cmd : undefined;
-  const exts = win ? ['', ...(process.env.PATHEXT ?? '.EXE').split(';').map((e) => e.toLowerCase())] : [''];
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const p = join(dir, cmd + ext);
-      if (isFile(p)) return p;
-    }
-  }
-  return undefined;
-}
-
-/** The configured command first, then the copy AtlasOS installed itself. */
-export function findKiwixServe(configured: string): string | undefined {
-  const own = join(TOOL_DIR, EXE);
-  return resolveCommand(configured) ?? (isFile(own) ? own : undefined);
+/** Always the copy AtlasOS installed itself, never one from the system. */
+export function findKiwixServe(own = join(TOOL_DIR, EXE)): string | undefined {
+  return isFile(own) ? own : undefined;
 }
 
 // ── choosing the download ──
@@ -74,40 +54,6 @@ export function pickBuild(files: string[], platform = process.platform, arch = p
 
 // ── install ──
 
-function run(cmd: string, args: string[], timeout = 120_000): Promise<{ code: number; out: string }> {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const code = err ? ((err as { code?: number }).code ?? 1) : 0;
-      resolve({ code: typeof code === 'number' ? code : 1, out: String(stdout) + String(stderr) });
-    });
-  });
-}
-
-async function extract(archive: string, into: string) {
-  if (win) {
-    const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-    const r = await run(tar, ['-xf', archive, '-C', into]);
-    if (r.code === 0) return;
-    const ps = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${into.replace(/'/g, "''")}' -Force`]);
-    if (ps.code !== 0) throw new Error(`The download could not be unpacked (${(r.out || ps.out).trim().slice(0, 200)}).`);
-  } else {
-    const r = await run('tar', ['-xzf', archive, '-C', into]);
-    if (r.code !== 0) throw new Error(`The download could not be unpacked; is "tar" installed? (${r.out.trim().slice(0, 200)})`);
-  }
-}
-
-function findFile(dir: string, name: string): string | undefined {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isFile() && e.name === name) return p;
-    if (e.isDirectory()) {
-      const hit = findFile(p, name);
-      if (hit) return hit;
-    }
-  }
-  return undefined;
-}
-
 async function getText(url: string) {
   const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`${url} answered ${res.status}.`);
@@ -120,10 +66,10 @@ export async function installKiwixServe(say: (text: string) => void): Promise<{ 
   try {
     listing = await getText(LISTING);
   } catch (e) {
-    throw new Error(`download.kiwix.org cannot be reached (${(e as Error).message}). Check the internet connection, or install kiwix-tools yourself and put its path in Settings → Knowledge.`);
+    throw new Error(`download.kiwix.org cannot be reached (${(e as Error).message}). Check the internet connection.`);
   }
   const file = pickBuild(listingFiles(listing));
-  if (!file) throw new Error(`The official kiwix-tools list has no build for ${process.platform} / ${process.arch}. Install kiwix-tools yourself and put the path of kiwix-serve in Settings → Knowledge.`);
+  if (!file) throw new Error(`The official kiwix-tools list has no build for ${process.platform} / ${process.arch}.`);
 
   mkdirSync(TOOL_DIR, { recursive: true });
   const work = mkdtempSync(join(TOOL_DIR, '.install-'));

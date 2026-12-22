@@ -1,6 +1,7 @@
 // HTTP side of the local model: one streamed chat request, and probes that find out what a server is
 // (llama.cpp, Ollama, LM Studio or any OpenAI-compatible one), what it has loaded and how much context it gives.
 import type { ChatMessage, ChatResult, ChatTool } from '../../kernel/services.ts';
+import { openAiMessage } from '../attachments/image.ts';
 import { ChatAssembler, sseData } from './stream.ts';
 
 export class LocalModelError extends Error {
@@ -23,6 +24,7 @@ export interface ChatRequest {
   temperature?: number;
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
+  onThinking?: (text: string) => void;
   think?: boolean;
   json?: boolean;
   server?: ServerKind;
@@ -35,7 +37,7 @@ export async function chatRequest(req: ChatRequest): Promise<ChatResult & { prom
   const base = normalizeBaseUrl(req.baseUrl);
   const body: Record<string, unknown> = {
     model: req.model || 'local',
-    messages: req.messages,
+    messages: req.messages.map(openAiMessage),
     stream: true,
     stream_options: { include_usage: true },
     cache_prompt: true,
@@ -60,7 +62,7 @@ export async function chatRequest(req: ChatRequest): Promise<ChatResult & { prom
   arm(req.firstTokenTimeoutMs ?? 240_000);
 
   const started = Date.now();
-  const asm = new ChatAssembler(req.onDelta);
+  const asm = new ChatAssembler(req.onDelta, req.onThinking);
   try {
     let res: Response;
     try {
@@ -136,6 +138,8 @@ export interface ProbeResult {
   models: string[];
   /** models it has in memory now, when it says so */
   loaded: string[];
+  /** models that take pictures, as far as the server says */
+  vision?: string[];
   contextTokens?: number;
   vramGb?: number;
   reason?: string;
@@ -187,6 +191,7 @@ export async function probe(baseUrl: string, ms = 2500): Promise<ProbeResult> {
     out.contextTokens = Number(props.json.default_generation_settings?.n_ctx ?? props.json.n_ctx) || undefined;
     const alias = props.json.model_alias ?? props.json.model_path;
     out.loaded = alias ? [String(alias)] : out.models.slice(0, 1);
+    out.vision = props.json.modalities?.vision ? [...new Set([...out.loaded, ...out.models])] : [];
     if (!out.contextTokens) {
       const meta = list[0]?.meta;
       if (meta?.n_ctx) out.contextTokens = Number(meta.n_ctx);
@@ -202,6 +207,11 @@ export async function probe(baseUrl: string, ms = 2500): Promise<ProbeResult> {
     out.vramGb = gb(running.reduce((s, m) => s + (Number(m.size_vram) || 0), 0));
     const ctx = Number(running[0]?.context_length);
     if (ctx) out.contextTokens = ctx;
+    out.vision = [];
+    await Promise.all(out.models.slice(0, 40).map(async (model) => {
+      const r = await fetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(ms) }).then((x) => x.json() as Promise<{ capabilities?: string[] }>).catch(() => undefined);
+      if (r?.capabilities?.includes('vision')) out.vision!.push(model);
+    }));
     return out;
   }
   const lms = await getJson(`${base}/api/v0/models`, ms).catch(() => undefined);
@@ -209,6 +219,7 @@ export async function probe(baseUrl: string, ms = 2500): Promise<ProbeResult> {
     out.server = 'lmstudio';
     const loaded = lms.json.data.filter((m: any) => m.state === 'loaded');
     out.loaded = loaded.map((m: any) => String(m.id));
+    out.vision = lms.json.data.filter((m: any) => m.type === 'vlm').map((m: any) => String(m.id));
     const ctx = Number(loaded[0]?.loaded_context_length ?? loaded[0]?.max_context_length);
     if (ctx) out.contextTokens = ctx;
     return out;

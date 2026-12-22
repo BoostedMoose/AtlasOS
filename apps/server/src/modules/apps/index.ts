@@ -8,7 +8,7 @@ import type { Supervisor } from '../../kernel/services.ts';
 import { AppSupervisor } from './supervisor.ts';
 import { detectApps } from './detect.ts';
 
-const instances = new WeakMap<ModuleContext, AppSupervisor>();
+const instances = new WeakMap<ModuleContext, { apps: AppSupervisor; settle: () => void }>();
 
 const appParam = { app: { type: 'string' as const, description: 'app id (e.g. comfyui or app:comfyui) or name' } };
 
@@ -19,7 +19,9 @@ export default defineModule({
   order: 30,
   setup(ctx) {
     const apps = new AppSupervisor(ctx);
-    instances.set(ctx, apps);
+    let settle = () => {};
+    const settled = new Promise<void>((r) => { settle = r; });
+    instances.set(ctx, { apps, settle });
     const by = (kind: string) => (kind === 'core' ? 'core' : kind === 'owner' ? 'owner' : 'system') as 'owner' | 'core' | 'system';
 
     const service: Supervisor = {
@@ -30,7 +32,10 @@ export default defineModule({
       async stop(app) {
         await apps.stop(app, 'system');
       },
-      gpuHolder: () => apps.gpuHolder(),
+      gpuHolder: (except) => apps.gpuHolder(except),
+      settled: () => settled,
+      reload: () => apps.loadDefs(),
+      look: (app) => apps.look(app),
     };
     ctx.provide('supervisor', service);
 
@@ -41,10 +46,10 @@ export default defineModule({
     });
     ctx.action({
       name: 'app.start',
-      description: 'Start a hosted app (e.g. ComfyUI). If another app holds the GPU, the owner is asked first.',
+      description: 'Start a hosted app (e.g. ComfyUI). If another app holds the GPU, the owner is asked first; the local model makes room by itself.',
       params: { type: 'object', properties: appParam, required: ['app'] },
       handler: async (p, caller) => {
-        const r = await apps.start(String(p.app), by(caller.kind));
+        const r = await apps.start(String(p.app), by(caller.kind), caller.kind !== 'service');
         return { status: r.status, message: r.message, question: r.question ?? null };
       },
     });
@@ -111,11 +116,13 @@ export default defineModule({
     ctx.onStop(() => apps.shutdown());
   },
   ready(ctx) {
-    const apps = instances.get(ctx);
-    if (!apps) return;
+    const made = instances.get(ctx);
+    if (!made) return;
+    const { apps, settle } = made;
     // find apps started before a restart, then begin checking; the server does not wait for it
     void apps.recover()
       .catch((e) => ctx.log.warn('remembered apps could not be checked:', (e as Error).message))
-      .finally(() => apps.run());
+      .then(() => { apps.run(); return apps.checkAll(); })
+      .finally(settle);
   },
 });

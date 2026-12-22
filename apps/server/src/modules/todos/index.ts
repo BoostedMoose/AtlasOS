@@ -42,18 +42,29 @@ function setupTodos(ctx: ModuleContext) {
         for (const r of saved.reminders ?? []) db.run(`INSERT OR IGNORE INTO reminders (${REMINDER_COLS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ...REMINDER_COLS.map((c) => (c === 'attention' ? null : c === 'state' && r[c] === 'fired' ? 'pending' : r[c] ?? null)));
       });
       ctx.log.info(`restored ${saved.todos?.length ?? 0} todos and ${saved.reminders?.length ?? 0} reminders from todos.json`);
+      store.clear('todos:read');
     } catch (e) {
-      store.notice('todos.json could not be read', `${(e as Error).message}. Todos and reminders start empty; the file is left as it is.`);
+      store.notice('todos.json could not be read', `${(e as Error).message}. Todos and reminders start empty; the file is left as it is.`, undefined, { level: 1, key: 'todos:read' });
     }
   }
   let written = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  // a notice from before a restart is settled by the first successful write
+  let unsaved = [...store.attention.values()].some((a) => a.key === 'todos:write');
   const saveFile = () => {
     const text = JSON.stringify({
       todos: db.all('SELECT * FROM todos ORDER BY created'),
       reminders: db.all("SELECT * FROM reminders WHERE state IN ('pending', 'fired') ORDER BY due"),
     }, null, 2) + '\n';
-    if (text === written) return;
-    try { writeFileSync(file, text); written = text; } catch (e) { ctx.log.warn('todos.json not written:', (e as Error).message); }
+    try {
+      if (text !== written) writeFileSync(file, text);
+      written = text;
+      if (unsaved) { unsaved = false; store.clear('todos:write'); }
+    } catch (e) {
+      if (unsaved) return;
+      unsaved = true;
+      ctx.log.warn('todos.json not written:', (e as Error).message);
+      store.notice('Todos and reminders are not being saved', `${file} could not be written (${(e as Error).message}). They still work, but only the database holds the latest changes. AtlasOS keeps trying.`, undefined, { level: 1, key: 'todos:write' });
+    }
   };
   const saver = setInterval(saveFile, 5000);
   ctx.onStop(() => { clearInterval(saver); saveFile(); });
@@ -108,14 +119,13 @@ function setupTodos(ctx: ModuleContext) {
   function fire(r: ReminderRow, now: number) {
     const late = now - r.due > 5 * 60_000;
     const { item } = store.ask({
-      kind: 'reminder', title: r.text, thing: r.project ?? undefined,
+      kind: 'reminder', key: `reminder:${r.id}`, level: 1, title: r.text, thing: r.project ?? undefined,
       detail: `Reminder for ${localIso(r.due).replace('T', ' ')}${late ? ' (AtlasOS was not running then)' : ''}.`,
       options: [{ id: 'done', label: 'Done', style: 'primary' }, { id: 'snooze', label: 'In 1 hour', style: 'plain' }],
       data: { reminder: r.id, due: r.due },
     });
     db.run("UPDATE reminders SET state = 'fired', attention = ?, fired_at = ? WHERE id = ?", item.id, now, r.id);
     store.emit('reminder.fired', { thing: r.project ?? undefined, text: r.text, data: { id: r.id } });
-    ctx.use('notifier')?.notify({ title: 'Reminder', body: r.text, thing: r.project ?? undefined }).catch((e) => ctx.log.warn('notification failed:', (e as Error).message));
   }
 
   let timer: NodeJS.Timeout | undefined;

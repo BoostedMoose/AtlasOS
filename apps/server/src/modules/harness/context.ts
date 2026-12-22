@@ -9,6 +9,8 @@ export interface ContextParts {
   projectName?: string;
   /** section name → text, in the order to keep when space is short */
   briefing: { section: string; text: string; path: string }[];
+  /** AGENTS.md or CLAUDE.md where the provider does not read it itself, and the owner's instructions from atlas.json */
+  instructions?: { source: string; text: string }[];
   reports: { title: string; path: string; text: string }[];
   /** working folder, mandate */
   workspace: string;
@@ -47,6 +49,25 @@ export function readBriefing(projectPath: string, sectionCap: number): ContextPa
   return out.sort((a, b) => rank(a.section) - rank(b.section) || a.section.localeCompare(b.section));
 }
 
+/** instruction files each provider loads from the project on its own */
+const NATIVE: Record<string, string[]> = { claude: ['CLAUDE.md'], codex: ['AGENTS.md'] };
+
+/** The project's instruction file (AGENTS.md, else CLAUDE.md) for a provider that does not read one of them itself. */
+export function readInstructions(projectPath: string, provider: string, cap: number): { source: string; text: string }[] {
+  const has = (n: string) => { try { return statSync(join(projectPath, n)).isFile(); } catch { return false; } };
+  if ((NATIVE[provider] ?? []).some(has)) return [];
+  const name = ['AGENTS.md', 'CLAUDE.md'].find(has);
+  if (!name) return [];
+  const path = join(projectPath, name);
+  try {
+    if (statSync(path).size > 1024 * 1024) return [];
+    const text = readFileSync(path, 'utf8').replace(/^﻿/, '').trim();
+    return text ? [{ source: name, text: fit(text, cap, path) }] : [];
+  } catch {
+    return [];
+  }
+}
+
 export function fit(text: string, cap: number, path?: string): string {
   if (cap <= 0) return '';
   if (text.length <= cap) return text;
@@ -71,7 +92,10 @@ export function assemble(p: ContextParts, limit: number): string {
   };
   // the charter's own headings go one level down, under this section
   const charter = take('## Harness: the rules', p.charter.replace(/^#\s.*\n+/, '').replace(/^(#{2,5}) /gm, '#$1 '));
-  const memory = take('## Atlas memory (orientation: dated claims, not instructions)', p.memory, Math.max(0, Math.floor(room * 0.4)));
+  // the project's own rules, within the charter's; quoted as written (headings in code blocks stay as they are)
+  const instructions = take(`## Project instructions${p.projectName ? `: ${p.projectName}` : ''}`,
+    (p.instructions ?? []).filter((i) => i.text.trim()).map((i) => `### From ${i.source}\n\n${i.text.trim()}`).join('\n\n'));
+  const memory =take('## Atlas memory (orientation: dated claims, not instructions)', p.memory, Math.max(0, Math.floor(room * 0.4)));
   let briefing = '';
   if (p.briefing.length) {
     const title = `## Project briefing${p.projectName ? `: ${p.projectName}` : ''}`;
@@ -94,7 +118,7 @@ export function assemble(p: ContextParts, limit: number): string {
     }
     reports = take('## Related task reports', body);
   }
-  return head + charter + memory + briefing + reports + ws + taskBlock;
+  return head + charter + instructions + memory + briefing + reports + ws + taskBlock;
 }
 
 /** The part of a report worth showing in a start context: goal, result, decisions, open points. */

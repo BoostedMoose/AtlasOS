@@ -50,9 +50,10 @@ export function Note({ level = 'info', children }: { level?: 'info' | 'ok' | 'wa
   );
 }
 
-export function Card({ title, right, children, className }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string }) {
+/** `anchor` names the card for the settings search, which scrolls to it and marks it. */
+export function Card({ title, right, children, className, anchor }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; anchor?: string }) {
   return (
-    <section className={cx('rounded-[12px] border border-line bg-ground-2 p-3', className)}>
+    <section data-card={anchor} className={cx('rounded-[12px] border border-line bg-ground-2 p-3 transition-shadow data-[found]:border-teal data-[found]:ring-2 data-[found]:ring-teal/40', className)}>
       {(title || right) && (
         <div className="mb-2.5 flex min-h-6 items-center gap-2">
           {title && <span className="label">{title}</span>}

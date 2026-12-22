@@ -197,6 +197,7 @@ export class DocumentsEngine {
       rt.lastRunMs = rt.lastRun - started;
       this.index.setMeta(`run:${rt.cfg.id}`, `${rt.lastRun},${rt.lastRunMs}`);
       this.index.checkpoint();
+      this.ctx.store.clear(`documents-index:${rt.cfg.id}`);
       if (total) {
         const c = this.index.counts(rt.cfg.id);
         this.ctx.log.info(`${rt.cfg.id}: ${total} files read in ${((rt.lastRunMs) / 1000).toFixed(1)} s; ${c.indexed} indexed, ${c.skipped} skipped`);
@@ -204,7 +205,7 @@ export class DocumentsEngine {
       }
     } catch (e) {
       this.ctx.log.error(`${rt.cfg.id}: indexing stopped`, e);
-      this.ctx.store.notice(`Content search in "${rt.cfg.name}" stopped`, `${(e as Error).message}. It tries again in a few minutes.`, `place:${rt.cfg.id}`);
+      this.ctx.store.notice(`Content search in "${rt.cfg.name}" stopped`, `${(e as Error).message}. It tries again in a few minutes.`, `place:${rt.cfg.id}`, { level: 3, key: `documents-index:${rt.cfg.id}` });
     } finally {
       rt.running = false;
       if (!rt.cancel) { rt.state = 'idle'; this.schedule(rt, RESCAN_MS); }

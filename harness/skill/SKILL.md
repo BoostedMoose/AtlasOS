@@ -16,6 +16,7 @@ In short: stay inside the project, ask before deleting, moving, pushing or publi
   briefing/   state.md todos.md ideas.md requirements.md decisions.md changes.md
   sheets/     <id>.json  (or <id>.md for a notes sheet)
   tasks/      one report per finished task
+  atlas.json  the owner's settings: name, aliases, summary, areas, links, agent defaults; change it only when asked
 ```
 
 ## Briefing sections

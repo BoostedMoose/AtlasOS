@@ -23,6 +23,7 @@ import { TOOL_DIR, findKiwixServe, installKiwixServe } from './tool.ts';
 /** URL root kiwix-serve is started with. It is also the address under which AtlasOS serves the archives to the browser. */
 export const ROOT_URL = '/api/knowledge/kiwix';
 const READY_TIMEOUT_MS = 5 * 60_000;
+const INSTALL_RETRY_MS = 10 * 60_000;
 const DEFAULT_CHARS = 8000;
 const MAX_CHARS = 100_000;
 const MAX_HTML_BYTES = 24 * 1024 * 1024;
@@ -172,6 +173,9 @@ export default defineModule({
     let lastFail = 0;
     let failures = 0;
     let installing = false;
+    /** when a missing kiwix-serve may be fetched again after a failed try */
+    let nextInstall = 0;
+    let installError = '';
     const installLog: string[] = [];
     let startedAt = 0;
     let readyMs = 0;
@@ -187,7 +191,7 @@ export default defineModule({
       const all = new Map([...fromSettings, ...fromRuntime]);
       for (const [key, p] of all) {
         if (raised.has(key)) continue;
-        const { item } = store.ask({ kind: 'notice', title: p.title, detail: p.detail, thing: p.thing, options: [{ id: 'ok', label: 'OK' }], data: { source: 'knowledge', key } });
+        const { item } = store.ask({ kind: 'notice', key: `knowledge:${key}`, level: 3, title: p.title, detail: p.detail, thing: p.thing, options: [{ id: 'ok', label: 'OK' }], data: { source: 'knowledge', key } });
         raised.set(key, item.id);
       }
       for (const [key, id] of [...raised]) {
@@ -354,6 +358,30 @@ export default defineModule({
       return ready;
     }
 
+    /** Fetch kiwix-serve into AtlasOS's own tools folder: when it is missing, or when the owner asks. */
+    async function install() {
+      if (installing) throw new ActionError('The installation is already running.');
+      installing = true;
+      installLog.length = 0;
+      const say = (t: string) => { installLog.push(t); store.emit('knowledge.install', { text: t }); log.info(t); };
+      try {
+        // a running copy cannot be overwritten; it is started again afterwards
+        await stopServer();
+        if (phase === 'running' || phase === 'starting') phase = 'idle';
+        const done = await installKiwixServe(say);
+        installError = '';
+        return { ok: true, path: done.path, version: done.version, file: done.file, steps: [...installLog] };
+      } catch (e) {
+        installError = (e as Error).message;
+        nextInstall = Date.now() + INSTALL_RETRY_MS;
+        say(`Failed: ${installError}`);
+        throw new ActionError(installError);
+      } finally {
+        installing = false;
+        void sync();
+      }
+    }
+
     // ── reconcile the process with the settings ──
 
     let chain: Promise<unknown> = Promise.resolve();
@@ -370,7 +398,7 @@ export default defineModule({
           fromSettings.set(`src:${s.src.id}:${s.problem.kind}`, { title: `Knowledge: "${s.src.name || s.src.id}" is not available`, detail: s.problem.text + hint, thing: thingId(s.src) });
         }
         const files = [...new Set(sources.flatMap((s) => s.files))].sort();
-        const exe = findKiwixServe(cfg.kiwixServe);
+        const exe = findKiwixServe();
         toolPath = exe ?? '';
         const finish = () => { applyProblems(); showOnMap(); };
 
@@ -383,9 +411,10 @@ export default defineModule({
         }
         if (!exe) {
           await stopServer();
+          if (!installing && Date.now() >= nextInstall) void install().catch(() => {});
           phase = 'failed';
-          phaseReason = 'kiwix-serve (the archive server) is not installed.';
-          fromRuntime = new Map([['tool', { title: 'Knowledge: kiwix-serve is missing', detail: 'The program that opens the archives is not installed. Press Install in Settings → Knowledge: AtlasOS downloads it from download.kiwix.org (about 17 MB).' }]]);
+          phaseReason = installing ? 'AtlasOS is downloading kiwix-serve, the program that opens the archives.' : 'kiwix-serve, the program that opens the archives, is missing.';
+          fromRuntime = installing ? new Map() : new Map([['tool', { title: 'Knowledge: kiwix-serve could not be installed', detail: `${installError} AtlasOS tries again on its own; Install in Settings → Knowledge does it now.`.trim() }]]);
           return finish();
         }
         const key = JSON.stringify([exe, cfg.port, files]);
@@ -431,10 +460,11 @@ export default defineModule({
       const cfg = config.value.knowledge;
       const now = (cfg.sources ?? []).filter((x) => x.enabled !== false).map(resolveSource);
       const files = [...new Set(now.flatMap((x) => x.files))].sort();
-      const exe = findKiwixServe(cfg.kiwixServe);
+      const exe = findKiwixServe();
       const want = files.length && exe ? JSON.stringify([exe, cfg.port, files]) : '';
       const changed = JSON.stringify(now.map((x) => x.problem?.kind ?? '')) !== JSON.stringify(sources.map((x) => x.problem?.kind ?? ''));
       const backoff = Math.min(300_000, 15_000 * 2 ** failures);
+      if (files.length && !exe && !installing && Date.now() >= nextInstall) return void sync();
       if (changed || (want !== runKey && !(phase === 'failed' && Date.now() - lastFail < backoff))) void sync();
     }, 30_000);
     tick.unref();
@@ -675,26 +705,7 @@ export default defineModule({
       name: 'knowledge.install',
       description: 'Download kiwix-serve (the program that opens Kiwix archives) from download.kiwix.org into AtlasOS\'s own tools folder. Only the owner may do this.',
       audience: 'owner',
-      handler: async () => {
-        if (installing) throw new ActionError('The installation is already running.');
-        installing = true;
-        installLog.length = 0;
-        const say = (t: string) => { installLog.push(t); store.emit('knowledge.install', { text: t }); log.info(t); };
-        try {
-          // a running copy cannot be overwritten; it is started again afterwards
-          await stopServer();
-          phase = 'idle';
-          const done = await installKiwixServe(say);
-          void sync();
-          return { ok: true, path: done.path, version: done.version, file: done.file, steps: [...installLog] } as unknown as Json;
-        } catch (e) {
-          say(`Failed: ${(e as Error).message}`);
-          void sync();
-          throw new ActionError((e as Error).message);
-        } finally {
-          installing = false;
-        }
-      },
+      handler: async () => (await install()) as unknown as Json,
     });
 
     // ── the archives in the owner's browser: read-only, behind the login, nothing rewritten ──

@@ -15,6 +15,13 @@ export const KINDS: Option<'projects' | 'files'>[] = [
   { value: 'files', label: 'Files', help: 'Documents, media or data, shown as folders.' },
 ];
 
+export const CLAUDE_MODELS = [
+  { value: '', label: 'Claude Code’s own default' },
+  { value: 'opus', label: 'Opus (most capable)' },
+  { value: 'sonnet', label: 'Sonnet (balanced)' },
+  { value: 'haiku', label: 'Haiku (fast, light on limits)' },
+];
+
 export const ago = (ms: number | undefined) => {
   if (!ms) return 'never';
   const s = Math.max(0, (Date.now() - ms) / 1000);

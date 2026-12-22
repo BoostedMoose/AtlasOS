@@ -71,7 +71,7 @@ function create(ctx: ModuleContext) {
 
   if (store.problem) {
     log.warn(store.problem);
-    ctx.store.notice('Sign-in data was reset', store.problem);
+    ctx.store.notice('Sign-in data was reset', store.problem, undefined, { level: 1, key: 'access:reset' });
   }
 
   /** what we know about a request, worked out once */
@@ -112,6 +112,9 @@ function create(ctx: ModuleContext) {
 
   function wrong(key: string, what: string): string {
     const wait = lockout.lockedFor(key);
+    if (wait) {
+      ctx.store.notice('Too many wrong sign-in attempts', `${key.startsWith('change:') ? 'Changing the password' : `The address ${key}`} is locked for ${waitText(wait)} (since ${new Date().toLocaleString('en-GB')}). If that was not you, someone is guessing the password; Settings → Access shows the signed-in devices.`, undefined, { level: 2, key: 'access:lockout' });
+    }
     return wait ? `${what} Too many wrong attempts: this address is locked for ${waitText(wait)}.` : what;
   }
 

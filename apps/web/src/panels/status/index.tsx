@@ -39,7 +39,7 @@ function LocalModel({ model, stats, things, sessions, note }: { model: Thing; st
   return (
     <Gauge
       name={<button onClick={() => go(model.id)} title="Show the model">Local · {model.name}</button>}
-      value={loaded ? 'no cap' : 'unloaded'}
+      value={loaded ? 'no cap' : attr(model, 'asleep') ? 'asleep' : 'unloaded'}
       tone="teal"
       pct={vram != null ? (vram / total) * 100 : 0}
       sub={[

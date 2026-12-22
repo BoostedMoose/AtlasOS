@@ -3,12 +3,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Json } from '@atlas/protocol';
-import type { ChatResult, LocalModel, RunContext, RunHandle } from '../../kernel/services.ts';
+import type { ImagePart, ChatResult, LocalModel, RunContext, RunHandle } from '../../kernel/services.ts';
 import type { Log } from '../../kernel/module.ts';
 import { TokenCounter, compact, defaultLimits, entriesChars } from './context.ts';
 import type { Entry } from './context.ts';
 import { lineDiff } from './diff.ts';
 import { normalise } from './edit.ts';
+import { LiveItem } from '../agents/live.ts';
 import { LoopGuard } from './guard.ts';
 import { NUDGE, systemPrompt, taskMessage } from './prompt.ts';
 import { chatTools, resolvePath, runTool, show, validate } from './tools.ts';
@@ -108,7 +109,7 @@ export class LocalSession {
   private run: RunContext;
   private deps: AgentDeps;
   private entries: Entry[] = [];
-  private queue: string[] = [];
+  private queue: { text: string; images?: ImagePart[] }[] = [];
   private plan?: string;
   private changed = new Set<string>();
   private counter = new TokenCounter();
@@ -125,6 +126,8 @@ export class LocalSession {
   private reviewed = false;
   private originals = new Map<string, string>();
   private interrupted = false;
+  /** reasoning and text of the answer being written */
+  private live?: { thinking: LiveItem; text: LiveItem };
   /** see CompactInput.floor */
   private compactFloor = 0;
   private resolveDone!: () => void;
@@ -152,9 +155,9 @@ export class LocalSession {
 
   handle(): RunHandle {
     return {
-      send: async (text) => {
+      send: async (text, images) => {
         if (this.ended) throw new Error('This session has ended.');
-        this.queue.push(text);
+        this.queue.push({ text, images });
         this.wake?.();
       },
       interrupt: async () => {
@@ -170,6 +173,8 @@ export class LocalSession {
   /** Build or restore the conversation and start the loop. */
   begin() {
     const system = systemPrompt({ cwd: this.run.cwd, shell: this.deps.shell, contextTokens: this.deps.contextTokens, maxOutput: this.maxOutput });
+    const pictures = this.run.images?.length ? { images: this.run.images } : {};
+    const files = this.run.files && this.run.prompt.endsWith(this.run.files) ? this.run.files : undefined;
     const restored = this.run.resume ? this.restore(this.run.resume) : undefined;
     if (restored) {
       this.entries = answerOpenCalls([{ msg: { role: 'system', content: system } }, ...restored.entries.slice(1)]);
@@ -180,13 +185,14 @@ export class LocalSession {
       this.steps = restored.steps;
       this.inputTokens = restored.inputTokens;
       this.outputTokens = restored.outputTokens;
-      this.entries.push({ msg: { role: 'user', content: this.run.prompt }, meta: { owner: true } });
+      this.entries.push({ msg: { role: 'user', content: this.run.prompt, ...pictures }, meta: { owner: true } });
     } else {
       if (this.run.resume) this.run.emit({ type: 'system', text: 'The earlier conversation of this session could not be restored; starting from this message.' });
       const maxTaskChars = Math.floor(this.limits.promptTokens * 0.25 * this.counter.charsPerToken);
       this.entries = [
         { msg: { role: 'system', content: system } },
-        { msg: { role: 'user', content: taskMessage(this.run.prompt, this.run.task, maxTaskChars) } },
+        // attached files were already cut to this model; only the start context is shortened here
+        { msg: { role: 'user', content: files ? `${taskMessage(this.run.prompt.slice(0, -files.length).trimEnd(), this.run.task, maxTaskChars)}\n\n${files}` : taskMessage(this.run.prompt, this.run.task, maxTaskChars), ...pictures } },
       ];
     }
     const loaded = this.deps.model()?.info?.().model;
@@ -255,7 +261,7 @@ export class LocalSession {
   }
 
   private takeQueue() {
-    while (this.queue.length) this.entries.push({ msg: { role: 'user', content: this.queue.shift()! }, meta: { owner: true } });
+    for (const m of this.queue.splice(0)) this.entries.push({ msg: { role: 'user', content: m.text, ...(m.images?.length ? { images: m.images } : {}) }, meta: { owner: true } });
   }
 
   private compactIfNeeded(force = false) {
@@ -366,16 +372,24 @@ export class LocalSession {
   private async call(model: LocalModel, signal: AbortSignal): Promise<ChatResult> {
     const messages = this.entries.map((e) => e.msg);
     const chars = entriesChars(this.entries) + TOOLS_CHARS;
-    // The answer is shown when complete, so its thinking can come first; the map shows that it is writing.
-    let writing = false;
-    const result = await model.chat({
-      messages, tools: TOOLS, maxTokens: this.maxOutput, temperature: this.deps.temperature ?? 0.6, signal, purpose: 'agent',
-      onDelta: (d) => {
-        if (writing || !d.trim()) return;
-        writing = true;
-        this.run.patch({ step: 'writing' });
-      },
-    });
+    // Thinking and text grow in the run while the model writes; the map shows which of the two it is.
+    let phase = '';
+    const enter = (next: string) => { if (phase !== next) { phase = next; this.run.patch({ step: next }); } };
+    const live = this.live = { thinking: new LiveItem(this.run, 'thinking'), text: new LiveItem(this.run, 'assistant') };
+    let result: ChatResult;
+    try {
+      result = await model.chat({
+        messages, tools: TOOLS, maxTokens: this.maxOutput, temperature: this.deps.temperature ?? 0.6, signal, purpose: 'agent',
+        ...(this.run.model ? { model: this.run.model } : {}), ...(this.run.think !== undefined ? { think: this.run.think } : {}),
+        onThinking: (d) => { enter('thinking'); live.thinking.push(d); },
+        onDelta: (d) => { if (d.trim()) enter('writing'); live.text.push(d); },
+      });
+    } catch (e) {
+      // keep what was written before it broke off
+      live.thinking.finish();
+      live.text.finish();
+      throw e;
+    }
     this.steps += 1;
     this.inputTokens += result.usage.promptTokens;
     this.outputTokens += result.usage.completionTokens;
@@ -387,8 +401,10 @@ export class LocalSession {
   /** Record the answer, run its tool calls. */
   private async handleResult(result: ChatResult, nudged: boolean): Promise<'continue' | 'nudged' | 'stop'> {
     const { text, thinking } = splitThinking(result);
-    if (thinking) this.run.emit({ type: 'thinking', text: thinking });
-    if (text) this.run.emit({ type: 'assistant', text });
+    const live = this.live ?? { thinking: new LiveItem(this.run, 'thinking'), text: new LiveItem(this.run, 'assistant') };
+    this.live = undefined;
+    live.thinking.finish(thinking);
+    live.text.finish(text);
     const cutOff = result.finishReason ? result.finishReason === 'length' : result.usage.completionTokens >= this.maxOutput - 8;
 
     if (!result.toolCalls.length) {

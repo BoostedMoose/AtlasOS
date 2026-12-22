@@ -24,10 +24,25 @@ export interface Candidate {
   remote: boolean;
 }
 
+/** how a name was found: the same name, its start, a part of it, a small typo */
+export type MatchTier = 'exact' | 'prefix' | 'part' | 'typo';
+
+export interface Match {
+  id?: string;
+  tier?: MatchTier;
+  /** the projects that tier found: the one picked, or the ones it could not choose between */
+  candidates: string[];
+}
+
 /** Same name ignoring case and punctuation, then prefix, then part of the name, then a small typo. Ambiguity gives nothing. */
 export function matchProject(ref: string, list: Candidate[]): string | undefined {
+  return findProject(ref, list).id;
+}
+
+/** matchProject, saying which tier matched and what else it found there. */
+export function findProject(ref: string, list: Candidate[]): Match {
   const n = norm(ref);
-  if (!n) return undefined;
+  if (!n) return { candidates: [] };
   const names = (c: Candidate) => c.names.map(norm);
   const pick = (hits: Candidate[]): Candidate | undefined => {
     if (hits.length <= 1) return hits[0];
@@ -39,19 +54,23 @@ export function matchProject(ref: string, list: Candidate[]): string | undefined
     const short = [...pool].sort((a, b) => shortest(a).length - shortest(b).length)[0];
     return pool.every((c) => names(c).some((x) => x.startsWith(shortest(short)))) ? short : undefined;
   };
-  const tiers: ((c: Candidate) => boolean)[] = [
-    (c) => names(c).includes(n),
-    (c) => names(c).some((x) => x.startsWith(n)),
-    (c) => names(c).some((x) => x.includes(n)),
+  const found = (tier: MatchTier, hits: Candidate[]): Match => {
+    const id = pick(hits)?.id;
+    return { ...(id ? { id, tier } : {}), candidates: hits.map((c) => c.id) };
+  };
+  const tiers: [MatchTier, (c: Candidate) => boolean][] = [
+    ['exact', (c) => names(c).includes(n)],
+    ['prefix', (c) => names(c).some((x) => x.startsWith(n))],
+    ['part', (c) => names(c).some((x) => x.includes(n))],
   ];
-  for (const tier of tiers) {
-    const hits = list.filter(tier);
-    if (hits.length) return pick(hits)?.id;
+  for (const [tier, test] of tiers) {
+    const hits = list.filter(test);
+    if (hits.length) return found(tier, hits);
   }
-  if (n.length < 4) return undefined;
+  if (n.length < 4) return { candidates: [] };
   const limit = n.length >= 8 ? 2 : 1;
   const dist = list.map((c) => ({ c, d: Math.min(...names(c).map((x) => editDistance(x, n))) })).filter((x) => x.d <= limit);
-  if (!dist.length) return undefined;
+  if (!dist.length) return { candidates: [] };
   const best = Math.min(...dist.map((x) => x.d));
-  return pick(dist.filter((x) => x.d === best).map((x) => x.c))?.id;
+  return found('typo', dist.filter((x) => x.d === best).map((x) => x.c));
 }

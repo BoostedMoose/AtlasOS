@@ -6,6 +6,9 @@ import { definePanel } from '../../panels.ts';
 import { act, useAtlas } from '../../state.ts';
 import { useHandoff } from '../../ui/bus.ts';
 import { DispatchForm } from '../../ui/dispatch.tsx';
+import { addPath } from '../../ui/attachments.tsx';
+import { draftKey, openConversation, useTalk } from '../../ui/talk.ts';
+import type { Conversation } from '../../ui/talk.ts';
 import {
   attr, baseName, Btn, call, Chevron, Confirm, cx, Empty, fileKind, FileIcon, fire, fmtAgo, fmtDate, fmtSize, message, typeOf, useNow,
 } from '../../ui/index.tsx';
@@ -97,6 +100,15 @@ export function Preview({ file, line }: { file: Entry; line?: number }) {
 
 // ── file details with actions ──
 
+/** Into the draft of the conversation that is open in Chats, or of a new chat when that one takes no files. */
+function attachToChat(file: Entry) {
+  const open = useTalk.getState().open;
+  const watchOnly = open?.kind === 'run' && !useAtlas.getState().sessions[open.id]?.controllable;
+  const to: Conversation = open && draftKey(open) && !watchOnly ? open : { kind: 'new-chat' };
+  addPath(draftKey(to)!, file.path, file.name);
+  openConversation(to);
+}
+
 /** preview, facts and every action on one file; used here and by the file view of the context panel */
 export function FileBody({ file, line, onChanged }: { file: Entry; line?: number; onChanged?: () => void }) {
   const things = useAtlas((s) => s.things);
@@ -132,6 +144,7 @@ export function FileBody({ file, line, onChanged }: { file: Entry; line?: number
         <Btn kind="pri" onClick={() => fire('file.open', { path: file.path })}>{kind === 'code' ? 'Open in editor' : 'Open'}</Btn>
         <Btn kind="ghost" onClick={() => fire('file.reveal', { path: file.path })}>Reveal in file manager</Btn>
         <Btn kind="ghost" onClick={() => setGive(!give)}>Give to agent as context</Btn>
+        {!file.dir && <Btn kind="ghost" onClick={() => attachToChat(file)} title="Adds the file to the conversation open in Chats, or to a new one">Attach to chat</Btn>}
       </div>
       {give && <DispatchForm project={project?.id} context={file.path} onDone={() => setGive(false)} />}
       <div className="danger">
@@ -312,7 +325,7 @@ function Files({ thing }: { thing?: string }) {
               <span className="ag">{attr<number>(p, 'files') != null ? `${Number(attr(p, 'files')).toLocaleString('en')} files` : ''}</span>
             </button>
           ))}
-          {!places.length && <Empty>No places yet. Register folders in Settings; Atlas indexes their names so you can search and browse them.</Empty>}
+          {!places.length && <Empty>No places yet. Add folders in Settings → Folders; Atlas indexes their names so you can search and browse them.</Empty>}
         </>
       )}
 

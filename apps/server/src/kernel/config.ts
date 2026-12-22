@@ -58,6 +58,45 @@ export interface KnowledgeSource {
   enabled: boolean;
 }
 
+/** One tool of a connection: off = Core does not see it, ask = every use waits for the owner, yes = Core just uses it. */
+export interface ConnectionTool {
+  level: 'off' | 'ask' | 'yes';
+  /** fingerprint of the tool as the owner saw it; when the service changes the tool, the choice no longer counts */
+  seen: string;
+}
+
+/** A request the owner wrote down for a service without MCP. {name} in the path takes the parameter of that name;
+ *  the others go into the query (GET, DELETE) or the JSON body. */
+export interface ConnectionRequest {
+  name: string;
+  description: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  params: { name: string; type: 'string' | 'number' | 'boolean'; description?: string; required?: boolean }[];
+}
+
+/** A service Core can use. Its secret is not here but in data/connections. */
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** mcp: MCP server at an address. command: MCP server started as a program on this machine. http: requests written by the owner. */
+  kind: 'mcp' | 'command' | 'http';
+  /** kind mcp and http */
+  url?: string;
+  /** header the secret is sent in, and what stands before it; default: Authorization, "Bearer " */
+  header?: string;
+  prefix?: string;
+  /** kind command: the program, started without a shell */
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  /** environment variable the secret is handed over in */
+  secretEnv?: string;
+  requests?: ConnectionRequest[];
+  tools: Record<string, ConnectionTool>;
+}
+
 export interface Config {
   server: { port: number; host: string; https: boolean; httpsPort: number; allowedHosts: string[] };
   /** this machine */
@@ -73,7 +112,15 @@ export interface Config {
       /** OpenAI-compatible endpoint of the local model server */
       baseUrl: string;
       model: string;
-      /** command line that starts the model server, if AtlasOS should manage it */
+      /** the model (.gguf) AtlasOS runs with its own llama.cpp; empty: another model server answers at baseUrl */
+      file: string;
+      /** with file: start the model together with AtlasOS */
+      autostart: boolean;
+      /** with file: the model goes to sleep when another program needs the GPU, and comes back afterwards */
+      autoSleep: boolean;
+      /** with file: further arguments for llama-server */
+      args: string;
+      /** without file: command line that starts the other model server, if AtlasOS should start and stop it */
       start: string;
       contextTokens: number;
     };
@@ -81,16 +128,32 @@ export interface Config {
   /** fallbackModel: the Claude model (alias or id) Core and opted-in utility jobs use on Claude */
   core: {
     provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string;
+    /** let the model reason before it answers, and show the reasoning in the conversation (slower) */
+    think: boolean;
     /** owner-only actions handed to Core, by action name: 'ask' = each call waits for the owner's yes, 'yes' = Core just does it */
     allow?: Record<string, 'ask' | 'yes'>;
   };
   knowledge: {
-    kiwixServe: string; port: number; sources: KnowledgeSource[];
+    port: number; sources: KnowledgeSource[];
     /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */
     contentScripts?: boolean;
   };
+  /** Core searches the internet and reads pages; searxngUrl: a SearXNG of the owner's own, for engine 'searxng' */
+  web: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
+  /** other services may use Core and the models, each with a key the owner made (Settings → Connections) */
+  gateway: { enabled: boolean };
+  /** services Core can use; change them under Settings → Connections, which also confirms them */
+  connections: ConnectionConfig[];
   /** command that opens a path in the editor; {path} is replaced */
   editor: string;
+  /** push notifications, for all devices; quiet hours are in this computer's local time and may span midnight */
+  notifications: {
+    quietHours: { enabled: boolean; from: string; to: string };
+    /** tell the owner when an agent ended normally after at least this many minutes */
+    agentFinished: { enabled: boolean; minMinutes: number };
+  };
+  /** this computer's own screen; trayIcon: an icon next to the clock (Windows only) */
+  desktop: { trayIcon: boolean };
   /** git executable, for branch, changes and last commit of projects */
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
@@ -121,7 +184,8 @@ export function detect(): Config {
     providers: {
       claude: {
         enabled: true,
-        path: first(join(home, '.local', 'bin', 'claude' + exe), join(home, '.claude', 'local', 'claude' + exe)) || 'claude',
+        // the Claude Code that ships with AtlasOS's own SDK knows the current models; one installed elsewhere may be old
+        path: first(join(ROOT, 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, 'claude' + exe), join(home, '.local', 'bin', 'claude' + exe), join(home, '.claude', 'local', 'claude' + exe)) || 'claude',
         model: '',
       },
       codex: {
@@ -130,12 +194,17 @@ export function detect(): Config {
         path: first(join(ROOT, 'node_modules', '.bin', win ? 'codex.cmd' : 'codex')) || 'codex',
         model: '',
       },
-      local: { enabled: true, baseUrl: 'http://127.0.0.1:9931', model: '', start: '', contextTokens: 32768 },
+      local: { enabled: true, baseUrl: 'http://127.0.0.1:9931', model: '', file: '', autostart: true, autoSleep: true, args: '', start: '', contextTokens: 32768 },
     },
-    core: { provider: 'local', fallback: 'claude', language: 'de', fallbackModel: 'haiku' },
-    knowledge: { kiwixServe: 'kiwix-serve', port: 4790, sources: [] },
+    core: { provider: 'local', fallback: 'claude', language: 'de', fallbackModel: 'haiku', think: false },
+    knowledge: { port: 4790, sources: [] },
+    web: { enabled: true, engine: 'duckduckgo', searxngUrl: '' },
+    gateway: { enabled: false },
+    connections: [],
     editor: 'code "{path}"',
     git: 'git',
+    desktop: { trayIcon: true },
+    notifications: { quietHours: { enabled: true, from: '23:00', to: '07:00' }, agentFinished: { enabled: true, minMinutes: 5 } },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
 }
@@ -150,6 +219,34 @@ function merge<T>(base: T, over: unknown): T {
   return out as T;
 }
 
+/** A problem in the settings. `key` names the matter for the notice about it (store.notice). */
+export interface ConfigIssue { key: string; title: string; text: string; level: 1 | 2; thing?: string }
+
+/** Values the notifier cannot work with are replaced by the defaults and reported. */
+export function checkNotifications(n: unknown, defaults: Config['notifications']): { value: Config['notifications']; issues: ConfigIssue[] } {
+  const value = structuredClone(defaults);
+  const wrong: string[] = [];
+  const obj = (v: unknown) => (isObj(v) ? v : {});
+  const quiet = obj(obj(n).quietHours);
+  const done = obj(obj(n).agentFinished);
+  const take = <T>(name: string, v: unknown, ok: (x: unknown) => x is T, set: (x: T) => void, want: string) => {
+    if (v === undefined) return;
+    if (ok(v)) set(v); else wrong.push(`${name} must be ${want}, not ${JSON.stringify(v)}`);
+  };
+  const bool = (x: unknown): x is boolean => typeof x === 'boolean';
+  const time = (x: unknown): x is string => typeof x === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
+  const minutes = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1440;
+  take('quietHours.enabled', quiet.enabled, bool, (x) => { value.quietHours.enabled = x; }, 'true or false');
+  take('quietHours.from', quiet.from, time, (x) => { value.quietHours.from = x; }, 'a time like 23:00');
+  take('quietHours.to', quiet.to, time, (x) => { value.quietHours.to = x; }, 'a time like 07:00');
+  take('agentFinished.enabled', done.enabled, bool, (x) => { value.agentFinished.enabled = x; }, 'true or false');
+  take('agentFinished.minMinutes', done.minMinutes, minutes, (x) => { value.agentFinished.minMinutes = x; }, 'a number of minutes from 0 to 1440');
+  return {
+    value,
+    issues: wrong.length ? [{ key: 'settings:notifications', title: 'Notification settings are not valid', text: `Notifications: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [],
+  };
+}
+
 type Listener = (config: Config, changed: string[]) => void;
 
 export class ConfigStore {
@@ -157,7 +254,9 @@ export class ConfigStore {
   value: Config;
   /** what the file says, verbatim */
   file: Record<string, unknown> = {};
-  problems: string[] = [];
+  /** what is wrong with the settings right now */
+  issues: ConfigIssue[] = [];
+  private issueListeners: ((issues: ConfigIssue[]) => void)[] = [];
   private listeners: Listener[] = [];
   private lastText = '';
 
@@ -188,8 +287,22 @@ export class ConfigStore {
     };
   }
 
+  get problems(): string[] {
+    return this.issues.map((i) => i.text);
+  }
+
+  /** Called after every read of the settings, also when the file could not be used. */
+  onIssues(listener: (issues: ConfigIssue[]) => void) {
+    this.issueListeners.push(listener);
+  }
+
   private read() {
-    this.problems = [];
+    this.readFile();
+    for (const l of this.issueListeners) l(this.issues);
+  }
+
+  private readFile() {
+    this.issues = [];
     if (existsSync(CONFIG_FILE)) {
       try {
         this.lastText = readFileSync(CONFIG_FILE, 'utf8');
@@ -197,14 +310,22 @@ export class ConfigStore {
         if (!isObj(parsed)) throw new Error('the file must contain one JSON object');
         this.file = parsed;
       } catch (e) {
-        this.problems.push(`atlas.config.json could not be read (${(e as Error).message}); the last valid settings stay in use.`);
+        this.issues.push({
+          key: 'settings:file', title: 'The settings file cannot be read', level: 1,
+          text: `atlas.config.json could not be read (${(e as Error).message}); the last valid settings stay in use.`,
+        });
         return;
       }
     }
     const next = merge(detect(), this.file);
     if (process.env.ATLAS_PORT) next.server.port = Number(process.env.ATLAS_PORT);
     // places on another machine are network paths: checking them here could stall the server; their module reports them
-    for (const p of next.places) if (!p.machine && !existsSync(p.path)) this.problems.push(`Place "${p.name}": folder ${p.path} does not exist.`);
+    for (const p of next.places) if (!p.machine && !existsSync(p.path)) {
+      this.issues.push({ key: `place:${p.id}`, title: `The folder of place "${p.name}" is missing`, text: `Place "${p.name}": folder ${p.path} does not exist.`, level: 2, thing: `place:${p.id}` });
+    }
+    const checked = checkNotifications(next.notifications, detect().notifications);
+    next.notifications = checked.value;
+    this.issues.push(...checked.issues);
     this.value = next;
   }
 

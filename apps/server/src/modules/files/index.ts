@@ -10,12 +10,13 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Handler } from '../../kernel/actions.ts';
-import { DATA_DIR } from '../../kernel/config.ts';
+import { DATA_DIR, ROOT } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { sendFile } from './content.ts';
 import { FileEngine, MIGRATIONS } from './engine.ts';
 import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
+import { peek, PEEK_CHARS, PEEK_MAX } from './peek.ts';
 
 /** Who a file action counts as for "on request" places: an owner action handed to Core stays Core there. */
 const who = (caller: Caller): string => caller.via ?? caller.kind;
@@ -90,9 +91,14 @@ export default defineModule({
       return (file) => {
         const dir = dirname(file);
         let closed = seen.get(dir);
-        if (closed === undefined) { closed = zoneOfDir(dir) === 'request'; seen.set(dir, closed); }
+        if (closed === undefined) { closed = zoneOfDir(dir) === 'request' || (caller === 'service' && isInside(ROOT, dir)); seen.set(dir, closed); }
         return closed;
       };
+    }
+
+    /** AtlasOS's own folder holds the rules, the settings and its memory: connected services never look in there. */
+    function refuseOwn(caller: Caller, real: string) {
+      if (caller.kind === 'service' && isInside(ROOT, real)) throw new GuardError('That folder belongs to AtlasOS itself and is not open to connected services.');
     }
 
     ctx.onStop(() => engine.stop());
@@ -142,6 +148,7 @@ export default defineModule({
       params: { type: 'object', properties: { path: { type: 'string', description: 'absolute path of the folder' } }, required: ['path'] },
       handler: guarded(async (p, caller) => {
         const { real, path } = await guard.resolve(p.path, { caller: who(caller) });
+        refuseOwn(caller, real);
         const list = await readdir(real, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
           if (e.code === 'ENOTDIR') throw new ActionError('That is a file, not a folder. Use file.open to open it.');
           throw e;
@@ -206,6 +213,7 @@ export default defineModule({
       },
       handler: guarded(async (p, caller) => {
         const { real } = await guard.resolve(p.path, { caller: who(caller) });
+        refuseOwn(caller, real);
         try {
           const r = await grep({ query: str(p.query), path: real, limit: Number(p.limit) || 100, regex: p.regex === true, skip: closedFor(who(caller)) });
           return r.hits as unknown as Json;
@@ -215,20 +223,39 @@ export default defineModule({
       }),
     });
 
+    ctx.action({
+      name: 'file.peek',
+      description: 'The start of a file inside a registered place as text: PDF, Word (docx), OpenDocument (odt) and text files. Places that are "on request" are open only to the owner.',
+      params: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'absolute path of the file' }, chars: { type: 'number', description: `most characters, default ${PEEK_CHARS}, at most ${PEEK_MAX}` } },
+        required: ['path'],
+      },
+      handler: guarded(async (p, caller) => {
+        const { real, path } = await guard.resolve(p.path, { caller: who(caller) });
+        refuseOwn(caller, real);
+        const st = await stat(real);
+        if (!st.isFile()) throw new ActionError('That is a folder, not a file. Use file.list for a folder.');
+        const chars = Math.min(Math.max(Math.floor(Number(p.chars)) || PEEK_CHARS, 1), PEEK_MAX);
+        const r = await peek(real, st.size, chars);
+        return { path, name: basename(path), size: st.size, modified: Math.round(st.mtimeMs), ...r };
+      }),
+    });
+
     // ── opening ──
 
     ctx.action({
       name: 'file.open',
-      description: 'Open a file or folder of a registered place in the configured editor (Settings → editor).',
+      description: 'Open a file or folder of a registered place in the configured editor (Settings → Folders).',
       params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
       handler: guarded(async (p, caller) => {
         const { real } = await guard.resolve(p.path, { caller: who(caller) });
         const template = ctx.config.value.editor;
-        if (!template.includes('{path}')) throw new ActionError('The editor command in Settings must contain {path}, for example: code "{path}".');
+        if (!template.includes('{path}')) throw new ActionError('The editor command in Settings → Folders must contain {path}, for example: code "{path}".');
         try {
           await runDetached(editorCommand(template, real), [], true);
         } catch {
-          throw new ActionError(`The editor command did not start: ${template}. Check it in Settings.`);
+          throw new ActionError(`The editor command did not start: ${template}. Check it in Settings → Folders.`);
         }
         return { opened: real };
       }),
@@ -285,7 +312,7 @@ export default defineModule({
           if (e instanceof GuardError && /itself/.test(e.message)) return guard.resolve(p.to, { follow: true });
           throw e;
         });
-        if (dest.place.zone === 'read') throw new GuardError(`Place "${dest.place.name}" is read-only. Change its zone in Settings to allow changes.`);
+        if (dest.place.zone === 'read') throw new GuardError(`Place "${dest.place.name}" is read-only. Change its zone in Settings → Folders to allow changes.`);
         const intoFolder = await stat(dest.real).then((s) => s.isDirectory(), () => false);
         const target = intoFolder ? join(dest.path, basename(src.path)) : dest.path;
         const placed = await guard.resolve(target, { follow: false, write: true, caller: who(caller) });
@@ -333,10 +360,10 @@ export default defineModule({
     });
   },
 
-  ready(ctx: ModuleContext) {
-    void current?.start().catch((e) => {
+  async ready(ctx: ModuleContext) {
+    await current?.start().then(() => ctx.store.clear('files:start')).catch((e) => {
       ctx.log.error('could not start', e);
-      ctx.store.notice('Files could not be indexed', (e as Error).message);
+      ctx.store.notice('Files could not be indexed', (e as Error).message, undefined, { level: 2, key: 'files:start' });
     });
   },
 });

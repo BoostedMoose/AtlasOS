@@ -2,6 +2,8 @@
 // This file reads them incrementally and turns lines into session facts (cwd, title, model) and steps
 // (prompts, replies, thinking, tool calls and their results). Unknown or malformed lines are skipped.
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { imagesIn } from '../attachments/seen.ts';
+import type { SeenImage } from '../attachments/seen.ts';
 
 export interface Meta {
   sessionId?: string;
@@ -21,7 +23,7 @@ export type Step =
   | { kind: 'user'; id: string; ts: number; text: string }
   | { kind: 'assistant' | 'thinking'; id: string; ts: number; text: string }
   | { kind: 'tool'; id: string; ts: number; name: string; input: Record<string, unknown> }
-  | { kind: 'result'; toolUseId: string; ts: number; isError: boolean; output: string }
+  | { kind: 'result'; toolUseId: string; ts: number; isError: boolean; output: string; images?: SeenImage[] }
   | { kind: 'system'; id: string; ts: number; text: string };
 
 type Obj = Record<string, unknown>;
@@ -57,8 +59,9 @@ function resultText(content: unknown): string {
 
 const clip = (s: string, n = OUTPUT_MAX) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
 
-/** Parse one line: updates meta in place and returns the steps it holds (none for bookkeeping lines). */
-export function parseLine(line: string, meta: Meta): Step[] {
+/** Parse one line: updates meta in place and returns the steps it holds (none for bookkeeping lines).
+ *  Lines of a subagent are left out unless `sidechain` is set (for a subagent's own file; see SubagentFiles). */
+export function parseLine(line: string, meta: Meta, sidechain = false): Step[] {
   if (!line || line.charCodeAt(0) !== 123 /* { */) return [];
   let o: unknown;
   try { o = JSON.parse(line); } catch { return []; }
@@ -74,7 +77,7 @@ export function parseLine(line: string, meta: Meta): Step[] {
     case 'user': case 'assistant': case 'system': break;
     default: return [];
   }
-  if (o.isSidechain === true) return [];
+  if (o.isSidechain === true && !sidechain) return [];
   if (typeof o.cwd === 'string') meta.cwd = o.cwd;
   if (typeof o.entrypoint === 'string') meta.entrypoint = o.entrypoint;
   if (ts !== undefined) {
@@ -104,7 +107,8 @@ export function parseLine(line: string, meta: Meta): Step[] {
       for (const b of content) {
         if (!isObj(b)) continue;
         if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-          steps.push({ kind: 'result', toolUseId: b.tool_use_id, ts: at, isError: b.is_error === true, output: clip(resultText(b.content)) });
+          const images = imagesIn(b.content);
+          steps.push({ kind: 'result', toolUseId: b.tool_use_id, ts: at, isError: b.is_error === true, output: clip(resultText(b.content)), ...(images.length ? { images } : {}) });
         } else if (b.type === 'text' && typeof b.text === 'string') {
           const t = promptText(b.text);
           if (t) texts.push(t);

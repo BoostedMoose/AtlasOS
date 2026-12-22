@@ -62,7 +62,8 @@ export function buildReport(input: {
   let edits = 0;
   const parkedText = (input.mandate?.parked ?? []).map((p) => p.question).join('\n');
   for (const i of items) {
-    if (i.type === 'assistant' || i.type === 'result') { if (i.text) texts.push(i.text); continue; }
+    // what a subagent says is addressed to its parent agent, not a result of the session
+    if (i.type === 'assistant' || i.type === 'result') { if (i.text && !i.parentItem) texts.push(i.text); continue; }
     if (i.type === 'error' && i.text) { errors.push(clip(i.text.split('\n')[0], 200)); continue; }
     if (i.type !== 'tool' || !i.tool) continue;
     const cmd = commandOf(i);
@@ -73,7 +74,7 @@ export function buildReport(input: {
       for (const f of i.tool.files) files.add(rel(projectRoot, f));
     }
   }
-  const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && i.text?.trim())?.text?.trim() ?? '';
+  const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && !i.parentItem && i.text?.trim())?.text?.trim() ?? '';
   const all = texts.flatMap(sentences);
   const decisions = [...new Set(all.filter((x) => DECISION_RE.test(x)))].slice(-8).map((x) => clip(x, 300));
   const open = [

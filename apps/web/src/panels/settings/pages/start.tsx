@@ -2,10 +2,11 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAction, useSettings } from '../model.ts';
+import { modelFileName } from '../../../ui/talk.ts';
 import { useNav } from '../nav.ts';
 import { enablePush, pushState } from '../push.ts';
 import type { PushState } from '../push.ts';
-import { Button, Dot, Page, Spinner, Unavailable, cx } from '../ui.tsx';
+import { Button, Card, Dot, Page, Spinner, Unavailable, cx } from '../ui.tsx';
 
 type Check = { ok?: boolean; version?: string; reason?: string };
 type ModelStatus = { ok?: boolean; model?: string; tokensPerSec?: number; reason?: string };
@@ -80,15 +81,16 @@ export function StartPage() {
         <span className="font-mono text-[12px] text-text-2">{done} of {lines.length} done</span>
       </div>
 
-      <div className="rounded-[12px] border border-line bg-ground-2 px-3">
+      <Card anchor="start.checklist" className="!py-0">
+        <div>
         <Line
           state={placesState}
-          title="Places registered"
+          title="Folders added"
           detail={placeProblems.length ? placeProblems.join(' ') : places.length
-            ? `${places.length} ${places.length === 1 ? 'place' : 'places'}: ${places.map((p) => p.name).join(', ')}`
+            ? `${places.length} ${places.length === 1 ? 'folder' : 'folders'}: ${places.map((p) => p.name).join(', ')}`
             : 'Tell Atlas which folders hold your projects and files.'}
         >
-          <Button kind={places.length ? 'default' : 'pri'} onClick={() => go('places', places.length ? null : 'add')}>{places.length ? 'Places' : 'Add a place'}</Button>
+          <Button kind={places.length ? 'default' : 'pri'} onClick={() => go('places', places.length ? null : 'add')}>{places.length ? 'Folders' : 'Add a folder'}</Button>
         </Line>
 
         <Line
@@ -98,7 +100,7 @@ export function StartPage() {
             : claudeState === 'fail' ? failText(claude) : 'Checking the Claude Code program and its login.'}
         >
           {claude.available ? <Button onClick={() => void claude.run()} busy={claude.busy}>Test</Button> : <Unavailable />}
-          {claudeState === 'fail' && <Button kind="ghost" onClick={() => go('agents')}>Settings</Button>}
+          {claudeState === 'fail' && <Button kind="ghost" onClick={() => go('models', null, 'models.claude')}>Settings</Button>}
         </Line>
 
         <Line
@@ -108,7 +110,7 @@ export function StartPage() {
             : codexState === 'fail' ? failText(codex) : 'Checking the Codex program and its login.'}
         >
           {codex.available ? <Button onClick={() => void codex.run()} busy={codex.busy}>Test</Button> : <Unavailable />}
-          {codexState === 'fail' && <Button kind="ghost" onClick={() => go('agents')}>Settings</Button>}
+          {codexState === 'fail' && <Button kind="ghost" onClick={() => go('models', null, 'models.codex')}>Settings</Button>}
         </Line>
 
         <Line
@@ -119,13 +121,13 @@ export function StartPage() {
               ? `Answered in ${modelTest.result.seconds?.toFixed(1) ?? '?'} s${modelTest.result.tokensPerSec ? `, ${Math.round(modelTest.result.tokensPerSec)} tokens per second` : ''}.`
               : modelTest.result.reason ?? 'It did not answer.'
             : modelTest.error ?? (model.result?.ok
-              ? `${model.result.model || 'A model'} is loaded${model.result.tokensPerSec ? ` · ${Math.round(model.result.tokensPerSec)} tokens/s` : ''}.`
+              ? `${modelFileName(model.result.model ?? '') || 'A model'} is loaded${model.result.tokensPerSec ? ` · ${Math.round(model.result.tokensPerSec)} tokens/s` : ''}.`
               : failText(model) ?? (model.available ? 'Core and background jobs run on it, without subscription limits.' : undefined))}
         >
           {modelTest.available || model.available
             ? <Button onClick={() => void (modelTest.available ? modelTest.run() : model.run())} busy={modelTest.busy || model.busy}>Test</Button>
             : <Unavailable />}
-          {modelState === 'fail' && <Button kind="ghost" onClick={() => go('agents')}>Settings</Button>}
+          {modelState === 'fail' && <Button kind="ghost" onClick={() => go('models', null, 'models.local')}>Settings</Button>}
         </Line>
 
         <Line
@@ -176,7 +178,7 @@ export function StartPage() {
         >
           {pushLine !== 'done' && (
             push && !push.secure
-              ? <Button onClick={() => go('access')}>Access</Button>
+              ? <Button onClick={() => go('access', null, 'access.connection')}>Access</Button>
               : (
                 <Button
                   busy={pushBusy}
@@ -193,7 +195,8 @@ export function StartPage() {
               )
           )}
         </Line>
-      </div>
+        </div>
+      </Card>
     </Page>
   );
 }

@@ -10,6 +10,7 @@ export default definePanel({
   title: 'Settings',
   slot: 'dock',
   order: 1000,
+  wide: true,
   icon: GEAR,
   badge: () => useSettings.getState().data?.problems.length ?? 0,
   component: Settings,

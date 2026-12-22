@@ -3,9 +3,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MandateGrant } from '@atlas/protocol';
 import { act, useAtlas } from '../state.ts';
-import { Btn, call, cx, go, message } from './index.tsx';
+import { usePrefs } from '../prefs.ts';
+import { Btn, call, cx, message, sessionName } from './index.tsx';
+import { ModelField } from './models.tsx';
+import { openRun, startingHere } from './talk.ts';
+import { AttachButton, DraftFiles, DropZone, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
+import { notify } from '../shell/Toasts.tsx';
 
-interface Provider { id: string; name: string; ok: boolean; reason?: string }
+interface Provider { id: string; name: string; ok: boolean; reason?: string; options?: { effort?: string[]; think?: boolean } }
 
 let providersCache: Promise<Provider[]> | null = null;
 function useProviders() {
@@ -26,10 +31,20 @@ function useProviders() {
 export function DispatchForm({ project, compact, context, onDone }: { project?: string; compact?: boolean; context?: string; onDone?: () => void }) {
   const [open, setOpen] = useState(!compact);
   const things = useAtlas((s) => s.things);
-  const projects = useMemo(() => Object.values(things).filter((t) => t.kind === 'project').sort((a, b) => a.name.localeCompare(b.name)), [things]);
+  const sessions = useAtlas((s) => s.sessions);
+  // the project last worked in comes first: by its newest run, file or commit
+  const projects = useMemo(() => {
+    const at = new Map<string, number>();
+    for (const t of Object.values(things)) if (t.kind === 'project') at.set(t.id, Number(t.attrs.lastActivity) || 0);
+    for (const s of Object.values(sessions)) if (s.project && at.has(s.project)) at.set(s.project, Math.max(at.get(s.project)!, s.updatedAt));
+    return [...at.keys()].map((id) => things[id]).sort((a, b) => at.get(b.id)! - at.get(a.id)! || a.name.localeCompare(b.name));
+  }, [things, sessions]);
   const [proj, setProj] = useState(project ?? '');
   const [provider, setProvider] = useState('auto');
   const [task, setTask] = useState(context ? `Context: \`${context}\`\n\n` : '');
+  const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
+  const [think, setThink] = useState<boolean | null>(null);
   const [mandate, setMandate] = useState(false);
   const [branch, setBranch] = useState('');
   const [milestone, setMilestone] = useState('');
@@ -37,6 +52,8 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const [budget, setBudget] = useState<MandateGrant['budget']['kind']>('turns');
   const [amount, setAmount] = useState(40);
   const { list, error } = useProviders();
+  const draft = `dispatch:${project ?? ''}`;
+  const files = useDraftFiles(draft);
 
   useEffect(() => { if (project) setProj(project); }, [project]);
   useEffect(() => { if (context) setTask((t) => (t.includes(context) ? t : `Context: \`${context}\`\n\n${t}`)); }, [context]);
@@ -46,24 +63,37 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     return <Btn kind="pri" onClick={() => setOpen(true)}>Dispatch work</Btn>;
   }
   const target = proj || project;
+  const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files);
+  const options = list?.find((p) => p.id === provider)?.options;
+  const pick = (id: string) => { setProvider(id); setModel(''); setEffort(''); setThink(null); };
   const submit = async () => {
-    if (!target || !task.trim()) return;
+    if (!ready) return;
     const grant: MandateGrant | undefined = mandate
       ? { scope: { project: target, ...(branch ? { branch } : {}), ...(milestone ? { milestone } : {}) }, minutes, budget: budget === 'local-only' ? { kind: budget } : { kind: budget, amount } }
       : undefined;
-    const r = await call<{ session: string }>('agent.dispatch', { project: target, provider, task: task.trim(), ...(grant ? { mandate: grant } : {}) }, 'Agent dispatched');
+    const taken = takeFiles(draft);
+    const params = {
+      project: target, provider, task: task.trim(), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}),
+      ...(think !== null ? { think } : {}), ...(grant ? { mandate: grant } : {}),
+      ...(taken.ids.length ? { attachments: taken.ids } : {}),
+    };
+    const started = call<{ session: string } | null>('agent.dispatch', params);
+    startingHere(started.then((x) => x?.session ?? null, () => null));
+    const r = await started.catch((e) => { taken.keep(); throw e; });
+    taken.drop();
     setTask('');
     setMandate(false);
     if (compact) setOpen(false);
     onDone?.();
     if (r?.session) {
-      useAtlas.getState().watch(r.session);
-      if (useAtlas.getState().things[`agent:${r.session}`]) go(`agent:${r.session}`);
+      const s = useAtlas.getState().sessions[r.session];
+      if (usePrefs.getState().followNewAgents) openRun(r.session);
+      else notify({ t1: 'Agent started', t2: s ? s.title || sessionName(s) : undefined, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: () => openRun(r.session) } });
     }
   };
 
   return (
-    <div className="disp">
+    <DropZone draft={draft} className="disp">
       <div className="hd">
         <span className="cap">Dispatch an agent</span>
         {compact && <span className="r"><button className="lnk" onClick={() => setOpen(false)}>cancel</button></span>}
@@ -80,19 +110,37 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
       <div className="field">
         <span className="cap">Provider</span>
         <div className="seg" role="radiogroup">
-          <button type="button" className={cx(provider === 'auto' && 'on')} onClick={() => setProvider('auto')} title="Core picks by task size, limits and what is loaded">Auto</button>
+          <button type="button" className={cx(provider === 'auto' && 'on')} onClick={() => pick('auto')} title="Core picks by task size, limits and what is loaded">Auto</button>
           {(list ?? []).map((p) => (
-            <button type="button" key={p.id} className={cx(provider === p.id && 'on')} disabled={!p.ok} onClick={() => setProvider(p.id)} title={p.ok ? p.name : p.reason}>{p.name}</button>
+            <button type="button" key={p.id} className={cx(provider === p.id && 'on')} disabled={!p.ok} onClick={() => pick(p.id)} title={p.ok ? p.name : p.reason}>{p.name}</button>
           ))}
         </div>
         {error && <span className="why bad">{error}</span>}
         {(list ?? []).filter((p) => !p.ok && p.reason).map((p) => <span key={p.id} className="why">{p.name}: {p.reason}</span>)}
       </div>
+      {provider !== 'auto' && <ModelField provider={provider} value={model} onChange={setModel} />}
+      {!!options?.effort?.length && (
+        <div className="field">
+          <span className="cap">Effort</span>
+          <div className="seg" role="radiogroup">
+            {['', ...options.effort].map((e) => <button type="button" key={e} className={cx(effort === e && 'on')} onClick={() => setEffort(e)}>{e || 'Default'}</button>)}
+          </div>
+        </div>
+      )}
+      {options?.think && (
+        <div className="field">
+          <span className="cap">Reasoning before each step</span>
+          <div className="seg" role="radiogroup">
+            {([[null, 'Default'], [true, 'On'], [false, 'Off']] as const).map(([v, name]) => <button type="button" key={name} className={cx(think === v && 'on')} onClick={() => setThink(v)}>{name}</button>)}
+          </div>
+        </div>
+      )}
       <label className="field">
         <span className="cap">Task</span>
-        <textarea className="inp" rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder="What should the agent do? Full sentences help."
+        <textarea className="inp" rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder="What should the agent do? Full sentences help." onPaste={(e) => pasteFiles(draft, e)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit().catch(() => undefined); }} />
       </label>
+      <DraftFiles draft={draft} />
       <label className="check" style={{ marginTop: 6 }}>
         <input type="checkbox" checked={mandate} onChange={(e) => setMandate(e.target.checked)} />
         Grant a mandate: work without asking inside the project
@@ -117,8 +165,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
         </>
       )}
       <div className="acts" style={{ marginTop: 10 }}>
-        <Btn kind="pri" onClick={() => submit().catch(() => undefined)} disabled={!target || !task.trim()}>Dispatch</Btn>
+        <Btn kind="pri" onClick={() => submit().catch(() => undefined)} disabled={!ready}>Dispatch</Btn>
+        <AttachButton draft={draft} />
       </div>
-    </div>
+    </DropZone>
   );
 }

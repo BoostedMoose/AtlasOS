@@ -8,9 +8,14 @@ import {
   attr, Btn, call, cx, Dot, Empty, Facts, FileIcon, fileKind, fire, fmtAgo, fmtDate, fmtGb, fmtSize, Gauge, go, Kind, machineOf, Md,
   message, openPanel, Pill, Sec, sessionName, Stats, statsFor, typeOf, useNow,
 } from '../../ui/index.tsx';
+import { openConversation } from '../../ui/talk.ts';
 import { AppButtons, stateOf, ThingLog, where } from '../../ui/things.tsx';
 import { RunView } from '../agents/run.tsx';
 import { FileBody } from '../files/index.tsx';
+import { openSettings } from '../settings/nav.ts';
+import { thingOf } from '../../shell/overlay.ts';
+import { NapButton, napText } from '../../ui/nap.tsx';
+import type { Nap } from '../../ui/nap.tsx';
 import { AgentsHere, AttrTable, Head, LIVE, originCounts, Relations, RelRow, SessionLine, stateTone, useChildren, useRelations, useSessionsOf } from './parts.tsx';
 
 const browse = (thing: Thing) => openPanel('files', thing.id);
@@ -84,9 +89,9 @@ export function Estate() {
       <div className="cx">
         <Sec first label="Running now" right={`${live.length} agents`} />
         {live.map((s) => <SessionLine key={s.id} s={s} now={now} />)}
-        {!live.length && <Empty action={<Btn sm kind="ghost" onClick={() => openPanel('agents')}>Dispatch an agent</Btn>}>No agent is running.</Empty>}
+        {!live.length && <Empty action={<Btn sm kind="ghost" onClick={() => openConversation({ kind: 'new-agent' })}>Dispatch an agent</Btn>}>No agent is running.</Empty>}
 
-        <Sec label="Drives & places" right={<button className="lnk" onClick={() => openPanel('settings')}>+ Add place</button>} />
+        <Sec label="Drives & places" right={<button className="lnk" onClick={() => openSettings('places', 'add')}>+ Add folder</button>} />
         {drives.map((d) => (
           <div key={d.id}>
             <DriveRow d={d} extra={things[d.parent ?? '']?.name} />
@@ -94,7 +99,7 @@ export function Estate() {
           </div>
         ))}
         {loosePlaces.map((p) => <PlaceRow key={p.id} p={p} />)}
-        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openPanel('settings')}>Add a place</Btn>}>No places yet. Register a folder (Development, Documents, a share) and Atlas maps what is in it.</Empty>}
+        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>No places yet. Register a folder (Development, Documents, a share) and Atlas maps what is in it.</Empty>}
 
         <Sec label="Projects" right="place · agents" />
         {projects.map((p) => <ProjectRow key={p.id} p={p} now={now} />)}
@@ -185,7 +190,7 @@ function Drive({ t }: { t: Thing }) {
         {total > 0 && <div style={{ marginTop: 8 }}><Gauge name={`${fmtGb(used)} used of ${fmtGb(total)}`} value={`${Math.round(pct!)}%`} pct={pct} sub={`${fmtGb(total - used)} free`} /></div>}
         <Sec label="Places on this drive" right={String(places.length)} />
         {places.map((p) => <PlaceRow key={p.id} p={p} />)}
-        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openPanel('settings')}>Add a place</Btn>}>No place registered on this drive.</Empty>}
+        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>No place registered on this drive.</Empty>}
         {mount && <div className="acts" style={{ marginTop: 12 }}><Btn kind="ghost" onClick={() => fire('file.reveal', { path: mount })}>Open in file manager</Btn></div>}
       </div>
     </>
@@ -305,6 +310,9 @@ function Project({ t }: { t: Thing }) {
           ['activity', short(lastActivity)],
           ['agents', String(live.length), live.some((s) => s.state === 'waiting') ? 'warn' : undefined],
         ]} />
+        {attr<boolean>(t, 'truncated') === true && (
+          <div className="mission"><span className="warn">Scan truncated.</span> Atlas stopped counting this project early (depth 12, 20,000 files or its time limit): its file counts are lower than the real ones. The map lists deeper folders when you open them.</div>
+        )}
 
         <div className="expo">
           <div className="hd"><span className="cap">How Atlas sees this project</span><span className="r">{attr(t, 'hasAtlas') ? '.atlas/ pins' : 'all detected'}</span></div>
@@ -353,7 +361,8 @@ function Project({ t }: { t: Thing }) {
 function Area({ t }: { t: Thing }) {
   const things = useAtlas((s) => s.things);
   const now = useNow(30_000);
-  const project = t.parent ? things[t.parent] : undefined;
+  // a folder the map listed itself sits in another such folder: the overlay knows it
+  const project = t.parent ? things[t.parent] ?? thingOf(t.parent) : undefined;
   const path = attr<string>(t, 'path');
   const files = attr<number>(t, 'files');
   const last = attr<number>(t, 'lastActivity');
@@ -371,7 +380,8 @@ function Area({ t }: { t: Thing }) {
         <div className="acts" style={{ marginTop: 10 }}>
           {path && <Btn kind="pri" onClick={() => fire('file.open', { path })}>Open in editor</Btn>}
           {path && <Btn kind="ghost" onClick={() => fire('file.reveal', { path })}>Reveal</Btn>}
-          <Btn kind="ghost" onClick={() => browse(t)}>Browse files</Btn>
+          {/* a folder the map listed itself is not in the store: Files opens the folder it is in, with it marked */}
+          <Btn kind="ghost" onClick={() => (things[t.id] || !path ? browse(t) : showFile(path))}>Browse files</Btn>
         </div>
         <Relations id={t.id} />
         <Sec label="Recent" />
@@ -385,7 +395,7 @@ function FileThing({ t }: { t: Thing }) {
   const path = attr<string>(t, 'path') ?? t.name;
   return (
     <>
-      <Head cap="File" right={t.parent ? useAtlas.getState().things[t.parent]?.name : undefined} />
+      <Head cap="File" right={thingOf(t.parent)?.name} />
       <div className="cx">
         <div className="ttl mono" style={{ fontSize: 17 }}>{t.name}</div>
         <div className="sub mono">{path}</div>
@@ -465,7 +475,7 @@ function Agent({ t }: { t: Thing }) {
   return (
     <>
       <Head cap="Agent workflow" right={session} />
-      <RunView session={session} />
+      <RunView key={session} session={session} />
     </>
   );
 }
@@ -484,6 +494,7 @@ function Model({ t }: { t: Thing }) {
     setTest(r.ok ? `Answered in ${r.seconds?.toFixed(1)} s · ${Math.round(r.tokensPerSec ?? 0)} tok/s` : `Failed: ${r.reason ?? 'no answer'}`);
   };
   const holder = stats?.gpu?.holder;
+  const nap = attr<Nap | null>(t, 'asleep');
   return (
     <>
       <Head cap="Local model" right={machine?.name} />
@@ -496,9 +507,10 @@ function Model({ t }: { t: Thing }) {
           ['tok/s', attr<number>(t, 'tokensPerSec') ? String(Math.round(Number(attr(t, 'tokensPerSec')))) : '–'],
           ['cap', 'none', 'tt'],
         ]} />
+        {nap && <div className="mission">{napText(nap)}.</div>}
         <div className="mission">Runs on {machine?.name ?? 'this machine'}'s GPU: costs no subscription limit and keeps Core working offline.{holder && holder !== t.id ? ` The GPU is held by ${things[holder]?.name ?? holder} right now.` : ''}</div>
         <Facts rows={[['Endpoint', attr<string>(t, 'baseUrl')]]} />
-        <div className="acts" style={{ marginTop: 10 }}><Btn onClick={() => run().catch(() => undefined)}>Test</Btn>{test && <span className="sub" style={{ alignSelf: 'center' }}>{test}</span>}</div>
+        <div className="acts" style={{ marginTop: 10 }}><Btn onClick={() => run().catch(() => undefined)}>Test</Btn><NapButton />{test && <span className="sub" style={{ alignSelf: 'center' }}>{test}</span>}</div>
         <Sec label="Recent" />
         <ThingLog thing={t.id} limit={10} />
       </div>

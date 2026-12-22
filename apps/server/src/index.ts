@@ -66,20 +66,41 @@ actions.register('kernel', {
 config.onChange((_c, changed) => store.emit('config.changed', { text: changed.join(', '), data: { changed } }));
 
 await modules.loadAll([join(import.meta.dirname, 'modules'), join(ROOT, 'modules')]);
-// a request Core made to the owner before a restart has nobody waiting for its answer any more
-for (const a of [...store.attention.values()]) if (a.data?.coreRequest) store.withdrawAttention(a.id);
-for (const p of config.problems) store.notice('Settings', p);
+// what waited for an answer before this start (an agent's approval, Core's request, an app that needs the GPU) has nobody listening any more
+for (const a of [...store.attention.values()]) {
+  if (a.createdAt < performance.timeOrigin && (a.kind === 'permission' || (a.kind === 'question' && typeof a.data?.holder === 'string'))) store.withdrawAttention(a.id);
+}
+/** One notice per problem in the settings; a settled one goes away. Remote places are watched by their module. */
+function showIssues() {
+  const issues = new Map(config.issues.map((i) => [i.key, i]));
+  const known = new Map(config.value.places.map((p) => [`place:${p.id}`, p]));
+  for (const a of [...store.attention.values()]) {
+    if (a.kind !== 'notice' || !a.key || issues.has(a.key)) continue;
+    // while the file cannot be read nothing is known about the rest
+    if (issues.has('settings:file')) continue;
+    if (a.key.startsWith('settings:') || (a.key.startsWith('place:') && !known.get(a.key)?.machine)) store.withdrawAttention(a.id);
+  }
+  for (const i of issues.values()) store.notice(i.title, i.text, i.thing, { key: i.key, level: i.level });
+}
+showIssues();
+config.onIssues(showIssues);
+store.pruneEvents();
+setInterval(() => store.pruneEvents(), 86_400_000).unref();
 await http.listen();
 store.emit('server.started', { text: `AtlasOS ${http.version}` });
 
 /** Exit code that start.cmd and start.sh answer with a new start. */
 const RESTART = 75;
+/** a module or connection that does not come to an end must not keep the server alive */
+const STOP_MS = 20_000;
 let stopping = false;
 async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
+  setTimeout(() => { console.error(`[stop] not finished after ${STOP_MS / 1000} s, ending anyway`); process.exit(code); }, STOP_MS).unref();
   await modules.stopAll();
   await http.close().catch(() => {});
+  try { db.raw.close(); } catch (e) { console.error('[stop] database', e); } // folds the write-ahead log back into the file
   process.exit(code);
 }
 actions.register('kernel', {
@@ -92,6 +113,20 @@ actions.register('kernel', {
     return { restarting: true };
   },
 });
+actions.register('kernel', {
+  name: 'server.stop',
+  description: 'Stop the AtlasOS server (owner only). It stays off until it is started again on its own computer.',
+  audience: 'owner',
+  handover: false,
+  handler: () => {
+    store.emit('server.stopping', { text: 'AtlasOS stops' });
+    setTimeout(() => void stop(), 300);
+    return { stopping: true };
+  },
+});
 process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
+// closing the console window on Windows, or the terminal on Linux
+process.on('SIGHUP', () => void stop());
+if (process.platform === 'win32') process.on('SIGBREAK', () => void stop());
 process.on('unhandledRejection', (e) => console.error('[unhandled]', e));

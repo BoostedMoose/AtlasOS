@@ -119,12 +119,12 @@ export class PlaceGuard<P extends GuardedPlace> {
       try { root = await realpath.native(place.path); } catch { continue; }
       if (!isInside(root, real)) continue;
       if (opts.write) {
-        if (place.zone === 'read') throw new GuardError(`Place "${place.name}" is read-only. Change its zone in Settings to allow changes.`);
+        if (place.zone === 'read') throw new GuardError(`Place "${place.name}" is read-only. Change its zone in Settings → Folders to allow changes.`);
         if (fold(real) === fold(root) || fold(path) === fold(resolve(place.path))) throw new GuardError('The place folder itself cannot be changed here.');
       }
       await this.checkOpen(real, path, opts.caller);
       return { place, path, real };
     }
-    throw new GuardError(`${path} is outside the registered places. Add its folder as a place in Settings to use it.`);
+    throw new GuardError(`${path} is outside the registered places. Add its folder in Settings → Folders to use it.`);
   }
 }

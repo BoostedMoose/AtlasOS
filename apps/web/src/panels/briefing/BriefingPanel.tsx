@@ -24,7 +24,7 @@ const SECTIONS: Record<BriefingSection, { title: string; stratum: Stratum; empty
   decisions: { title: 'Decisions', stratum: 'bed', empty: 'No decisions recorded. Choices you make on decision sheets land here; an agent can record earlier ones.', ask: 'record the decisions taken so far, each with its reason' },
 };
 const STRATA: { id: Stratum; label: string }[] = [
-  { id: 'sky', label: 'Sky · ideas' }, { id: 'surface', label: 'Surface · now' }, { id: 'bed', label: 'Bedrock · rules' },
+  { id: 'surface', label: 'Surface · now' }, { id: 'sky', label: 'Sky · ideas' }, { id: 'bed', label: 'Bedrock · rules' },
 ];
 
 type Load<T> = { state: 'loading' } | { state: 'ok'; data: T } | { state: 'missing' } | { state: 'error'; message: string };

@@ -27,19 +27,19 @@ self.addEventListener('push', (event) => {
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     tag: data.tag || 'atlas',
-    data: { thing: data.thing || null, url: data.url || '/' },
+    data: { url: data.url || '/' },
   }));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const { thing, url } = event.notification.data || {};
+  const { url } = event.notification.data || {};
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const mine = wins.find((w) => new URL(w.url).origin === self.location.origin);
     if (mine) {
       await mine.focus();
-      mine.postMessage({ type: 'atlas-focus', thing });
+      mine.postMessage({ type: 'atlas-open', url: url || '/' });
       return;
     }
     await self.clients.openWindow(url || '/');

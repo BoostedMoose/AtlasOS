@@ -70,7 +70,7 @@ function Charter({ text, canSet, onSaved }: { text: string; canSet: boolean; onS
   useEffect(() => { setDraft(text); }, [text]);
   const dirty = draft !== text;
   return (
-    <Card title="Charter">
+    <Card title="Charter" anchor="rules.charter">
       <Field label="What every agent receives at start" help="One short page in plain words. Sessions started in VS Code or a terminal read it too, if the pointers are installed (Start here).">
         <TextArea value={draft} onChange={canSet ? setDraft : undefined} readOnly={!canSet} rows={12} />
       </Field>
@@ -102,7 +102,7 @@ function PolicyCard({ policy, canSet, onSaved }: { policy: Policy; canSet: boole
   const shown = { ...policy };
   delete shown.zones;
   return (
-    <Card title="Policy" right={canSet && raw === null && <Link onClick={() => setRaw(JSON.stringify(policy, null, 2))}>edit as text</Link>}>
+    <Card title="Policy" anchor="rules.policy" right={canSet && raw === null && <Link onClick={() => setRaw(JSON.stringify(policy, null, 2))}>edit as text</Link>}>
       <p className="m-0 text-[12.5px] leading-snug text-muted">The same rules as the charter, as settings the server enforces. Delete, move, push, publish and system-wide installs always stay your decision.</p>
       {raw === null ? <Readable value={shown} /> : (
         <>
@@ -154,7 +154,7 @@ function ZonesCard({ policy, canSet, onSaved }: { policy?: Policy; canSet: boole
   }, 'Zone saved');
 
   return (
-    <Card title="Zones per project" right={<SaveText saving={saving} />}>
+    <Card title="Zones per project" anchor="rules.zones" right={<SaveText saving={saving} />}>
       <p className="m-0 text-[12.5px] leading-snug text-muted">A project follows its place unless you set it apart here, for example a folder of tax papers that agents touch only on request.</p>
       {!groups.length && <p className="m-0 text-[13px] text-muted">No projects found yet. They appear once a place of kind “projects” has been scanned.</p>}
       {groups.map(([parent, projects]) => {

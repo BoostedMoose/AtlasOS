@@ -55,7 +55,7 @@ export function AppsPage() {
           onSave={async (a) => { if (await write([...apps, a], `${a.name} added`)) setEditing(null); }} />
       )}
 
-      <Card title="Your apps">
+      <Card title="Your apps" anchor="apps.list">
         {!apps.length && <p className="m-0 text-[13px] text-muted">No apps yet. Detect looks for the usual ones on this machine.</p>}
         <div className="flex flex-col gap-1.5">
           {apps.map((a) => editing === a.id ? (
@@ -67,7 +67,7 @@ export function AppsPage() {
         {editing === null && <SaveText saving={saving} />}
       </Card>
 
-      <Card title="Detect" right={<ActionButton run={detect} label={found ? 'Detect again' : 'Detect'} busyLabel="Looking…" />}>
+      <Card title="Detect" anchor="apps.detect" right={<ActionButton run={detect} label={found ? 'Detect again' : 'Detect'} busyLabel="Looking…" />}>
         <p className="m-0 text-[13px] text-muted">Looks for apps on this machine (ComfyUI, local model servers, Ollama) and lists them to add with one tap.</p>
         {detect.error && <Note level="bad">{detect.error}</Note>}
         {found && !found.length && <p className="m-0 text-[13px] text-text-2">Nothing new found.</p>}

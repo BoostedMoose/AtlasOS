@@ -1,11 +1,19 @@
 // Core: the standing conversation and the command input that is always at hand. Owner messages, Core's streamed
 // answers (Markdown), and the actions Core took as compact rows. Enter sends; Stop while Core answers.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CoreMessage, Json } from '@atlas/protocol';
+import { needsYou } from '@atlas/protocol';
 import { definePanel } from '../../panels.ts';
+import { byId } from '../../shell/registry.ts';
 import { act, useAtlas } from '../../state.ts';
 import { useHandoff } from '../../ui/bus.ts';
-import { call, Chevron, CloseIcon, CoreMark, cx, FileIcon, fileKind, fire, fmtAgo, go, Md, message, openPanel, useSlot } from '../../ui/index.tsx';
+import { Btn, call, Chevron, CoreMark, cx, FileIcon, fileKind, Icon, fire, fmtAgo, go, message, openPanel, useSlot } from '../../ui/index.tsx';
+import { Answer, Composer, CopyAction, JumpToEnd, ReasoningToggle, Typing, wasThinking } from '../../ui/messages.tsx';
+import { jumpToEnd, useStickToEnd } from '../../ui/scroll.ts';
+import { actionTarget, openConversation, useTalk } from '../../ui/talk.ts';
+import { useCoreSetup } from './setup.ts';
+import { Attachments, DropZone } from '../../ui/attachments.tsx';
+import { NapButton, NapLine } from '../../ui/nap.tsx';
 import './core.css';
 
 let historyFor: string | null = null;
@@ -24,13 +32,19 @@ function useHistory() {
   }, [connection]);
 }
 
-/** Core is writing: a message of Core's not done yet, or the owner's last message still unanswered. */
+/** the last message of the conversation: a notice is a status line, not an answer */
+const lastSaid = (core: CoreMessage[]) => core.findLast((m) => !m.notice);
+const writing = (core: CoreMessage[]) => core.some((m) => m.role === 'core' && !m.done);
+
+/** Core is writing: the server says it is busy, or the owner's message is still on its way there. */
 function useAnswering(sentAt: number | null) {
   const core = useAtlas((s) => s.core);
-  const last = core[core.length - 1];
-  if (core.some((m) => m.role === 'core' && !m.done)) return true;
-  if (sentAt && Date.now() - sentAt < 90_000 && (!last || last.role === 'owner' || last.ts < sentAt || (last.role === 'action'))) return true;
-  return false;
+  const state = useAtlas((s) => s.coreState);
+  if (writing(core)) return true;
+  if (state) return state.busy || !!sentAt;
+  // an older server does not say: guessed from the last message
+  const last = lastSaid(core);
+  return !!sentAt && Date.now() - sentAt < 90_000 && (!last || last.role === 'owner' || last.ts < sentAt || last.role === 'action');
 }
 
 const summarise = (p: Json | undefined) => {
@@ -38,51 +52,53 @@ const summarise = (p: Json | undefined) => {
   return Object.values(p).filter((v) => typeof v === 'string' || typeof v === 'number').map(String).join(' · ').slice(0, 80);
 };
 
-function ActionRow({ m }: { m: CoreMessage }) {
+export function ActionRow({ m }: { m: CoreMessage }) {
   const things = useAtlas((s) => s.things);
+  const sessions = useAtlas((s) => s.sessions);
+  const chats = useAtlas((s) => s.chats);
+  const conversation = actionTarget(m, sessions, chats);
   const p = m.action?.params as Record<string, Json> | undefined;
   const target = p && typeof p === 'object' ? (['app', 'thing', 'project', 'session'].map((k) => p[k]).find((v) => typeof v === 'string') as string | undefined) : undefined;
   const id = target && (things[target] ? target : things[`app:${target}`] ? `app:${target}` : things[`project:${target}`] ? `project:${target}` : things[`agent:${target}`] ? `agent:${target}` : undefined);
   const failed = m.action?.ok === false;
+  // a file or folder the action was about (file.peek, file.list, file.open, …): shown in Files
+  const path = p && typeof p === 'object' ? (['path', 'file', 'to'].map((k) => p[k]).find((v) => typeof v === 'string' && /^([A-Za-z]:[\\/]|\\\\|\/)/.test(v)) as string | undefined) : undefined;
   return (
     <div className="msg act" title={m.text}>
       <span className={cx('ic', failed && 'bad')}>{m.action?.ok === undefined ? '…' : failed ? '✕' : '✓'}</span>
       <span className="tx"><b>{m.action?.name ?? 'action'}</b>{(m.action?.name && m.text.startsWith(m.action.name) ? m.text.slice(m.action.name.length).replace(/^\s*·\s*/, '').trim() : m.text) || summarise(m.action?.params)}</span>
-      {id && <button onClick={() => go(id)}>show</button>}
+      {conversation ? <button onClick={() => openConversation(conversation)} title={conversation.kind === 'chat' ? 'Open this chat' : 'Open what this agent does'}>open</button>
+        : id ? <button onClick={() => go(id)}>show</button>
+        : path && <button onClick={() => { useHandoff.getState().showFile(path); openPanel('files'); }} title={`${path}\nShow in Files`}>show</button>}
     </div>
   );
 }
 
-function Message({ m }: { m: CoreMessage }) {
-  if (m.role === 'owner') return <div className="msg me" title={new Date(m.ts).toLocaleString()}>{m.text}</div>;
+const AVATAR = <svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg>;
+
+function Message({ m, think }: { m: CoreMessage; think: boolean }) {
+  if (m.role === 'owner') return <div className="turn"><Attachments list={m.attachments} />{m.text && <><div className="msg me" title={new Date(m.ts).toLocaleString()}>{m.text}</div><div className="macts"><CopyAction text={m.text} /></div></>}</div>;
   if (m.role === 'action') return <ActionRow m={m} />;
   if (m.notice) return <div className="msg note" role="status">{m.text}</div>;
   return (
-    <div className="msg core">
-      <span className="av"><svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg></span>
-      <div className="body">
-        {m.text ? <Md text={m.text} /> : <div className="typing" aria-label="Core is writing"><span /><span /><span /></div>}
-        {m.via === 'claude' && m.text && <span className="via" title="The local model was not available, so Claude answered">via Claude</span>}
-      </div>
-    </div>
+    <Answer name="Core" avatar={AVATAR} text={m.text} reasoning={m.reasoning} done={m.done} since={m.ts} thinking={wasThinking(m.id, m.done, think)}
+      foot={m.done && m.text ? <div className="macts">{m.via && <span className="via">{m.via === 'claude' ? 'Claude' : 'Local model'}</span>}<CopyAction text={m.text} /></div> : null} />
   );
 }
 
-function Thread({ answering, waitingDots }: { answering: boolean; waitingDots: boolean }) {
+function Thread({ waitingDots }: { waitingDots: boolean }) {
   const core = useAtlas((s) => s.core);
-  const box = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [core, answering]);
+  const think = !!useCoreSetup().setup?.think;
+  const { end, away, jump } = useStickToEnd(waitingDots ? core.length + 0.5 : core, true, 'core'); // 'core': the field below jumps here
   return (
-    <div className="msgs" ref={box} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }} aria-live="polite">
+    <div className="msgs" aria-live="polite">
       {!core.length && <div className="empty">Ask Core to start an app, dispatch an agent, or find out what needs you. It acts through the same buttons you have, and the map shows what it did.</div>}
-      {core.map((m) => <Message key={m.id} m={m} />)}
+      {core.map((m) => <Message key={m.id} m={m} think={think} />)}
       {waitingDots && (
-        <div className="msg core"><span className="av"><svg width="10" height="10"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg></span><div className="typing"><span /><span /><span /></div></div>
+        <div className="msg core"><span className="av">{AVATAR}</span><Typing label="Core is working" since={lastSaid(core)?.ts} thinking={think} /></div>
       )}
+      <div ref={end} />
+      {away && <div className="jumpbox"><JumpToEnd onClick={jump} writing={core.some((m) => !m.done)} /></div>}
     </div>
   );
 }
@@ -90,7 +106,7 @@ function Thread({ answering, waitingDots }: { answering: boolean; waitingDots: b
 function useChips() {
   const things = useAtlas((s) => s.things);
   const selected = useAtlas((s) => s.selected);
-  const attention = useAtlas((s) => s.attention.length);
+  const attention = useAtlas((s) => s.attention.some((a) => needsYou(a)));
   return useMemo(() => {
     const out: string[] = [];
     if (attention) out.push('what needs me?');
@@ -119,28 +135,18 @@ function useFileHits(text: string) {
   return hits;
 }
 
-function Form({ onSent, answering, onStop, autoFocus }: { onSent: () => void; answering: boolean; onStop: () => void; autoFocus?: boolean }) {
-  const [text, setText] = useState('');
+function Form({ onSent, answering, onStop, onBadge, fresh }: { onSent: () => void; answering: boolean; onStop: () => void; onBadge?: () => void; fresh?: boolean }) {
+  const text = useTalk((s) => s.drafts.core ?? '');
   const [sel, setSel] = useState(-1);
   const hits = useFileHits(text);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const things = useAtlas((s) => s.things);
+  const { setup, setModel, setThink } = useCoreSetup();
+  useEffect(() => setSel(-1), [text]);
   const showFile = (h: FileHit) => {
     useHandoff.getState().showFile(h.path);
     openPanel('files');
-    setText('');
-  };
-  const send = async () => {
-    const t = text.trim();
-    if (!t) return;
-    if (sel >= 0 && hits[sel]) return showFile(hits[sel]);
-    setText('');
-    onSent();
-    try {
-      await call('core.say', { text: t });
-    } catch {
-      setText(t);
-    }
+    useTalk.getState().setDraft('core', '');
   };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -150,6 +156,7 @@ function Form({ onSent, answering, onStop, autoFocus }: { onSent: () => void; an
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   }, []);
+  const badge = <><CoreMark />Core{fresh && <span className="dot teal" aria-label="new answer" />}</>;
   return (
     <>
       {hits.length > 0 && (
@@ -165,28 +172,20 @@ function Form({ onSent, answering, onStop, autoFocus }: { onSent: () => void; an
           ))}
         </div>
       )}
-      <form className="coreform" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <span className="corebadge"><CoreMark />Core</span>
-        <input
-          ref={input}
-          aria-label="Talk to Core"
-          placeholder={'Talk to Core, or type a file name: “motion”'}
-          value={text}
-          autoFocus={autoFocus}
-          enterKeyHint="send"
-          onChange={(e) => { setText(e.target.value); setSel(-1); }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setSel((s) => Math.min(hits.length - 1, s + 1)); }
-            if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); setSel((s) => Math.max(-1, s - 1)); }
-            if (e.key === 'Escape') { if (text) setText(''); else (e.target as HTMLInputElement).blur(); e.stopPropagation(); }
-          }}
-        />
-        {answering ? (
-          <button type="button" className="ib stop" onClick={onStop} aria-label="Stop Core"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1.5" fill="currentColor" /></svg></button>
-        ) : (
-          <button className="ib go" type="submit" aria-label="Send to Core" disabled={!text.trim()}><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 7h9M7.5 3.5 11 7l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg></button>
-        )}
-      </form>
+      <Composer
+        className="inrow" draft="core" field={input} label="Talk to Core" placeholder={onBadge ? 'Talk to Core, or name a file' : 'Talk to Core'}
+        lead={onBadge ? <button type="button" className="corebadge" onClick={onBadge} title={fresh ? 'Core has answered. Show the conversation' : 'Show or hide the conversation with Core'}>{badge}</button> : <span className="corebadge">{badge}</span>}
+        picker={setup ? { label: "Core's model", providers: ['local', 'claude'], loadedOnly: ['local'], value: setup.model, onPick: setModel, think: { on: setup.think, set: setThink } } : undefined}
+        onSend={(t, attachments) => { onSent(); jumpToEnd('core'); return sent(call('core.say', { text: t, ...(attachments.length ? { attachments } : {}) })); }}
+        onStop={answering ? onStop : undefined} stopLabel="Stop Core"
+        onKey={(e) => {
+          if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setSel((n) => Math.min(hits.length - 1, n + 1)); return true; }
+          if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); setSel((n) => Math.max(-1, n - 1)); return true; }
+          if (e.key === 'Enter' && !e.shiftKey && hits[sel]) { e.preventDefault(); showFile(hits[sel]); return true; }
+          if (e.key === 'Escape' && text && !text.includes('\n') && hits.length) { e.stopPropagation(); useTalk.getState().setDraft('core', ''); return true; }
+          return false;
+        }}
+      />
     </>
   );
 }
@@ -194,6 +193,7 @@ function Form({ onSent, answering, onStop, autoFocus }: { onSent: () => void; an
 /** state shared by the phone's input row and its thread tab */
 let sharedSentAt: number | null = null;
 const sentListeners = new Set<() => void>();
+const markSent = (v: number | null) => { sharedSentAt = v; for (const fn of sentListeners) fn(); };
 function useSentAt() {
   const [sentAt, setSentAt] = useState<number | null>(sharedSentAt);
   useEffect(() => {
@@ -201,8 +201,12 @@ function useSentAt() {
     sentListeners.add(on);
     return () => { sentListeners.delete(on); };
   }, []);
-  const mark = (v: number | null) => { sharedSentAt = v; for (const fn of sentListeners) fn(); };
-  return [sentAt, mark] as const;
+  return [sentAt, markSent] as const;
+}
+
+/** The owner's message reached the server, which has said by then whether Core is busy; or it failed. */
+function sent<T>(p: Promise<T>): Promise<T> {
+  return p.then((r) => { if (useAtlas.getState().coreState) markSent(null); return r; }, (e) => { markSent(null); throw e; });
 }
 
 function useCore() {
@@ -210,8 +214,11 @@ function useCore() {
   const [sentAt, setSentAt] = useSentAt();
   const answering = useAnswering(sentAt);
   const core = useAtlas((s) => s.core);
-  const last = core[core.length - 1];
-  const waitingDots = answering && !!sentAt && (!last || last.role === 'owner' || last.role === 'action' || last.ts < sentAt);
+  const state = useAtlas((s) => s.coreState);
+  const last = lastSaid(core);
+  const waitingDots = state
+    ? answering && !writing(core) && (!!sentAt || state.queued > 0 || last?.role !== 'core')
+    : answering && !!sentAt && (!last || last.role === 'owner' || last.role === 'action' || last.ts < sentAt);
   useEffect(() => {
     if (sentAt && !answering) setSentAt(null);
   }, [answering]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -222,68 +229,107 @@ function useCore() {
   return { sentAt, setSentAt, answering, waitingDots, stop };
 }
 
+export function CoreThinkToggle() {
+  const { setup, setThink } = useCoreSetup();
+  if (!setup) return null;
+  const { think } = setup;
+  return <ReasoningToggle on={think} onChange={setThink} title={think ? 'Core reasons before it answers (slower). Click to turn off.' : 'Core answers right away. Click to let it reason first.'} />;
+}
+
+export function ClearCore() {
+  const empty = useAtlas((s) => !s.core.length);
+  const [ask, setAsk] = useState(false);
+  const clear = () => {
+    setAsk(false);
+    act('core.reset').then(() => useAtlas.setState({ core: [] })).catch((e) => useAtlas.getState().toast(message(e), 'bad'));
+  };
+  if (empty) return null;
+  if (ask) return <span className="clearask" role="alertdialog" aria-label="Delete the conversation with Core?">Delete all?<Btn kind="ghost" sm onClick={() => setAsk(false)}>Cancel</Btn><Btn kind="warn" sm onClick={clear}>Delete</Btn></span>;
+  return <button className="ib" onClick={() => setAsk(true)} aria-label="Delete conversation" title="Delete this conversation and start a new one"><Icon size={15} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></button>;
+}
+
 function Dock() {
   const c = useCore();
   const chips = useChips();
   const [open, setOpen] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const count = useAtlas((s) => s.core.length);
+  // the workspace covers the map: the thread then opens only when asked for, and not at all where Core is shown there already
+  const workspace = useAtlas((s) => s.panel === 'chats');
+  const covered = useAtlas((s) => !!byId(s.panel)?.wide);
+  const wide = useTalk((s) => s.wide) && covered;
+  const shown = useTalk((s) => s.open?.kind === 'core' || (s.wide && !s.open)) && workspace;
+  const thread = open && !shown;
+  useEffect(() => { if (wide) setOpen(false); }, [wide]);
+  useEffect(() => { if (thread || shown) setFresh(false); }, [thread, shown, count]);
+  const reveal = () => { if (shown) useTalk.getState().show({ kind: 'core' }); else setOpen(true); };
   const prev = useRef(count);
   const mounted = useRef(Date.now());
   useEffect(() => {
     const last = useAtlas.getState().core[count - 1];
-    const live = count === prev.current + 1 && last && last.role !== 'owner' && last.ts >= mounted.current - 5000;
-    if (live) setOpen(true);
+    // a notice (what came up for the owner, a model switch) does not open the thread: the toast tells already
+    const live = count === prev.current + 1 && last && last.role !== 'owner' && !last.notice && last.ts >= mounted.current - 5000;
+    if (live && wide) setFresh(true);
+    else if (live) setOpen(true);
     prev.current = count;
-  }, [count]);
+  }, [count]); // eslint-disable-line react-hooks/exhaustive-deps
   const say = (text: string) => {
-    setOpen(true);
+    reveal();
     c.setSentAt(Date.now());
-    call('core.say', { text }).catch(() => c.setSentAt(null));
+    sent(call('core.say', { text })).catch(() => {});
   };
-  const clear = () => {
-    act('core.reset').then(() => useAtlas.setState({ core: [] })).catch((e) => useAtlas.getState().toast(message(e), 'bad'));
-  };
+  // another conversation fills the workspace and has its own text field: a second one invites writing into the wrong one
+  if (wide && workspace && !shown) return null;
   return (
-    <section className={cx('coredock', open && 'open')} aria-label="Core conversation" data-inset="bottom">
-      {open && (
+    <section className={cx('coredock', thread && 'open')} aria-label="Core conversation" data-inset="bottom">
+      <DropZone draft="core" className="coredrop">
+      {thread && (
         <div className="thread">
           <div className="th">
             <span className="corebadge"><CoreMark />Core</span>
-            <span className="mu" style={{ fontSize: 12 }}>talks to the map: apps, projects, agents</span>
             <span className="r">
+              <NapButton />
+              <CoreThinkToggle />
+              <button onClick={() => { setOpen(false); openConversation({ kind: 'core' }); }} aria-label="Open in Chats" title="Open in Chats"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={13} /></button>
               <button onClick={() => setOpen(false)} aria-label="Collapse conversation" title="Collapse"><Chevron /></button>
-              <button onClick={clear} aria-label="Clear conversation" title="Clear the conversation"><CloseIcon /></button>
+              <ClearCore />
             </span>
           </div>
-          <Thread answering={c.answering} waitingDots={c.waitingDots} />
+          <NapLine />
+          <Thread waitingDots={c.waitingDots} />
         </div>
       )}
-      {!open && (
+      {!thread && !workspace && !wide && (
         <div className="chips">
           {count > 0 && <button onClick={() => setOpen(true)}>show conversation</button>}
           {chips.slice(0, count > 0 ? 3 : 4).map((t) => <button key={t} onClick={() => say(t)}>{t}</button>)}
         </div>
       )}
-      <Form onSent={() => { setOpen(true); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} />
+      <Form onSent={() => { reveal(); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} fresh={fresh} onBadge={() => (shown ? reveal() : setOpen(!open))} />
+      </DropZone>
     </section>
   );
 }
 
 function PhoneInput() {
   const c = useCore();
-  return <Form onSent={() => { c.setSentAt(Date.now()); openPanel('core'); }} answering={c.answering} onStop={c.stop} />;
+  const inChats = useAtlas((s) => s.panel === 'chats');
+  return <Form onSent={() => { c.setSentAt(Date.now()); if (inChats) openConversation({ kind: 'core' }); else openPanel('core'); }} answering={c.answering} onStop={c.stop} />;
 }
 
-function PhoneThread() {
+/** Core's conversation without its text field: that one stays at the bottom of the screen, whatever is open. */
+export function CoreThread({ head = true }: { head?: boolean }) {
   const c = useCore();
   const chips = useChips();
   const count = useAtlas((s) => s.core.length);
   return (
     <div className="corethread-tab">
-      <Thread answering={c.answering} waitingDots={c.waitingDots} />
+      {head && <div className="corehead"><NapButton /><CoreThinkToggle /><ClearCore /></div>}
+      <NapLine />
+      <Thread waitingDots={c.waitingDots} />
       {!count && (
         <div className="acts" style={{ padding: '0 12px 12px' }}>
-          {chips.map((t) => <button key={t} className="btn ghost sm" onClick={() => { c.setSentAt(Date.now()); fire('core.say', { text: t }); }}>{t}</button>)}
+          {chips.map((t) => <button key={t} className="btn ghost sm" onClick={() => { c.setSentAt(Date.now()); void sent(fire('core.say', { text: t })); }}>{t}</button>)}
         </div>
       )}
     </div>
@@ -293,7 +339,7 @@ function PhoneThread() {
 function Core() {
   const slot = useSlot();
   if (slot === 'sheet-input') return <PhoneInput />;
-  if (slot === 'sheet' || slot === 'side') return <PhoneThread />;
+  if (slot === 'sheet' || slot === 'side') return <CoreThread />;
   return <Dock />;
 }
 

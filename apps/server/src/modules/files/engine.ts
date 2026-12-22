@@ -1,8 +1,7 @@
 // The file index: one SQLite table for every place, built by a walk, kept current by a watcher,
 // compared against the disk at start. Places on another machine or a network share are walked
 // periodically in the background instead of watched. Also owns the drive and place things on the map.
-import { lstat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { lstat, stat } from 'node:fs/promises';
 import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { watch } from 'chokidar';
 import type { FSWatcher } from 'chokidar';
@@ -24,10 +23,14 @@ export const MIGRATIONS = [
      ext TEXT NOT NULL, dir INTEGER NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL
    ) WITHOUT ROWID;
    CREATE INDEX files_place ON files (place);`,
+  // place:<id> → which folder the index of that place was completed for; drives → the drives as last seen
+  'CREATE TABLE files_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
 ];
 
 /** how often a remote place or share is compared with the disk */
 const REMOTE_EVERY_MS = 20 * 60 * 1000;
+/** how long a folder or drive may take to answer before it counts as not reachable for now */
+const REACH_MS = 1500;
 /** one file.changed event per project within this window */
 const EVENT_WINDOW_MS = 4000;
 
@@ -40,6 +43,10 @@ interface Rt {
   timer?: NodeJS.Timeout;
   cancel: boolean;
   walking: boolean;
+  /** a complete index of this folder exists (also from an earlier run): comparing it with the disk happens quietly */
+  indexed: boolean;
+  /** the folder cannot be read right now */
+  offline: boolean;
   dirty: boolean;
   aggTimer?: NodeJS.Timeout;
   pending: Map<string, string>;
@@ -55,6 +62,13 @@ export interface Hit { name: string; path: string; place: string; size: number; 
 
 const gb = (bytes: number) => Math.round((bytes / 1024 ** 3) * 1000) / 1000;
 const placeKey = (p: PlaceConfig) => `${p.path}|${p.machine ?? ''}`;
+
+/** Never waits longer than REACH_MS: a share whose machine is off can take half a minute to say so. */
+async function reachable(path: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), REACH_MS); });
+  return Promise.race([stat(path).then(() => true, () => false), late]).finally(() => clearTimeout(timer));
+}
 
 export class FileEngine {
   private ctx: ModuleContext;
@@ -72,11 +86,47 @@ export class FileEngine {
   private get db() { return this.ctx.db; }
   private get machineId() { return this.ctx.config.value.machine.id; }
 
+  /**
+   * With the drives of the last run the places are on the map when this resolves. Asking the system about the
+   * drives takes a second or more, so that happens in the background (the first time, the places wait for it).
+   */
   async start() {
-    await this.refreshDrives();
-    await this.sync(this.ctx.config.value.places);
-    this.drivesTimer = setInterval(() => void this.refreshDrives().then(() => this.publishAll()), 2 * 60 * 1000);
+    const places = () => this.ctx.config.value.places;
+    this.drives = await this.savedDrives();
+    const known = this.drives.length > 0;
+    if (known) await this.sync(places());
+    void this.look().then(() => (known ? undefined : this.sync(places()))).catch((e) => this.ctx.log.error('places could not be shown', e));
+    this.drivesTimer = setInterval(() => void this.look(), 2 * 60 * 1000);
     this.drivesTimer.unref();
+  }
+
+  /** Current numbers of the drives; places that were not reachable are tried again. */
+  private async look() {
+    await this.refreshDrives();
+    if (this.stopped) return;
+    this.publishAll();
+    for (const rt of this.rts.values()) if (rt.offline) this.enqueue(rt, rt.remote ? 'remote' : 'local');
+  }
+
+  private remembered(key: string): string | undefined {
+    return this.db.get<{ value: string }>('SELECT value FROM files_state WHERE key = ?', key)?.value;
+  }
+
+  private remember(key: string, value: string) {
+    this.db.run('INSERT INTO files_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value);
+  }
+
+  /** The drives of the last run that are still there. */
+  private async savedDrives(): Promise<DriveInfo[]> {
+    let list: DriveInfo[];
+    try {
+      list = JSON.parse(this.remembered('drives') ?? '[]') as DriveInfo[];
+      if (!Array.isArray(list) || !list.every((d) => typeof d?.mount === 'string' && typeof d.label === 'string')) return [];
+    } catch {
+      return [];
+    }
+    const there = await Promise.all(list.map((d) => reachable(d.mount.endsWith(sep) ? d.mount : d.mount + sep)));
+    return list.filter((_, i) => there[i]);
   }
 
   async stop() {
@@ -97,10 +147,13 @@ export class FileEngine {
       if (!next || placeKey(next) !== rt.key) {
         await this.teardown(rt);
         this.db.run('DELETE FROM files WHERE place = ?', rt.cfg.id);
+        this.db.run('DELETE FROM files_state WHERE key = ?', `place:${rt.cfg.id}`);
         this.ctx.store.remove(`place:${rt.cfg.id}`);
         this.rts.delete(rt.cfg.id);
       }
     }
+    const there = new Map(await Promise.all(places.filter((p) => !this.rts.has(p.id)).map(async (p) => [p.id, await reachable(resolve(p.path))] as const)));
+    if (this.stopped) return;
     for (const p of places) {
       const rt = this.rts.get(p.id);
       if (rt) {
@@ -108,7 +161,7 @@ export class FileEngine {
         this.publish(rt);
         continue;
       }
-      this.add(p);
+      this.add(p, there.get(p.id) ?? true);
     }
     for (const row of this.db.all<{ place: string }>('SELECT DISTINCT place FROM files')) {
       if (!want.has(row.place)) this.db.run('DELETE FROM files WHERE place = ?', row.place);
@@ -116,16 +169,20 @@ export class FileEngine {
     this.publishDrives();
   }
 
-  private add(cfg: PlaceConfig) {
+  private add(cfg: PlaceConfig, there: boolean) {
     const drive = driveFor(resolve(cfg.path), this.drives);
+    const key = placeKey(cfg);
+    const indexedFor = this.remembered(`place:${cfg.id}`);
+    // the settings were changed while the server was off: what is indexed belongs to another folder
+    if (indexedFor !== undefined && indexedFor !== key) this.db.run('DELETE FROM files WHERE place = ?', cfg.id);
     const rt: Rt = {
-      cfg, key: placeKey(cfg), remote: !!cfg.machine || drive.network,
+      cfg, key, remote: !!cfg.machine || drive.network, indexed: indexedFor === key, offline: !there,
       matcher: new IgnoreMatcher(resolve(cfg.path), undefined, [DATA_DIR]),
       cancel: false, walking: false, dirty: false, pending: new Map(), files: 0, sizeGb: 0, lastActivity: 0,
     };
     this.rts.set(cfg.id, rt);
     this.aggregate(rt);
-    this.publish(rt, 'starting', 'Waiting to be indexed');
+    this.publish(rt, rt.indexed ? undefined : 'Waiting to be indexed');
     if (rt.remote) {
       this.enqueue(rt, 'remote');
       rt.timer = setInterval(() => this.enqueue(rt, 'remote'), REMOTE_EVERY_MS);
@@ -155,11 +212,11 @@ export class FileEngine {
   private async index(rt: Rt, lane: 'local' | 'remote') {
     if (rt.cancel || this.stopped || rt.walking) return;
     const root = resolve(rt.cfg.path);
-    if (!existsSync(root)) {
-      this.publish(rt, 'offline', 'Folder not found');
-      return;
-    }
+    rt.offline = !(await reachable(root));
+    if (rt.cancel || this.stopped || rt.walking) return;
+    if (rt.offline) return this.publish(rt);
     rt.walking = true;
+    this.publish(rt);
     if (lane === 'local' && !rt.watcher) this.watch(rt, root);
     const known = new Map<string, { size: number; modified: number; dir: number }>();
     for (const r of this.db.all<{ path: string; size: number; modified: number; dir: number }>('SELECT path, size, modified, dir FROM files WHERE place = ?', rt.cfg.id)) {
@@ -184,20 +241,26 @@ export class FileEngine {
               this.put(rt.cfg.id, e);
             }
           });
-          if (Date.now() - lastPublish > 1500) {
+          if (!rt.indexed && Date.now() - lastPublish > 1500) {
             lastPublish = Date.now();
-            this.publish(rt, 'starting', `Indexing: ${seen.toLocaleString('en-US')} entries`);
+            this.publish(rt, `Indexing: ${seen.toLocaleString('en-US')} entries`);
           }
         },
       });
+      if (rt.cancel) return;
+      // the share went away during the walk: what was not seen is not gone
+      if (known.size && !(await reachable(root))) { rt.offline = true; return this.publish(rt); }
       if (rt.cancel) return;
       const gone = [...known.keys()];
       for (let i = 0; i < gone.length; i += 500) {
         this.db.tx(() => { for (const p of gone.slice(i, i + 500)) this.db.run('DELETE FROM files WHERE path = ?', p); });
         await new Promise<void>((r) => setImmediate(r));
       }
+      rt.indexed = true;
+      this.remember(`place:${rt.cfg.id}`, rt.key);
+      this.ctx.store.clear(`files-index:${rt.cfg.id}`);
     } catch (e) {
-      this.ctx.store.notice(`Place "${rt.cfg.name}" could not be indexed`, `${(e as Error).message}. The next attempt is made automatically.`, `place:${rt.cfg.id}`);
+      this.ctx.store.notice(`Place "${rt.cfg.name}" could not be indexed`, `${(e as Error).message}. The next attempt is made automatically.`, `place:${rt.cfg.id}`, { level: 3, key: `files-index:${rt.cfg.id}` });
     } finally {
       rt.walking = false;
     }
@@ -337,15 +400,18 @@ export class FileEngine {
     return `drive:${this.machineId}-${slug(drive.mount)}`;
   }
 
-  private publish(rt: Rt, state?: 'starting' | 'offline', summary?: string) {
+  /** `progress`: what is shown while the first index is being built */
+  private publish(rt: Rt, progress?: string) {
     const drive = driveFor(resolve(rt.cfg.path), this.drives);
     const parent = rt.cfg.machine ? `machine:${rt.cfg.machine}` : this.driveId(drive);
     rt.driveId = rt.cfg.machine ? undefined : parent;
-    const st = state ?? (rt.walking ? 'starting' : 'ok');
+    const building = !rt.indexed && (rt.walking || !!progress);
     this.ctx.store.upsert({
       id: `place:${rt.cfg.id}`, kind: 'place', name: rt.cfg.name, parent, source: 'files',
-      state: st,
-      summary: summary ?? (rt.walking ? 'Indexing…' : `${rt.files.toLocaleString('en-US')} files, ${rt.sizeGb} GB${rt.remote ? ', checked periodically' : ''}`),
+      state: rt.offline ? 'offline' : building ? 'starting' : 'ok',
+      summary: rt.offline ? (rt.cfg.machine ? 'Not reachable' : 'Folder not found')
+        : building ? progress ?? 'Indexing…'
+        : `${rt.files.toLocaleString('en-US')} files, ${rt.sizeGb} GB${rt.remote ? ', checked periodically' : ''}`,
       attrs: {
         path: rt.cfg.path, kind: rt.cfg.kind, zone: rt.cfg.zone, sizeGb: rt.sizeGb, files: rt.files,
         lastActivity: rt.lastActivity, watched: !rt.remote, ...(rt.cfg.machine ? { machine: rt.cfg.machine } : {}),
@@ -375,7 +441,9 @@ export class FileEngine {
   private async refreshDrives() {
     try {
       const found = await detectDrives();
-      if (found.length) this.drives = found;
+      if (!found.length) return;
+      this.drives = found;
+      this.remember('drives', JSON.stringify(found));
     } catch (e) {
       this.ctx.log.warn('drives could not be read:', (e as Error).message);
     }

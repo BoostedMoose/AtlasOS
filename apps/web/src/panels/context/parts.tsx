@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { Json, Relation, Session, Thing } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
 import { attr, Btn, Dot, Empty, fire, fmtDur, go, Og, Sec, sessionName, toneOf, useNow } from '../../ui/index.tsx';
+import { openRun } from '../../ui/talk.ts';
 
 export function Head({ cap, right }: { cap: string; right?: ReactNode }) {
   return (
@@ -75,9 +76,8 @@ export function SessionLine({ s, now, showProject = true }: { s: Session; now: n
   const project = useAtlas((st) => (s.project ? st.things[s.project] : undefined));
   const open = () => {
     const id = `agent:${s.id}`;
-    useAtlas.getState().watch(s.id);
     if (useAtlas.getState().things[id]) go(id);
-    else useAtlas.getState().openPanel('agents');
+    else openRun(s.id);
   };
   const live = LIVE.has(s.state);
   return (

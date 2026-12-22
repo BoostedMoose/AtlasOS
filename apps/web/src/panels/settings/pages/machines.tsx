@@ -18,7 +18,7 @@ export function MachinesPage() {
   return (
     <Page
       title="Machines"
-      intro="Other computers in your network whose folders and apps appear in Atlas. Their folders are reached through a mapped drive or a mount; add those under Places."
+      intro="Other computers in your network whose folders and apps appear in Atlas. Their folders are reached through a mapped drive or a mount; add those under Folders."
       right={editing !== 'new' && <Button kind="pri" onClick={() => setEditing('new')}>Add machine</Button>}
     >
       {editing === 'new' && (
@@ -26,7 +26,7 @@ export function MachinesPage() {
           onSave={async (m) => { if (await write([...machines, m], `${m.name} added`)) setEditing(null); }} />
       )}
 
-      <Card title="Other machines">
+      <Card title="Other machines" anchor="machines.others">
         {!machines.length && <p className="m-0 text-[13px] text-muted">None yet. Add one if your projects or apps live on another computer, too.</p>}
         <div className="flex flex-col gap-1.5">
           {machines.map((m) => editing === m.id ? (
@@ -39,7 +39,7 @@ export function MachinesPage() {
         {editing === null && <SaveText saving={saving} />}
       </Card>
 
-      <Card title="This machine">
+      <Card title="This machine" anchor="machines.self">
         <Field label="Name" help="How this computer is called on the map." field={name}>
           <TextInput value={name.value} onChange={name.change} />
         </Field>

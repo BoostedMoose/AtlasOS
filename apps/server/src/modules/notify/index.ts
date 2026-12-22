@@ -1,10 +1,12 @@
 import { defineModule } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import * as webpush from 'web-push';
-import { Batcher } from './batch.ts';
+import { Announcer } from './announce.ts';
+import { reached } from './limits.ts';
 import { loadVapid, MIGRATIONS, Pusher, validSubscription } from './push.ts';
 
-const WORTH_A_PUSH = new Set(['permission', 'question', 'review', 'decision', 'reminder']);
+const LIMITS_EVERY_MS = 60_000;
+let announcer: Announcer | undefined;
 const SUBJECT = 'mailto:atlasos@example.com';
 
 export default defineModule({
@@ -15,24 +17,36 @@ export default defineModule({
     ctx.db.migrate('notify', MIGRATIONS);
     const vapid = loadVapid(ctx.dataDir());
     const vapidDetails = { subject: SUBJECT, publicKey: vapid.publicKey, privateKey: vapid.privateKey };
-    const pusher = new Pusher(ctx.db, (sub, payload) => webpush.sendNotification(sub, payload, { vapidDetails, TTL: 3600, urgency: 'high' }),
+    const pusher = new Pusher(ctx.db, (sub, payload, TTL) => webpush.sendNotification(sub, payload, { vapidDetails, TTL, urgency: 'high' }),
       (m) => ctx.log.warn(m));
 
-    const batcher = new Batcher((n) => { void pusher.send(n); });
-    ctx.onStop(() => batcher.stop());
+    const a = new Announcer({
+      db: ctx.db, send: (n) => { void pusher.send(n); }, item: (id) => ctx.store.attention.get(id), config: () => ctx.config.value.notifications,
+    });
+    announcer = a;
+    ctx.config.onChange((_c, changed) => { if (changed.includes('notifications')) a.schedule(); });
+    const limits = setInterval(() => {
+      for (const r of reached(ctx.db, ctx.store.limits, Date.now())) {
+        ctx.store.emit('limit.high', { text: r.text, data: { provider: r.gauge.provider, window: r.gauge.window, usedPct: r.gauge.usedPct ?? null } });
+      }
+    }, LIMITS_EVERY_MS);
+    ctx.onStop(() => { clearInterval(limits); a.stop(); });
+
+    let lastItem = 0;
+    ctx.store.on('attention.added', (e) => {
+      const item = ctx.store.attention.get(String(e.data?.id ?? ''));
+      if (!item) return;
+      lastItem = Date.now();
+      a.added(item);
+    });
 
     ctx.provide('notifier', {
       async notify(n) {
-        batcher.markSent(n.thing);
-        await pusher.send(n);
+        // items are pushed by themselves: a message sent along with one would tell the same thing twice
+        if (Date.now() - lastItem < 2000) return;
+        a.note({ title: n.title, body: n.body, url: n.thing ? `/?focus=${encodeURIComponent(n.thing)}` : '/', tag: n.thing });
       },
-    });
-
-    ctx.store.on('attention.added', (e) => {
-      const kind = String(e.data?.kind ?? '');
-      if (!WORTH_A_PUSH.has(kind)) return;
-      const item = ctx.store.attention.get(String(e.data?.id ?? ''));
-      batcher.add({ id: String(e.data?.id ?? ''), kind, title: item?.title ?? e.text ?? 'Needs you', detail: item?.detail, thing: item?.thing ?? e.thing });
+      finished: (run) => a.finished(run),
     });
 
     // a device that was revoked or signed out must stop receiving notification titles
@@ -74,5 +88,8 @@ export default defineModule({
         return await pusher.send({ title: 'AtlasOS', body: 'Notifications work on this device.' });
       },
     });
+  },
+  ready() {
+    announcer?.schedule();
   },
 });

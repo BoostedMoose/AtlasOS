@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ROOT } from '../../kernel/config.ts';
+import { THINK_ROOM } from '../../kernel/services.ts';
 import type { AgentProvider } from '../../kernel/services.ts';
 import { LocalSession } from './agent.ts';
 import { commandEnv, detectShell, toolPaths } from './shell.ts';
@@ -23,10 +24,22 @@ function provider(ctx: ModuleContext, rg: string | undefined): AgentProvider {
   return {
     id: 'local',
     name: 'Local agent',
+    options: { think: true },
+    refuseModel(model) {
+      if (!model) return undefined;
+      const info = ctx.use('localModel')?.info?.();
+      if (info?.models?.includes(model) || info?.model === model) return undefined;
+      return `The local model server has only ${info?.models?.join(', ') || info?.model || 'no model'} loaded. Load another model there first.`;
+    },
+    async refuseImages(_images, model) {
+      const info = ctx.use('localModel')?.info?.();
+      const m = model && info?.models?.includes(model) ? model : info?.model ?? '';
+      return info?.imageModels?.includes(m) ? undefined : 'The local model takes no pictures. Choose another provider or remove the picture.';
+    },
     async available() {
       // the runtime adds the final period
       const no = (reason: string) => ({ ok: false, reason: reason.replace(/\.+$/, '') });
-      if (!ctx.config.value.providers.local.enabled) return no('The local provider is switched off in Settings (providers.local.enabled)');
+      if (!ctx.config.value.providers.local.enabled) return no('The local model is switched off (Settings → Models)');
       const model = ctx.use('localModel');
       if (!model) return no('The local model module is not loaded');
       if (!model.available()) return no(model.info?.().reason ?? 'The local model is not available (not running, or another app holds the GPU)');
@@ -47,6 +60,7 @@ function provider(ctx: ModuleContext, rg: string | undefined): AgentProvider {
         env: commandEnv(toolPaths(ROOT)),
         rg,
         log: ctx.log,
+        ...(run.think ? { maxOutput: 4096 + THINK_ROOM } : {}),
       });
       session.begin();
       return session.handle();

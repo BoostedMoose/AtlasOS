@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Json, Session } from '@atlas/protocol';
+import { SNOOZE_MS } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
@@ -50,12 +51,13 @@ function setup(ctx: ModuleContext) {
       try {
         const p = parse(readFileSync(file, 'utf8'), name.replace(/\.md$/, ''));
         cache.set(file, { mtime: st.mtimeMs, size: st.size, p });
+        store.clear(`proposal-file:${name}`);
       } catch (e) {
         cache.delete(file);
         const key = `${file}:${st.mtimeMs}`;
         if (!reported.has(key)) {
           reported.add(key);
-          store.notice('Proposals', `${file} could not be read (${(e as Error).message}). It is left out until the file is fixed.`);
+          store.notice(`Proposal ${name} could not be read`, `${file}: ${(e as Error).message}. It is left out until the file is fixed.`, projectThing(), { level: 3, key: `proposal-file:${name}` });
         }
       }
     }
@@ -90,13 +92,14 @@ function setup(ctx: ModuleContext) {
   }
 
   // ───────── attention: one item per suggestion batch, one per review ─────────
-  const mine = new Map<string, { proposal?: string; batch?: boolean }>();
+  interface Mine { item: string; proposal?: string; batch?: boolean }
+  const mine = new Map<string, Mine>();
   for (const a of store.attention.values()) {
     if (a.kind !== 'proposal') continue;
-    if (typeof a.data?.proposal === 'string') mine.set(a.id, { proposal: a.data.proposal });
-    else if (a.data?.batch) mine.set(a.id, { batch: true });
+    if (typeof a.data?.proposal === 'string') mine.set(a.id, { item: a.id, proposal: a.data.proposal });
+    else if (a.data?.batch) mine.set(a.id, { item: a.id, batch: true });
   }
-  function withdraw(match: (m: { proposal?: string; batch?: boolean }) => boolean) {
+  function withdraw(match: (m: Mine) => boolean) {
     for (const [id, m] of [...mine]) if (match(m)) { mine.delete(id); store.withdrawAttention(id); }
   }
   store.on('attention.resolved', (e) => {
@@ -105,6 +108,8 @@ function setup(ctx: ModuleContext) {
     mine.delete(id);
     if (e.data?.resolution === 'open') store.ui({ c: 'panel', panel: 'proposals' });
   });
+  // a finished build stays on the list until it is accepted, dismissed or built again
+  store.on('attention.opened', (e) => { if (mine.has(String(e.data?.id))) store.ui({ c: 'panel', panel: 'proposals' }); });
 
   // ───────── dependencies in worktrees ─────────
   const depsSource = () => [join(SELF, 'node_modules'), join(ROOT, 'node_modules')].find((d) => existsSync(join(d, 'typescript', 'package.json'))) ?? join(ROOT, 'node_modules');
@@ -197,7 +202,7 @@ function setup(ctx: ModuleContext) {
   function agentSummary(s: Session | undefined): string {
     if (!s) return '';
     const items = store.items(s.id);
-    const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && i.text?.trim());
+    const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && !i.parentItem && i.text?.trim());
     const err = [...items].reverse().find((i) => i.type === 'error' && i.text?.trim());
     return (last?.text ?? err?.text ?? '').trim().slice(0, 4000);
   }
@@ -250,7 +255,7 @@ function setup(ctx: ModuleContext) {
         const touched = Object.keys(before).filter((k) => before[k] !== after[k]);
         if (touched.length) {
           checks.push({ name: 'outside changes', command: 'compare before and after the checks', level: 'fail', seconds: 0, summary: `while the checks ran, this changed outside the worktree: ${touched.join(', ')}. Code from the branch may have done it. Look before you accept anything.` });
-          store.notice('A proposal\'s checks changed files outside its worktree', `While the checks of "${p.title}" ran, this changed: ${touched.join(', ')}. Code from the branch may have done it; look at these before you restart AtlasOS or accept the proposal.`, projectThing());
+          store.notice('A proposal\'s checks changed files outside its worktree', `While the checks of "${p.title}" ran, this changed: ${touched.join(', ')}. Code from the branch may have done it; look at these before you restart AtlasOS or accept the proposal.`, projectThing(), { level: 1, key: `proposal-touched:${p.id}` });
         }
       } finally {
         if (!unlinkInside(wt)) log.warn(`links in ${wt} could not all be removed`);
@@ -281,16 +286,15 @@ function setup(ctx: ModuleContext) {
     }
   }
 
-  function announce(p: Proposal, title: string, detail: string) {
-    withdraw((x) => x.proposal === p.id);
+  function announce(p: Proposal, title: string, detail: string, quiet = false) {
     dropMandateReview(p);
     const { item } = store.ask({
-      kind: 'proposal', title, detail, thing: projectThing(), session: p.session,
-      options: [{ id: 'open', label: 'Open', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain' }],
-      data: { proposal: p.id },
+      kind: 'proposal', title, detail, thing: projectThing(), session: p.session, key: `proposal:${p.id}`, level: 2,
+      options: [{ id: 'open', label: 'Open', style: 'primary', keep: true }, { id: 'later', label: 'Later', style: 'plain', snoozeMs: SNOOZE_MS }],
+      data: { proposal: p.id, ...(quiet ? { quiet: true } : {}) },
     });
-    mine.set(item.id, { proposal: p.id });
-    ctx.use('notifier')?.notify({ title: title.split(':')[0], body: p.title, thing: projectThing() }).catch(() => {});
+    withdraw((x) => x.proposal === p.id && x.item !== item.id);
+    mine.set(item.id, { proposal: p.id, item: item.id });
   }
 
   /** Remove the worktree (links first) and, if asked, the branch when it holds no commits. */
@@ -366,13 +370,14 @@ function setup(ctx: ModuleContext) {
     const own = p.kind !== 'improvement';
     const task = buildTask({ proposal: p, branch, base: baseNow, guide: guideText(), checkCommand: checkCommand(baseNow, own) });
     Object.assign(p, { attempt, provider, branch, base: baseNow, session: undefined, mandate: undefined, worktree: undefined, review: undefined, outcome: undefined });
+    withdraw((x) => x.proposal === p.id);
     step(p, 'building', 'owner', `provider ${provider}, branch ${branch}`);
     let session: Session;
     dispatching.add(p.id);
     try {
       session = await agents.dispatch({
         project: SELF, provider, task,
-        mandate: { scope: { project: SELF, branch, milestone: p.title.slice(0, 60) }, minutes, budget: provider === 'local' ? { kind: 'local-only' } : { kind: 'turns', amount: 80 } },
+        mandate: { quiet: true, scope: { project: SELF, branch, milestone: p.title.slice(0, 60) }, minutes, budget: provider === 'local' ? { kind: 'local-only' } : { kind: 'turns', amount: 80 } },
       }, 'owner');
     } catch (e) {
       const fresh = scan().find((x) => x.id === p.id) ?? p;
@@ -438,7 +443,7 @@ function setup(ctx: ModuleContext) {
       const modules = ((await ctx.call('modules.list', {}, { kind: 'system' })) ?? []) as unknown as { id: string; name: string; description?: string; ok: boolean }[];
       const failures = [
         ...[...store.attention.values()].filter((a) => a.kind === 'notice').map((a) => `${a.title}${a.detail ? `: ${a.detail}` : ''}`),
-        ...store.recentEvents(400).filter((e) => /fail|error/i.test(e.type) || /could not|failed/i.test(e.text ?? '')).slice(-15).map((e) => `${e.type}: ${e.text ?? ''}`),
+        ...store.recentEvents(400, undefined, true).filter((e) => /fail|error/i.test(e.type) || /could not|failed/i.test(e.text ?? '')).slice(-15).map((e) => `${e.type}: ${e.text ?? ''}`),
       ];
       let todos: string[] = [];
       if (ctx.actions.has('todo.list')) {
@@ -451,7 +456,7 @@ function setup(ctx: ModuleContext) {
         modules, actions: ctx.actions.list().map((a) => ({ name: a.name, module: a.module })), failures, todos, panels,
         proposals: all.map((p) => ({ title: p.title, status: p.status })),
       });
-      const raw = await lm.utility(prompt, { system: SUGGEST_SYSTEM, json: true, maxTokens: 1500 });
+      const raw = await lm.utility(prompt, { purpose: 'Suggest improvements to AtlasOS', system: SUGGEST_SYSTEM, json: true, maxTokens: 1500 });
       if (raw === null) throw new ActionError('The local model did not answer (it is not running, or another app holds the GPU). Try again later, or add an idea yourself.');
       const ideas = parseIdeas(raw, all.map((p) => p.title));
       const added: Proposal[] = [];
@@ -464,12 +469,12 @@ function setup(ctx: ModuleContext) {
       if (added.length) {
         withdraw((x) => !!x.batch);
         const { item } = store.ask({
-          kind: 'proposal', title: `${added.length} new idea${added.length === 1 ? '' : 's'} for AtlasOS`, thing: projectThing(),
+          kind: 'proposal', title: `${added.length} new idea${added.length === 1 ? '' : 's'} for AtlasOS`, thing: projectThing(), level: 3,
           detail: added.map((p) => `- ${p.title}`).join('\n'),
-          options: [{ id: 'open', label: 'Show', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain' }],
+          options: [{ id: 'open', label: 'Show', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain', snoozeMs: SNOOZE_MS }],
           data: { batch: true, proposals: added.map((p) => p.id) },
         });
-        mine.set(item.id, { batch: true });
+        mine.set(item.id, { item: item.id, batch: true });
       }
       return {
         added: added.map(toPublic) as unknown as Json,
@@ -618,6 +623,11 @@ function setup(ctx: ModuleContext) {
     ready() {
       for (const p of scan()) if (p.worktree && p.status !== 'building' && existsSync(p.worktree)) unlinkInside(p.worktree);
       releaseLinks();
+      // a finished build whose item was closed without a decision is still waiting for one
+      const listed = new Set([...mine.values()].map((x) => x.proposal));
+      for (const p of scan()) {
+        if (p.status === 'ready' && !listed.has(p.id)) announce(p, `Ready for review: ${p.title}`, `${p.review?.passed ? 'All checks passed' : 'Not all checks passed'}. Accept or dismiss it in Proposals.`, true);
+      }
       watchBuilds(true);
     },
   };

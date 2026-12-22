@@ -10,9 +10,11 @@
 // Positions are stable. A project place orders its plots once, when its grid is first laid out: what needs the
 // owner first, then running agents, then recent activity. The grid is remembered in a LayoutMemory; later a new
 // project takes the first free slot and a state change moves nothing. The order is derived again only when the
-// grid itself has to change (its column count moves by two or more) or with a fresh memory (a new page).
+// grid itself has to change (its column count moves by two or more). The memory outlives the page (index.ts keeps
+// it in the browser), so a reload or a restart of the server finds everything where it was.
 // The column counts are chosen so that the estate is about as wide as the free part of a desktop screen allows.
 import type { Relation, Thing } from '@atlas/protocol';
+import type { Crumb } from './api.ts';
 import { bytesOf, clamp, hashStr, lastOf, num, str } from './util.ts';
 
 export const PS = 120; // plot size, world units
@@ -196,11 +198,52 @@ export interface Scene {
   bounds: Rect;
 }
 
+/** ids kept in saved orders although they are gone (they find their place again); beyond that only what exists is saved */
+const KEEP_IDS = 5000;
+const SAVE_VERSION = 1;
+
 /** Remembers orders and slots between calls, so that the layout only ever grows. */
 export class LayoutMemory {
   private orders = new Map<string, { at: Map<string, number>; next: number }>();
   private grids = new Map<string, { cols: number; at: Map<string, number> }>();
+  /** not saved: it follows from the rest, and gaps left by what shrank would never close */
   private xs = new Map<string, number>();
+
+  /** The memory as text, for the next page. `live`: whether an id is on the map now. */
+  save(live: (id: string) => boolean): string {
+    let total = 0;
+    for (const o of this.orders.values()) total += o.at.size;
+    const orders: Record<string, string[]> = {};
+    for (const [key, o] of this.orders) {
+      const ids = [...o.at.keys()].filter((id) => total <= KEEP_IDS || live(id)).sort((a, b) => o.at.get(a)! - o.at.get(b)!);
+      if (ids.length) orders[key] = ids;
+    }
+    const grids: Record<string, { cols: number; at: Record<string, number> }> = {};
+    for (const [key, g] of this.grids) if (g.at.size) grids[key] = { cols: g.cols, at: Object.fromEntries(g.at) };
+    return JSON.stringify({ v: SAVE_VERSION, orders, grids });
+  }
+
+  /** From what save() wrote. Anything unreadable, or written by another version, gives an empty memory. */
+  static load(text: string | null | undefined): LayoutMemory {
+    const mem = new LayoutMemory();
+    try {
+      const v = JSON.parse(text ?? 'null') as { v: number; orders: Record<string, string[]>; grids: Record<string, { cols: number; at: Record<string, number> }> } | null;
+      if (v?.v !== SAVE_VERSION) return mem;
+      const orders: typeof mem.orders = new Map(), grids: typeof mem.grids = new Map();
+      for (const [key, ids] of Object.entries(v.orders)) {
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) return mem;
+        orders.set(key, { at: new Map(ids.map((id, i) => [id, i])), next: ids.length });
+      }
+      for (const [key, g] of Object.entries(v.grids)) {
+        const slots = Object.values(g.at);
+        if (!Number.isInteger(g.cols) || g.cols < 1 || new Set(slots).size !== slots.length || !slots.every((s) => Number.isInteger(s) && s >= 0)) return mem;
+        grids.set(key, { cols: g.cols, at: new Map(Object.entries(g.at)) });
+      }
+      mem.orders = orders;
+      mem.grids = grids;
+    } catch { /* an empty memory: the map is laid out as on the first visit */ }
+    return mem;
+  }
 
   /** ids in a stable order: first seen sorted by `cmp`, later arrivals appended. */
   order(key: string, ids: string[], cmp: (a: string, b: string) => number = cmpStr): string[] {
@@ -817,6 +860,69 @@ export function drawnAncestor(scene: Scene, id: string): string | null {
     cur = scene.things.get(cur)?.parent;
   }
   return null;
+}
+
+/** the level the map shows a thing at: estate → place / project → area → folder → file */
+export type Mode = 'estate' | 'machine' | 'drive' | 'place' | 'project' | 'folder' | 'file' | 'agent' | 'app';
+export interface Located {
+  mode: Mode;
+  m: MachineN | null;
+  d: DriveN | null;
+  q: PlaceN | null;
+  p: PlotN | null;
+  t: TileN | null;
+  /** folders (and the file) below the tile, outermost first */
+  chain: string[];
+  a: AgentN | null;
+  l: LandmarkN | null;
+}
+const NOWHERE: Located = { mode: 'estate', m: null, d: null, q: null, p: null, t: null, chain: [], a: null, l: null };
+
+/** where on the map a thing is shown and at which level; a thing that is not drawn takes its drawn ancestor's */
+export function locate(sc: Scene, id: string): Located | null {
+  const w = sc.where.get(id);
+  if (!w) {
+    const up = drawnAncestor(sc, id);
+    return !up || up === id ? null : locate(sc, up);
+  }
+  const base: Located = { ...NOWHERE, chain: [] };
+  switch (w.k) {
+    case 'machine': return { ...base, mode: 'machine', m: w.m };
+    case 'drive': return { ...base, mode: 'drive', d: w.d, m: w.d.machine };
+    case 'place': return { ...base, mode: 'place', q: w.q, m: w.q.machine };
+    case 'plot': return { ...base, mode: 'project', p: w.p, q: w.p.place, m: w.p.machine };
+    case 'tile': return { ...base, mode: 'folder', t: w.t, p: w.t.plot, q: w.t.place ?? w.t.plot!.place, m: (w.t.plot ?? { machine: w.t.place!.machine }).machine };
+    case 'kid': {
+      const th = sc.things.get(id)!;
+      const isFile = th.kind !== 'folder' && !(sc.children.get(id)?.length);
+      return { ...base, mode: isFile ? 'file' : 'folder', t: w.t, chain: w.chain, p: w.t.plot, q: w.t.place ?? w.t.plot!.place, m: (w.t.plot ?? { machine: w.t.place!.machine }).machine };
+    }
+    case 'agent': return { ...base, mode: 'agent', a: w.a, p: w.a.plot, q: w.a.plot?.place ?? null, m: w.a.machine };
+    case 'landmark': return { ...base, mode: 'app', l: w.l, m: w.l.machine };
+    case 'memory': case 'satellite':
+      return w.p ? { ...base, mode: 'project', p: w.p, q: w.p.place, m: w.p.machine } : { ...base, mode: 'machine', m: w.m };
+  }
+}
+
+/**
+ * the way to a selection, outermost first: machine › place › project › area › folders › file (and the agent or
+ * app, or the selected thing itself when the map shows it at its ancestor). Drives are left out: they are the
+ * outlines places sit in, not a level of their own; a selected drive still ends the trail.
+ */
+export function trailOf(sc: Scene, at: Located | null, id: string | null): Crumb[] {
+  const out: Crumb[] = [];
+  const add = (t: Thing | null | undefined) => { if (t && !out.some((c) => c.id === t.id)) out.push({ id: t.id, name: t.name, kind: t.kind }); };
+  if (at) {
+    add(at.m?.thing);
+    add(at.q?.thing);
+    add(at.p?.thing);
+    add(at.t?.thing);
+    for (const k of at.chain) add(sc.things.get(k));
+    add(at.a?.thing);
+    add(at.l?.thing);
+  }
+  if (id) add(sc.things.get(id));
+  return out;
 }
 
 /** where a drawn thing sits in the world (agents: their resting place; the renderer animates them) */

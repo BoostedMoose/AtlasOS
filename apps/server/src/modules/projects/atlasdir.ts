@@ -25,9 +25,24 @@ export interface AtlasLink {
   note?: string;
 }
 
+/** how agents start in this project when whoever starts them does not say */
+export interface AtlasAgent {
+  provider?: 'claude' | 'codex' | 'local';
+  model?: string;
+  effort?: string;
+  /** the owner's standing instructions for every agent in this project; go into the start context */
+  instructions?: string;
+}
+
+const PROVIDERS = ['claude', 'codex', 'local'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 /** `.atlas/atlas.json`. Keys this module does not use (metrics, apps, commands) are kept as they are. */
 export interface AtlasFile {
   name?: string;
+  /** further names the project goes by, e.g. "AtlasOS" for the folder spatialos */
+  aliases?: string[];
+  agent?: AtlasAgent;
   summary?: string;
   areas?: AtlasArea[];
   links?: AtlasLink[];
@@ -96,8 +111,37 @@ export function cleanAtlasFile(raw: unknown): { data: AtlasFile; problems: strin
       : null;
   data.links = list('links', link);
   data.dismissed = list('dismissed', link);
-  for (const k of ['areas', 'links', 'dismissed'] as const) if (data[k] === undefined) delete data[k];
+  if (raw.aliases !== undefined) {
+    const v = raw.aliases;
+    const ok = Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()) : [];
+    if (!Array.isArray(v) || ok.length !== v.length) problems.push('"aliases" must be a list of names');
+    data.aliases = ok.length ? [...new Set(ok)] : undefined;
+  }
+  if (raw.agent !== undefined) data.agent = cleanAgent(raw.agent, problems);
+  for (const k of ['areas', 'links', 'dismissed', 'aliases', 'agent'] as const) if (data[k] === undefined) delete data[k];
   return { data, problems };
+}
+
+function cleanAgent(v: unknown, problems: string[]): AtlasAgent | undefined {
+  if (!isObj(v)) { problems.push('"agent" must be an object: { provider?, model?, effort?, instructions? }'); return undefined; }
+  const out: AtlasAgent = {};
+  const text = (k: 'model' | 'instructions') => {
+    const x = v[k];
+    if (x === undefined) return;
+    if (typeof x === 'string' && x.trim()) out[k] = x.trim();
+    else problems.push(`"agent.${k}" must be text`);
+  };
+  if (v.provider !== undefined && v.provider !== 'auto') {
+    if (PROVIDERS.includes(String(v.provider))) out.provider = v.provider as AtlasAgent['provider'];
+    else problems.push(`"agent.provider" must be one of: ${PROVIDERS.join(', ')}`);
+  }
+  text('model');
+  if (v.effort !== undefined) {
+    if (EFFORTS.includes(String(v.effort))) out.effort = String(v.effort);
+    else problems.push(`"agent.effort" must be one of: ${EFFORTS.join(', ')}`);
+  }
+  text('instructions');
+  return Object.keys(out).length ? out : undefined;
 }
 
 export async function readAtlasFile(project: string, timeoutMs?: number): Promise<{ exists: boolean; data: AtlasFile; problems: string[] }> {

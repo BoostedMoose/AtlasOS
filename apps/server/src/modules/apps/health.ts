@@ -133,7 +133,7 @@ export function portOf(url: string): number | undefined {
 export function explain(name: string, p: Probe): string {
   let host = p.target;
   try { const u = new URL(p.target); host = u.host; } catch { /* keep */ }
-  if (p.code === 'BAD_URL') return `${name}: "${p.target}" is not a valid http:// or https:// address. Correct the URL in Settings.`;
+  if (p.code === 'BAD_URL') return `${name}: "${p.target}" is not a valid http:// or https:// address. Correct the URL in Settings → Apps.`;
   if (p.answered && p.status !== undefined) {
     if (p.status < 300) return `${name} answers at ${p.target}: HTTP ${p.status} in ${p.ms} ms. It is up.`;
     if (p.status < 400) return `${name} answers at ${p.target} with a redirect (HTTP ${p.status}) in ${p.ms} ms. It is up.`;

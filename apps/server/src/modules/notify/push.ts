@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as webpush from 'web-push';
 import type { Db } from '../../kernel/db.ts';
-import type { Note } from './batch.ts';
+import { HELD_TABLE } from './announce.ts';
+import type { Note } from './announce.ts';
+import { LIMITS_TABLE } from './limits.ts';
 
 export interface Subscription {
   endpoint: string;
@@ -15,12 +17,15 @@ export interface Vapid {
   privateKey: string;
 }
 
-export type SendFn = (sub: Subscription, payload: string) => Promise<unknown>;
+/** ttl: seconds the push service keeps the message for a device that is offline */
+export type SendFn = (sub: Subscription, payload: string, ttl: number) => Promise<unknown>;
 
 export const MIGRATIONS = [
   `CREATE TABLE push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT, created INTEGER NOT NULL)`,
   // the device (see access.devices) a subscription belongs to; it is dropped when that device is signed out
   `ALTER TABLE push_subs ADD COLUMN device TEXT`,
+  HELD_TABLE,
+  LIMITS_TABLE,
 ];
 
 export function loadVapid(dir: string): Vapid {
@@ -42,8 +47,6 @@ export function validSubscription(s: unknown): s is Subscription {
   return !!x && typeof x.endpoint === 'string' && /^https:\/\//.test(x.endpoint)
     && typeof x.keys?.p256dh === 'string' && typeof x.keys?.auth === 'string';
 }
-
-export const urlFor = (thing?: string) => (thing ? `/?focus=${encodeURIComponent(thing)}` : '/');
 
 export class Pusher {
   private db: Db;
@@ -81,10 +84,10 @@ export class Pusher {
     const subs = this.list();
     const out = { sent: 0, removed: 0, failed: 0 };
     if (!subs.length) return out;
-    const payload = JSON.stringify({ title: n.title, body: n.body ?? '', thing: n.thing ?? null, url: urlFor(n.thing), tag: n.thing ?? 'atlas' });
+    const payload = JSON.stringify({ title: n.title, body: n.body ?? '', url: n.url ?? '/', tag: n.tag ?? 'atlas' });
     await Promise.all(subs.map(async (sub) => {
       try {
-        await this.sendOne(sub, payload);
+        await this.sendOne(sub, payload, n.ttl ?? 3600);
         out.sent++;
       } catch (e) {
         const status = (e as { statusCode?: number }).statusCode;

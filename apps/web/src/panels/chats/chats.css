@@ -1,0 +1,65 @@
+/* The Chats workspace: list and conversation side by side where there is room, else one after the other. */
+.chatsbox { container: chats / inline-size; height: 100%; }
+.chats { height: 100%; display: flex; min-height: 0; }
+.clist { width: 300px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--l1); }
+.conv { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.conv > .empty { padding: 16px; }
+.ctools { display: grid; gap: 8px; padding: 12px 12px 10px; flex: none; }
+.ctools .acts { flex-wrap: nowrap; }
+.ctools .acts .btn { flex: 1; }
+.ctools .seg { display: flex; flex-wrap: nowrap; }
+.ctools .seg button { flex: 1; justify-content: center; padding: 0 5px; white-space: nowrap; }
+.crows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; scrollbar-width: thin; scrollbar-color: var(--l2) transparent; overscroll-behavior: contain; }
+.crows > .empty { padding: 10px 8px; }
+.crow { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 1px 8px; align-items: baseline; width: 100%; padding: 6px 8px; border-radius: 9px; }
+.crow:hover { background: var(--c2); }
+.crow.on { background: var(--tealS); }
+.crow .k { color: var(--mu); align-self: center; display: grid; place-items: center; }
+.crow .k.ok { color: var(--tealT); } .crow .k.warn { color: var(--warn); } .crow .k.bad { color: var(--bad); }
+.crow .n { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crow .e { font-size: 11px; color: var(--mu); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.crow .e.tt { color: var(--tealT); } .crow .e.warn { color: var(--warn); font-weight: 600; } .crow .e.bad { color: var(--bad); }
+.crow .d { grid-column: 2 / 4; font-size: 11.5px; color: var(--mu); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cgroup { padding: 12px 8px 4px; font-size: 10px; }
+.chint { font-size: 12px; color: var(--mu); padding: 2px 8px 8px; }
+
+.chead { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 6px 10px 6px 16px; border-bottom: 1px solid var(--l1); flex: none; }
+.chead .tolist { display: none; margin-left: -10px; }
+.chead .cmark { color: var(--tealT); display: grid; place-items: center; flex: none; }
+.chead .ctitle { min-width: 0; flex: 1; }
+.chead .t { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chead .t .inp { height: 28px; font-weight: 600; }
+.chead .tedit { max-width: 100%; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 6px; }
+.chead .tedit:hover { color: var(--tealT); }
+.chead .m { font-size: 12px; color: var(--mu); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chead .cacts { display: flex; align-items: center; gap: 2px; flex: none; }
+.chead .ib { width: 32px; height: 32px; }
+
+/* no scroll anchoring: following the newest entry is up to scroll.ts alone */
+.convscroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--l2) transparent; overscroll-behavior: contain; overflow-anchor: none; }
+.convcol { max-width: 800px; min-height: 100%; margin: 0 auto; padding: 14px 20px 0; display: flex; flex-direction: column; }
+.convcol .msgs { overflow: visible; flex: none; padding: 0 0 12px; gap: 14px; }
+.convcol .md, .convcol .msg.me { font-size: 14px; }
+.convcol .reason .md { font-size: 13px; }
+.convcol .steps { margin-bottom: 8px; }
+.convcol .viewonly { margin: auto 0 14px; }
+.convcol .runbar { margin-top: auto; padding: 8px 0 14px; border-top: 0; background: var(--c1); }
+.convcol .runbar .viewonly { margin: 0 0 8px; }
+.convcol .corethread-tab { flex: 1; }
+.convcol .instr { margin: 0 0 8px; }
+.convcol .instr .acts { margin-top: 6px; }
+.newchat .hello { margin: auto 0 14px; }
+.newchat .runbar { margin: 0 0 auto; }
+.jobtext { font: 12px/1.55 var(--mono); color: var(--tx2); background: var(--page); border: 1px solid var(--l1); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
+
+@container chats (max-width: 719px) {
+  .clist { width: 100%; border-right: 0; }
+  .chead .tolist { display: grid; }
+  .convcol { padding: 12px 14px 0; }
+  .chats[data-view=list] .conv { display: none; }
+  .chats[data-view=conversation] .clist { display: none; }
+}
+.phone .chead .ib { width: 44px; height: 44px; }
+.phone .crow { padding: 9px 8px; min-height: 52px; }
+.phone .convcol .runbar { padding-bottom: 10px; }
+.phone .chead { padding-left: 14px; }

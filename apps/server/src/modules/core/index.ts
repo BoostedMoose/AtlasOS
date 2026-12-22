@@ -1,42 +1,96 @@
 // Core: the resident agent. A standing conversation with the owner on the local model (or on Claude while
 // the local model cannot answer, when the settings allow it); its tools are the server's actions (audience
 // core), every call is shown as a CoreMessage and the map follows.
-import type { CoreMessage, Json } from '@atlas/protocol';
+import type { Attachment, AttentionItem, CoreMessage, Json } from '@atlas/protocol';
+import { compareAttention, isQuiet, needsYou } from '@atlas/protocol';
+import { ActionError } from '../../kernel/actions.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { newId, slug } from '../../kernel/store.ts';
+import { THINK_ROOM } from '../../kernel/services.ts';
 import type { ChatMessage, ChatResult, ChatTool, LocalModel } from '../../kernel/services.ts';
-import { digest, guessLanguage, languageName, systemPrompt } from './prompt.ts';
+import { claudeRefuses } from '../attachments/image.ts';
+import { IMAGE_TOKENS } from '../attachments/render.ts';
+import { createGuests } from './guests.ts';
+import { digest, guessLanguage, languageName, systemPrompt, wantsWeb } from './prompt.ts';
 import { estimateTokens, toolFor, ToolNames, trimResult } from './tools.ts';
 
 /** model calls per owner message */
 const MAX_STEPS = 8;
 const RESULT_CHARS = 5000;
 const MAX_OUTPUT = 1200;
+/** on Claude a step may be longer: a cut-off step loses the whole task it was writing for an agent */
+const MAX_OUTPUT_CLAUDE = 4000;
 const STREAM_EVERY_MS = 120;
 /** history above this is summarised, even when the context would hold more: long prompts slow every turn */
 const HISTORY_CAP_TOKENS = 8000;
+/** the conversation is read ahead again after this long, to stay in the model's cache */
+const AHEAD_AGAIN_MS = 10 * 60_000;
 /** room kept free for the digest, the owner's message, this run's tool results and the answer */
 const RESERVE_TOKENS = 8000;
 
 /** context assumed for Claude when budgeting history (the history cap is far below it anyway) */
 const CLAUDE_CONTEXT_TOKENS = 200_000;
+/** text of attached files in one message to Core */
+const FILE_CHARS: Record<Via, number> = { local: 13_000, claude: 40_000 };
 
 type Via = 'local' | 'claude';
 interface Turn { seq: number; msg: ChatMessage }
 interface Toolset { key: string; tools: ChatTool[]; names: ToolNames; knowledge: boolean; system: string; systemClaude: string; fixedTokens: number }
 /** why the local model cannot answer now */
-type LocalDown = { kind: 'missing' } | { kind: 'gpu'; app: string } | { kind: 'off' } | { kind: 'down'; where: string; detail: string };
+type LocalDown = { kind: 'missing' } | { kind: 'asleep'; by?: string } | { kind: 'gpu'; app: string } | { kind: 'off' } | { kind: 'down'; where: string; detail: string };
 type Route = { via: 'local' } | { via: 'claude'; configured: boolean; down?: LocalDown } | { via: 'none'; text: string };
 
+/** The run or chat an action started or wrote to, so the owner can open it from Core's message. */
+export function openedBy(action: string, args: Record<string, Json>, result?: Json): { session?: string; chat?: string } | undefined {
+  if (!['agent.dispatch', 'agent.send', 'chat.create', 'chat.send'].includes(action)) return undefined;
+  const r = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  if (action.startsWith('agent.')) { const session = text(r.session) ?? text(args.session); return session ? { session } : undefined; }
+  const chat = action === 'chat.create' ? text(r.id) : text(args.chat);
+  return chat ? { chat } : undefined;
+}
+
+// approvals are left out: the toast and the push announce them, and they come many at a time
 const ATTENTION_LABEL: Record<string, [string, string]> = {
-  permission: ['Freigabe nötig', 'Approval needed'],
   question: ['Frage', 'Question'],
   review: ['Zur Durchsicht', 'Ready for review'],
   decision: ['Entscheidung', 'Decision'],
   reminder: ['Erinnerung', 'Reminder'],
   proposal: ['Vorschlag', 'Proposal'],
+  // only what fails now, see the proactive line
+  notice: ['Achtung', 'Attention'],
 };
+/** items that come up together are said in one notice; tests shorten the wait */
+export const timing = { noticeMs: 4000, /** after an answer, before the conversation is read ahead for the next message */ aheadMs: 1500 };
+const NEWS_ITEMS = 5;
+const NEWS_LABEL: Record<string, string> = { permission: 'approval' };
+
+/** What came up for the owner since Core last looked, for its next turn: most urgent first, short, capped. */
+export function newsSince(items: AttentionItem[], since: number): string {
+  const fresh = items.filter((a) => a.createdAt > since && needsYou(a) && !isQuiet(a)).sort(compareAttention);
+  if (!fresh.length) return '';
+  const cut = (s: string) => (s.length > 90 ? `${s.slice(0, 89)}…` : s);
+  const lines = fresh.slice(0, NEWS_ITEMS).map((a) => `- [${NEWS_LABEL[a.kind] ?? a.kind}] ${cut(a.title)}${a.session ? ` (session ${a.session})` : ''}`);
+  if (fresh.length > NEWS_ITEMS) lines.push(`- … and ${fresh.length - NEWS_ITEMS} more`);
+  return `New for the owner since your last answer (already shown to them; mention only if it matters now):\n${lines.join('\n')}`;
+}
+
+/** Notice text for items that came up together; the same matter twice is said once. */
+export function noticeText(items: AttentionItem[], de: boolean): string {
+  const lbl = (k: string) => ATTENTION_LABEL[k]?.[de ? 0 : 1] ?? k;
+  const merged = new Map<string, { a: AttentionItem; n: number }>();
+  for (const a of items) {
+    const k = `${a.kind}\n${a.title}`;
+    const m = merged.get(k);
+    if (m) m.n++;
+    else merged.set(k, { a, n: 1 });
+  }
+  const list = [...merged.values()];
+  const one = ({ a, n }: { a: AttentionItem; n: number }) => `${a.title}${n > 1 ? ` (${n}×)` : ''}`;
+  if (list.length === 1) return `${lbl(list[0]!.a.kind)}: ${one(list[0]!)}`;
+  return `${de ? `${list.length} neue Punkte für dich` : `${list.length} new items for you`}: ${list.slice(0, 4).map((x) => `${lbl(x.a.kind)} – ${one(x)}`).join('; ')}${list.length > 4 ? ' …' : ''}`;
+}
 
 function createCore(ctx: ModuleContext) {
   const { db, store } = ctx;
@@ -64,16 +118,25 @@ function createCore(ctx: ModuleContext) {
     let last = 0;
     let timer: NodeJS.Timeout | undefined;
     const flush = () => { clearTimeout(timer); timer = undefined; last = Date.now(); if (msg) store.core({ ...msg }); };
+    const start = () => msg ??= { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false, via };
+    const show = () => {
+      if (!msg?.text.trim() && !msg?.reasoning?.trim()) return;
+      if (Date.now() - last >= STREAM_EVERY_MS) flush();
+      else timer ??= setTimeout(flush, STREAM_EVERY_MS);
+    };
     return {
       delta(t: string) {
-        msg ??= { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false, via };
-        msg.text += t;
-        if (!msg.text.trim()) return;
-        if (Date.now() - last >= STREAM_EVERY_MS) flush();
-        else timer ??= setTimeout(flush, STREAM_EVERY_MS);
+        start().text += t;
+        show();
+      },
+      thinking(t: string) {
+        const m = start();
+        m.reasoning = (m.reasoning ?? '') + t;
+        show();
       },
       finish(text?: string) {
         clearTimeout(timer);
+        timer = undefined;
         if (text !== undefined) {
           if (!msg && text.trim()) msg = { id: newId('cm'), role: 'core', text: '', ts: Date.now(), done: false, via };
           if (msg) msg.text = text;
@@ -81,7 +144,8 @@ function createCore(ctx: ModuleContext) {
         if (!msg) return;
         msg.text = msg.text.trim();
         msg.done = true;
-        if (msg.text) post(msg);
+        if (msg.reasoning !== undefined) msg.reasoning = msg.reasoning.trim() || undefined;
+        if (msg.text || msg.reasoning) post(msg);
         else store.core({ ...msg, text: '' });
         msg = undefined;
       },
@@ -98,7 +162,7 @@ function createCore(ctx: ModuleContext) {
   const getSummary = () => db.get<{ value: string }>("SELECT value FROM core_state WHERE key = 'summary'")?.value ?? '';
   const setSummary = (v: string) => db.run("INSERT INTO core_state (key, value) VALUES ('summary', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", v);
 
-  const turnTokens = (t: Turn) => estimateTokens(t.msg.content + JSON.stringify(t.msg.tool_calls ?? '')) + 6;
+  const turnTokens = (t: Turn) => estimateTokens(t.msg.content + JSON.stringify(t.msg.tool_calls ?? '')) + (t.msg.images?.length ?? 0) * IMAGE_TOKENS + 6;
 
   function render(turns: Turn[]): string {
     return turns.map(({ msg }) => {
@@ -110,10 +174,10 @@ function createCore(ctx: ModuleContext) {
   }
 
   /** Keep the history within budget: older turns are summarised (by a utility job) and removed. */
-  async function compact(lm: LocalModel, budget: number, force = false, onClaude = false) {
+  async function compact(lm: LocalModel, budget: number, force = false, onClaude = false, limit = budget) {
     const turns = loadTurns();
     const total = turns.reduce((s, t) => s + turnTokens(t), 0);
-    if (!force && total <= budget) return;
+    if (!force && total <= limit) return;
     const keepBudget = Math.floor(budget * (force ? 0.35 : 0.6));
     let kept = 0;
     let cut = turns.length;
@@ -129,6 +193,7 @@ function createCore(ctx: ModuleContext) {
     const summary = await lm.utility(
       `${previous ? `Summary so far:\n${previous}\n\n` : ''}Conversation to add:\n${render(old).slice(-24000)}\n\nWrite the updated summary.`,
       {
+        purpose: 'Summarise the older part of the conversation with Core',
         system: 'You summarise the earlier part of a conversation between the owner and Core, the assistant of the AtlasOS control center. At most 10 short bullet points. Keep what may matter later: what the owner asked for and prefers, what was done (actions, session ids, projects, times), open questions. No preamble.',
         maxTokens: 500,
         // while Core itself runs on Claude, its summary may too
@@ -152,7 +217,7 @@ function createCore(ctx: ModuleContext) {
       .filter((a) => !a.name.startsWith('core.'))
       .filter((a) => !(knowledgeService && !knowledgeUp && a.name.startsWith('knowledge.')));
     const own = knowledgeUp ? ['knowledge.search', 'knowledge.read'].filter((n) => !ctx.actions.has(n)) : [];
-    const key = JSON.stringify([infos.map((a) => `${a.name}${a.audience === 'owner' ? ':' + ctx.actions.grant(a.name) : ''}`), own, ctx.config.value.core.language]);
+    const key = JSON.stringify([infos.map((a) => (a.audience === 'owner' ? [a, ctx.actions.grant(a.name)] : a.name)), own, ctx.config.value.core.language]);
     if (toolset?.key === key) return toolset;
     const names = new ToolNames([...infos.map((a) => a.name), ...own]);
     const list: ChatTool[] = infos.map((a) => toolFor(a, names.tool(a.name)!));
@@ -171,8 +236,9 @@ function createCore(ctx: ModuleContext) {
     list.sort((a, b) => a.function.name.localeCompare(b.function.name));
     const knowledge = list.some((t) => names.action(t.function.name) === 'knowledge.search');
     const handed = infos.filter((a) => a.audience === 'owner').map((a) => ({ name: a.name, grant: ctx.actions.grant(a.name) ?? 'ask' }));
-    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, handed });
-    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, timeZone, engine: 'claude', handed });
+    const web = infos.some((a) => a.name === 'web.search');
+    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, handed });
+    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, engine: 'claude', handed });
     const fixedTokens = estimateTokens(system + JSON.stringify(list));
     toolset = { key, tools: list, names, knowledge, system, systemClaude, fixedTokens };
     ctx.log.info(`${list.length} tools, about ${estimateTokens(JSON.stringify(list))} tokens for the tool list, ${estimateTokens(system)} for the system prompt`);
@@ -185,9 +251,16 @@ function createCore(ctx: ModuleContext) {
     return `There is no tool named "${tool}". Use one of the tools you were given.`;
   }
 
-  async function execute(action: string, args: Record<string, Json>): Promise<{ ok: boolean; result?: Json; error?: string }> {
+  /** whether text from the web is part of what the model reads now, and whether it came with this request */
+  function readsWeb(): 'now' | 'earlier' | undefined {
+    const turns = loadTurns();
+    const at = turns.findLastIndex((t) => t.msg.tool_calls?.some((c) => /^web[_.]/.test(c.function.name)));
+    return at < 0 ? undefined : at > turns.findLastIndex((t) => t.msg.role === 'user') ? 'now' : 'earlier';
+  }
+
+  async function execute(action: string, args: Record<string, Json>, web = false): Promise<{ ok: boolean; result?: Json; error?: string }> {
     try {
-      if (ctx.actions.has(action)) return { ok: true, result: await ctx.actions.call(action, args, { kind: 'core' }) };
+      if (ctx.actions.has(action)) return { ok: true, result: await ctx.actions.call(action, args, { kind: 'core', web: web ? 'now' : readsWeb() }) };
       const k = ctx.use('knowledge');
       if (k && action === 'knowledge.search') return { ok: true, result: await k.search(String(args.query ?? ''), Number(args.limit) || 5) };
       if (k && action === 'knowledge.read') return { ok: true, result: await k.read(String(args.ref ?? ''), Number(args.maxChars) || 4000) };
@@ -226,6 +299,7 @@ function createCore(ctx: ModuleContext) {
   function localDown(lm: LocalModel | undefined): LocalDown {
     if (!lm) return { kind: 'missing' };
     const info = lm.info?.();
+    if (info?.asleep) return { kind: 'asleep', by: info.asleep.why === 'gpu' ? info.asleep.by ?? '' : undefined };
     const holder = ctx.use('supervisor')?.gpuHolder();
     if (info?.up && holder && /holds the GPU/.test(info.reason ?? '')) return { kind: 'gpu', app: store.things.get(holder)?.name ?? holder.replace(/^app:/, '') };
     if (!ctx.config.value.providers.local.enabled) return { kind: 'off' };
@@ -238,22 +312,26 @@ function createCore(ctx: ModuleContext) {
     const d = localDown(lm);
     const local = d.kind === 'missing'
       ? say('Core ist nicht verfügbar: das Modul für das lokale Modell ist nicht geladen.', 'Core is unavailable: the local model module is not loaded.')
+      : d.kind === 'asleep'
+        ? d.by !== undefined
+          ? say(`Core schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt, und wacht danach von selbst auf.`, `Core is asleep while ${d.by || 'another program'} uses the GPU, and wakes up by itself afterwards.`)
+          : say('Core schläft. „Aufwecken“ über der Unterhaltung holt mich zurück.', 'Core is asleep. "Wake" above the conversation brings me back.')
       : d.kind === 'gpu'
         ? say(`Core ist gerade nicht verfügbar, weil ${d.app} die GPU belegt; sobald ${d.app} beendet ist, bin ich wieder da.`, `Core is unavailable while ${d.app} holds the GPU; once ${d.app} is stopped I am back.`)
         : d.kind === 'off'
-          ? say('Core ist nicht verfügbar: das lokale Modell ist in den Einstellungen ausgeschaltet (Providers → Local).', 'Core is unavailable: the local model is switched off in the settings (Providers → Local).')
+          ? say('Core ist nicht verfügbar: das lokale Modell ist ausgeschaltet (Einstellungen → Models).', 'Core is unavailable: the local model is switched off (Settings → Models).')
           : say(
-            `Core ist nicht verfügbar: das lokale Modell unter ${d.where} antwortet nicht${d.detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Local prüft es.`,
-            `Core is unavailable: the local model at ${d.where} does not answer${d.detail}. As soon as it runs again I am back; "Test" in Settings → Local checks it.`,
+            `Core ist nicht verfügbar: das lokale Modell unter ${d.where} antwortet nicht${d.detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Models prüft es.`,
+            `Core is unavailable: the local model at ${d.where} does not answer${d.detail}. As soon as it runs again I am back; "Test" in Settings → Models checks it.`,
           );
     const why = !claude
       ? ''
       : claude.offline
         ? say(' Claude kann nicht einspringen: es gibt keine Netzverbindung.', ' Claude cannot stand in: there is no network connection.')
         : !ctx.config.value.providers.claude.enabled
-          ? say(' Claude kann nicht einspringen: es ist in den Einstellungen ausgeschaltet (Providers → Claude).', ' Claude cannot stand in: it is switched off in the settings (Providers → Claude).')
+          ? say(' Claude kann nicht einspringen: es ist ausgeschaltet (Einstellungen → Models).', ' Claude cannot stand in: it is switched off (Settings → Models).')
           : /not found/i.test(claude.reason ?? '')
-            ? say(' Claude kann nicht einspringen: Claude Code wurde nicht gefunden (Einstellungen → Providers → Claude).', ' Claude cannot stand in: Claude Code was not found (Settings → Providers → Claude).')
+            ? say(' Claude kann nicht einspringen: Claude Code wurde nicht gefunden (Einstellungen → Models).', ' Claude cannot stand in: Claude Code was not found (Settings → Models).')
             : claude.reason ? say(` Claude kann nicht einspringen: ${claude.reason}`, ` Claude cannot stand in: ${claude.reason}`) : '';
     return `${local}${why} ${say('Die Oberfläche funktioniert weiter von Hand.', 'The interface still works by hand.')}`;
   }
@@ -289,6 +367,10 @@ function createCore(ctx: ModuleContext) {
     const d = r.down;
     const text = r.configured
       ? say(`Core läuft auf Claude (${model}), wie in den Einstellungen gewählt.`, `Core runs on Claude (${model}), as chosen in the settings.`)
+      : d?.kind === 'asleep'
+        ? d.by !== undefined
+          ? say(`Core läuft jetzt auf Claude (${model}): das lokale Modell schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt.`, `Core now runs on Claude (${model}): the local model sleeps while ${d.by || 'another program'} uses the GPU.`)
+          : say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell schläft.`, `Core now runs on Claude (${model}) because the local model is asleep.`)
       : d?.kind === 'gpu'
         ? say(`Core läuft jetzt auf Claude (${model}), weil ${d.app} die GPU belegt.`, `Core now runs on Claude (${model}) because ${d.app} holds the GPU.`)
         : d?.kind === 'off'
@@ -311,6 +393,14 @@ function createCore(ctx: ModuleContext) {
     });
   }
 
+  /** attention since the last live state Core was given (none the first time: the digest lists what is open) */
+  function news(): string {
+    const at = Date.now();
+    const seen = Number(db.get<{ value: string }>("SELECT value FROM core_state WHERE key = 'seen'")?.value) || 0;
+    db.run("INSERT INTO core_state (key, value) VALUES ('seen', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(at));
+    return seen ? newsSince([...store.attention.values()], seen) : '';
+  }
+
   let todoCache: { text: string; project?: string | null }[] | undefined;
   let reminderCache: { text: string; when: string }[] | undefined;
   async function refreshLists() {
@@ -328,7 +418,27 @@ function createCore(ctx: ModuleContext) {
     }
   }
 
-  async function run(text: string, gen: number) {
+  /** Core's local model takes pictures (Claude always does) */
+  const localSees = (lm: LocalModel) => { const i = lm.info?.(); return !!i?.imageModels?.includes(i.model); };
+
+  /** The conversation as the model gets it; `now` is what the owner's latest message becomes. */
+  function conversation(system: string, sees: boolean, now?: { seq: number; msg: ChatMessage }): ChatMessage[] {
+    const summary = getSummary();
+    const msgs: ChatMessage[] = [{ role: 'system', content: system }];
+    if (summary) msgs.push({ role: 'user', content: `(Summary of our earlier conversation)\n${summary}` }, { role: 'assistant', content: say('Verstanden.', 'Understood.') });
+    for (const t of loadTurns()) {
+      if (t.seq === now?.seq) msgs.push(now.msg);
+      else if (t.msg.images && !sees) msgs.push({ role: 'user', content: `${t.msg.content}\n[The pictures of this message are left out: this model takes none.]` });
+      else msgs.push(t.msg);
+    }
+    return msgs;
+  }
+
+  /** tokens the history may take */
+  const historyBudget = (contextTokens: number, fixedTokens: number, thinkRoom: number) => Math.max(1500, Math.min(HISTORY_CAP_TOKENS, contextTokens - fixedTokens - RESERVE_TOKENS - thinkRoom));
+
+  async function run(owner: CoreMessage, gen: number) {
+    const text = owner.text;
     if (gen !== generation) return;
     const lm = ctx.use('localModel');
     const abort = new AbortController();
@@ -349,25 +459,30 @@ function createCore(ctx: ModuleContext) {
     try {
       const ts = tools();
       const contextTokens = onClaude ? CLAUDE_CONTEXT_TOKENS : lm.info?.().contextTokens ?? ctx.config.value.providers.local.contextTokens;
-      const budget = Math.max(1500, Math.min(HISTORY_CAP_TOKENS, contextTokens - ts.fixedTokens - RESERVE_TOKENS));
+      let think = !!ctx.config.value.core.think;
+      // on Claude the room for reasoning is added by claudeChat
+      const thinkRoom = think && !onClaude ? THINK_ROOM : 0;
+      const budget = historyBudget(contextTokens, ts.fixedTokens, thinkRoom);
+      // what is being read ahead is needed now: waiting for it is faster than reading it a second time beside it
+      if (!onClaude && reading) await Promise.race([reading, new Promise<void>((r) => abort.signal.addEventListener('abort', () => r(), { once: true }))]);
       await compact(lm, budget, false, onClaude);
       await refreshLists();
-      const userSeq = addTurn({ role: 'user', content: text });
-      const live = buildDigest();
+      const sees = onClaude || localSees(lm);
+      const files = owner.attachments?.length
+        ? ctx.use('attachments')?.render(owner.attachments, { maxChars: FILE_CHARS[via], images: sees, model: via === 'claude' ? 'Claude' : 'the local model' }) : undefined;
+      if (files && JSON.stringify(files.attachments) !== JSON.stringify(owner.attachments)) post({ ...owner, attachments: files.attachments });
+      const said = [text || '(no text, only the attached files)', files?.text].filter(Boolean).join('\n\n');
+      const pictures = files?.images.length ? { images: files.images } : {};
+      const userSeq = addTurn({ role: 'user', content: files ? said : text, ...pictures });
+      const live = [buildDigest(), news()].filter(Boolean).join('\n\n');
       const lang = guessLanguage(text);
+      // said again right at the question: far above, in the system prompt, a local model overlooks it
+      const hint = ts.names.tool('web.search') && wantsWeb(text) ? '\n(If this is about the world outside this computer, call web_search before you answer. Do not answer from memory.)' : '';
       const replyIn = lang ? ` — reply in ${languageName(lang)}` : '';
       const done = new Map<string, string>();
       let retried = false;
 
-      const messages = (): ChatMessage[] => {
-        const summary = getSummary();
-        const msgs: ChatMessage[] = [{ role: 'system', content: onClaude ? ts.systemClaude : ts.system }];
-        if (summary) msgs.push({ role: 'user', content: `(Summary of our earlier conversation)\n${summary}` }, { role: 'assistant', content: say('Verstanden.', 'Understood.') });
-        for (const t of loadTurns()) {
-          msgs.push(t.seq === userSeq ? { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${text}` } : t.msg);
-        }
-        return msgs;
-      };
+      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${hint}`, ...pictures } });
 
       for (let step = 0; ; step++) {
         if (abort.signal.aborted) break;
@@ -377,8 +492,9 @@ function createCore(ctx: ModuleContext) {
           const msgs = messages();
           if (last) msgs.push({ role: 'user', content: say('(Keine weiteren Werkzeuge. Sag kurz, was du getan hast und was offen ist.)', '(No more tools. Say briefly what you did and what is still open.)') });
           res = await chat({
-            messages: msgs, tools: last ? undefined : ts.tools, maxTokens: MAX_OUTPUT, temperature: 0.3, think: false,
+            messages: msgs, tools: last ? undefined : ts.tools, maxTokens: (onClaude ? MAX_OUTPUT_CLAUDE : MAX_OUTPUT) + (think ? thinkRoom : 0), temperature: 0.3, think,
             signal: abort.signal, onDelta: (d) => out.delta(d), purpose: 'core',
+            ...(think ? { onThinking: (d: string) => out.thinking(d) } : {}),
           });
         } catch (e) {
           const err = e as Error & { code?: string };
@@ -393,6 +509,13 @@ function createCore(ctx: ModuleContext) {
         }
 
         ctx.log.info(`step ${step + 1} (${via}): ${res.usage.promptTokens} prompt tokens (${res.usage.cachedTokens ?? '?'} cached), ${res.usage.completionTokens} written, ${res.seconds ?? '?'} s${res.toolCalls.length ? `, calls ${res.toolCalls.map((c) => c.name).join(' ')}` : ''}`);
+        if (think && res.finishReason === 'length' && !res.content.trim()) {
+          // the reasoning used up the output: keep it, and answer without
+          think = false;
+          out.finish('');
+          step--;
+          continue;
+        }
         const calls = last ? [] : res.toolCalls;
         const content = res.content + (res.finishReason === 'length' && !calls.length ? ' …' : '');
         out.finish(content);
@@ -419,9 +542,15 @@ function createCore(ctx: ModuleContext) {
               content = JSON.stringify({ note: 'You already made this exact call in this turn; its result is below. Do not repeat it.', result: done.get(key)! });
             } else {
               const msg: CoreMessage = { id: newId('cm'), role: 'action', text: label(action, call.arguments), ts: Date.now(), done: false, via, action: { name: action, params: call.arguments } };
-              store.core(msg);
-              const r = await execute(action, call.arguments);
-              post({ ...msg, done: true, action: { ...msg.action!, ok: r.ok }, text: r.ok ? msg.text : `${msg.text} — ${r.error}` });
+              // Core waits for the answer in a chat: the owner can open it while it is written
+              const early = action === 'chat.send' ? openedBy(action, call.arguments) : undefined;
+              store.core(early ? { ...msg, action: { ...msg.action!, opened: early } } : msg);
+              const halt = () => { void ctx.actions.call('chat.stop', { chat: call.arguments.chat ?? '' }, { kind: 'core' }).catch(() => {}); };
+              if (action === 'chat.send') abort.signal.addEventListener('abort', halt, { once: true });
+              const r = await execute(action, call.arguments, calls.some((c) => /^web[_.]/.test(c.name)));
+              abort.signal.removeEventListener('abort', halt);
+              const opened = r.ok ? openedBy(action, call.arguments, r.result) : undefined;
+              post({ ...msg, done: true, action: { ...msg.action!, ok: r.ok, ...(opened ? { opened } : {}) }, text: r.ok ? msg.text : `${msg.text} — ${r.error}` });
               if (r.ok) follow(action, call.arguments, r.result);
               content = r.ok ? trimResult(r.result as Json, RESULT_CHARS) : JSON.stringify({ error: r.error });
               done.set(key, content);
@@ -462,9 +591,28 @@ function createCore(ctx: ModuleContext) {
     }
   }
 
-  function enqueue(text: string) {
+  // busy from the owner's message until the last answer in the queue is done, so the browser need not guess
+  let queued = 0;
+  let running = false;
+  const busy = () => running || queued > 0;
+  const tell = () => store.setCoreState({ busy: busy(), queued });
+
+  function enqueue(owner: CoreMessage) {
     const gen = generation;
-    chain = chain.then(() => run(text, gen)).catch((e) => ctx.log.error('core run failed', e));
+    queued++;
+    tell();
+    chain = chain.then(async () => {
+      queued--;
+      running = true;
+      tell();
+      try {
+        await run(owner, gen);
+      } finally {
+        running = false;
+        tell();
+        if (!busy()) { release(); readAhead(timing.aheadMs); }
+      }
+    }).catch((e) => ctx.log.error('core run failed', e));
   }
 
   function stop() {
@@ -472,57 +620,93 @@ function createCore(ctx: ModuleContext) {
     current?.abort();
   }
 
-  // ── proactive: one quiet line when something new needs the owner ──
+  // ── proactive: one quiet notice when something new needs the owner, never in the middle of an answer ──
 
+  /** ids announced or waiting to be; dropped once settled */
   const announced = new Set<string>();
   let pending: string[] = [];
   let ptimer: NodeJS.Timeout | undefined;
+  /** post what is pending, unless Core is answering: then it waits for the end of the turn */
+  function release() {
+    if (ptimer || busy() || !pending.length) return;
+    const items = pending.map((x) => store.attention.get(x)).filter((a): a is AttentionItem => !!a && needsYou(a) && !isQuiet(a)).sort(compareAttention);
+    pending = [];
+    if (items.length) coreLine(noticeText(items, german()), { notice: true });
+  }
   store.on('attention.added', (ev) => {
     const id = ev.data?.id;
     const kind = String(ev.data?.kind ?? '');
-    if (typeof id !== 'string' || announced.has(id) || !ATTENTION_LABEL[kind]) return;
+    if (typeof id !== 'string' || announced.has(id) || !ATTENTION_LABEL[kind] || (kind === 'notice' && ev.data?.level !== 1)) return;
     announced.add(id);
+    if (announced.size > 500) announced.delete(announced.values().next().value!);
     pending.push(id);
     clearTimeout(ptimer);
-    ptimer = setTimeout(() => {
-      const items = pending.map((x) => store.attention.get(x)).filter((a) => a && a.state === 'open');
-      pending = [];
-      if (!items.length) return;
-      const de = german();
-      const lbl = (k: string) => ATTENTION_LABEL[k]?.[de ? 0 : 1] ?? k;
-      const text = items.length === 1
-        ? `${lbl(items[0]!.kind)}: ${items[0]!.title}`
-        : `${de ? `${items.length} neue Punkte für dich` : `${items.length} new items for you`}: ${items.slice(0, 4).map((a) => `${lbl(a!.kind)} – ${a!.title}`).join('; ')}${items.length > 4 ? ' …' : ''}`;
-      coreLine(text);
-    }, 4000);
+    ptimer = setTimeout(() => { ptimer = undefined; release(); }, timing.noticeMs);
+  });
+  store.on('attention.resolved', (ev) => {
+    const id = ev.data?.id;
+    if (typeof id === 'string') announced.delete(id);
   });
   ctx.onStop(() => { clearTimeout(ptimer); stop(); });
 
-  // ── warm the prompt cache with Core's stable prefix ──
+  // ── reading ahead: the local model has the tools, the system prompt and the conversation in its cache before the
+  // owner writes, so that only the new message is left to read ──
 
-  let warming = false;
-  async function warmPrefix() {
-    const lm = ctx.use('localModel');
-    if (warming || !lm?.available() || current) return;
-    warming = true;
-    try {
-      const ts = tools();
-      const t = Date.now();
-      await lm.chat({ messages: [{ role: 'system', content: ts.system }, { role: 'user', content: 'ping' }], tools: ts.tools, maxTokens: 1, think: false, temperature: 0, purpose: 'core' });
-      ctx.log.info(`prompt cache warmed in ${((Date.now() - t) / 1000).toFixed(1)} s`);
-    } catch (e) {
-      ctx.log.warn('prompt warm-up failed:', (e as Error).message);
-    } finally {
-      warming = false;
-    }
+  let reading: Promise<void> | undefined;
+  let aheadTimer: NodeJS.Timeout | undefined;
+  let lastAhead = 0;
+  let aheadTools = '';
+  function readAhead(wait = 0) {
+    clearTimeout(aheadTimer);
+    aheadTimer = setTimeout(() => { void warmPrefix(); }, wait);
+    aheadTimer.unref();
   }
-  store.on('model.up', () => { setTimeout(() => void warmPrefix(), 3000); });
+  function warmPrefix(): Promise<void> {
+    const lm = ctx.use('localModel');
+    if (reading) return reading;
+    if (!lm?.available() || busy() || ctx.config.value.core.provider === 'claude') return Promise.resolve();
+    reading = (async () => {
+      const t = Date.now();
+      try {
+        const ts = tools();
+        const thinkRoom = ctx.config.value.core.think ? THINK_ROOM : 0;
+        const budget = historyBudget(lm.info?.().contextTokens ?? ctx.config.value.providers.local.contextTokens, ts.fixedTokens, thinkRoom);
+        // shortened now rather than while the owner waits for the next answer
+        await compact(lm, budget, false, false, budget * 0.8);
+        const res = await lm.chat({ messages: [...conversation(ts.system, localSees(lm)), { role: 'user', content: 'ping' }], tools: ts.tools, maxTokens: 1, think: false, temperature: 0, purpose: 'warm-up' });
+        lastAhead = Date.now();
+        aheadTools = ts.key;
+        const fresh = res.usage.promptTokens - (res.usage.cachedTokens ?? 0);
+        if (fresh > 200) ctx.log.info(`read ahead: ${fresh} of ${res.usage.promptTokens} tokens in ${((Date.now() - t) / 1000).toFixed(1)} s`);
+      } catch (e) {
+        ctx.log.warn('reading ahead failed:', (e as Error).message);
+      } finally {
+        reading = undefined;
+      }
+    })();
+    return reading;
+  }
+  store.on('model.up', () => { lastAhead = 0; readAhead(3000); });
+  // again when the tools changed, and now and then, so that other work on the model does not push Core out
+  const aheadEvery = setInterval(() => { if (!busy() && lastAhead && (Date.now() - lastAhead > AHEAD_AGAIN_MS || tools().key !== aheadTools)) readAhead(); }, 60_000);
+  aheadEvery.unref();
+  ctx.onStop(() => { clearInterval(aheadEvery); clearTimeout(aheadTimer); });
 
   return {
-    say(text: string) {
-      const owner: CoreMessage = { id: newId('cm'), role: 'owner', text, ts: Date.now(), done: true };
+    async say(text: string, files: Attachment[] = []) {
+      const pictures = files.filter((f) => f.kind === 'image');
+      const lm = ctx.use('localModel');
+      if (pictures.length && lm) {
+        // refused before anything is posted, instead of dropping the picture
+        const r = await route(lm);
+        const no = r.via === 'claude' ? claudeRefuses(pictures) : r.via === 'local' && !localSees(lm)
+          ? say('Das lokale Modell, auf dem Core läuft, kann keine Bilder sehen. Nimm das Bild heraus oder stelle Core auf Claude um.', 'The local model Core runs on takes no pictures. Remove the picture or switch Core to Claude.') : undefined;
+        if (no) throw new ActionError(no);
+      }
+      if (files.length) ctx.use('attachments')?.use(files, 'core');
+      const owner: CoreMessage = { id: newId('cm'), role: 'owner', text, ...(files.length ? { attachments: files } : {}), ts: Date.now(), done: true };
       post(owner);
-      enqueue(text);
+      enqueue(owner);
       return owner.id;
     },
     stop,
@@ -533,12 +717,13 @@ function createCore(ctx: ModuleContext) {
         db.run('DELETE FROM core_state');
         db.run('DELETE FROM core_messages');
       });
+      ctx.use('attachments')?.release('core');
       toolset = undefined;
     },
     history: (limit = 200): CoreMessage[] =>
       db.all<{ json: string }>('SELECT json FROM core_messages ORDER BY ts DESC, rowid DESC LIMIT ?', limit).map((r) => JSON.parse(r.json)).reverse(),
     warmPrefix,
-    busy: () => !!current,
+    busy,
     tools,
   };
 }
@@ -552,14 +737,20 @@ export default defineModule({
   order: 200,
   setup(ctx) {
     core = createCore(ctx);
+    ctx.provide('core', createGuests(ctx));
     const c = core;
 
     ctx.action({
       name: 'core.say',
       description: 'Say something to Core. The answer streams as Core messages.',
       audience: 'owner',
-      params: { type: 'object', properties: { text: { type: 'string', description: 'what the owner says' } }, required: ['text'] },
-      handler: (p) => ({ id: c.say(String(p.text).trim()) }),
+      params: { type: 'object', properties: { text: { type: 'string', description: 'what the owner says' }, attachments: { type: 'array', items: { type: 'string' }, description: 'ids of uploaded files (owner only)' } } },
+      handler: async (p, caller) => {
+        const files = ctx.use('attachments')?.take(p.attachments, caller) ?? [];
+        const text = String(p.text ?? '').trim();
+        if (!text && !files.length) throw new ActionError('"core.say" needs "text".');
+        return { id: await c.say(text, files) };
+      },
     });
     ctx.action({
       name: 'core.history',
@@ -567,9 +758,41 @@ export default defineModule({
       params: { type: 'object', properties: { limit: { type: 'number', description: 'how many messages, default 200' } } },
       handler: (p) => c.history(Math.min(Number(p.limit) || 200, 1000)) as unknown as Json,
     });
+    const setCore = (fields: Record<string, Json>) => {
+      const file = ctx.config.file.core;
+      ctx.config.set('core', { ...(file && typeof file === 'object' ? file as Record<string, Json> : {}), ...fields });
+    };
+    ctx.action({
+      name: 'core.think',
+      description: 'Let Core reason before it answers and show the reasoning, or not. Saved in the settings.',
+      audience: 'owner',
+      params: { type: 'object', properties: { on: { type: 'boolean', description: 'true: reason first' } }, required: ['on'] },
+      handler: (p) => {
+        setCore({ think: p.on === true || p.on === 'true' });
+        return { think: ctx.config.value.core.think };
+      },
+    });
+    ctx.action({
+      name: 'core.model',
+      description: 'Choose what Core runs on, from the next message: the local model or Claude, and which Claude model. Saved in the settings.',
+      audience: 'owner',
+      params: {
+        type: 'object',
+        properties: { provider: { type: 'string', description: 'local or claude', enum: ['local', 'claude'] }, model: { type: 'string', description: 'Claude model: alias or id' } },
+        required: ['provider'],
+      },
+      handler: (p) => {
+        const model = typeof p.model === 'string' ? p.model.trim() : '';
+        if (model && p.provider === 'local') throw new ActionError('Core uses the model the local model server has loaded; choose another one there or under Settings → Models.');
+        setCore({ provider: p.provider!, ...(model ? { fallbackModel: model } : {}) });
+        const c = ctx.config.value.core;
+        return { provider: c.provider, model: c.provider === 'claude' ? c.fallbackModel : ctx.use('localModel')?.info?.().model ?? null };
+      },
+    });
     ctx.action({
       name: 'core.stop',
       description: 'Stop the answer Core is writing now (and drop messages still waiting).',
+      audience: 'owner',
       handler: () => { c.stop(); return { stopped: true }; },
     });
     ctx.action({

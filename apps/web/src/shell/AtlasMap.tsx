@@ -1,10 +1,14 @@
 // The map behind everything. The renderer is loaded lazily and fed straight from the store, bypassing React:
-// things and relations go to setData, live events to pulse, the selection to focus.
+// things and relations go to setData, live events to pulse, the selection to focus. Below the areas the server
+// publishes nothing: folders and files are listed when the map opens them and merged in from the overlay
+// (overlay.ts), which never enters the store.
 import { useEffect, useRef, useState } from 'react';
 import type { AtlasView, CreateAtlas } from '../atlas/api.ts';
 import { onEvent, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
-import { attach } from './mapview.ts';
+import { attach, useMapView } from './mapview.ts';
+import { MapTrail } from './MapTrail.tsx';
+import { listFolder, overlay, previewFile, refresh, showInFiles, useOverlay } from './overlay.ts';
 import { useSheetViewer } from '../sheets/store.ts';
 import { resolveRef } from '../sheets/refs.ts';
 
@@ -28,20 +32,25 @@ export function AtlasMap() {
       const v = create(canvas.current, labels.current);
       view = v;
 
-      // data: coalesce bursts of updates into one setData per frame
+      // data: coalesce bursts of updates into one setData per frame; the overlay's folders and files are merged in
       let frame = 0;
       const push = () => {
         frame = 0;
         const s = useAtlas.getState();
-        v.setData(Object.values(s.things), Object.values(s.relations));
+        v.setData(overlay.merge(Object.values(s.things)), Object.values(s.relations));
       };
       push();
-      offs.push(useAtlas.subscribe((s, prev) => {
-        if ((s.things !== prev.things || s.relations !== prev.relations) && !frame) frame = requestAnimationFrame(push);
-      }));
+      const later = () => { if (!frame) frame = requestAnimationFrame(push); };
+      offs.push(useAtlas.subscribe((s, prev) => { if (s.things !== prev.things || s.relations !== prev.relations) later(); }));
       offs.push(() => cancelAnimationFrame(frame));
 
+      // the levels the server does not publish, the "+N" lists, the trail
+      v.on('need', (id, path, what) => { void (what === 'file' ? previewFile(id, path) : listFolder(id, path)); });
+      v.on('more', (id, path) => { if (path) showInFiles(path); else go(id); });
+      v.on('trail', (trail) => useMapView.setState({ trail }));
+
       // selection both ways; a click on the map is not echoed back as a flight
+      const known = (id: string) => !!useAtlas.getState().things[id] || overlay.has(id);
       let fromMap: string | null | undefined;
       v.on('select', (id) => {
         fromMap = id;
@@ -49,9 +58,10 @@ export function AtlasMap() {
       });
       let focused: string | null = null;
       const follow = (id: string | null) => {
+        refresh(id);
         if (id === fromMap) { fromMap = undefined; focused = id; return; }
         fromMap = undefined;
-        if (id && !useAtlas.getState().things[id]) return; // flies there once the thing arrives
+        if (id && !known(id)) return; // flies there once the thing arrives
         focused = id;
         v.focus(id);
       };
@@ -60,6 +70,13 @@ export function AtlasMap() {
         if (s.selected !== prev.selected) follow(s.selected);
         else if (s.selected && s.selected !== focused && s.things !== prev.things && s.things[s.selected]) follow(s.selected);
       }));
+      // what was listed arrives: draw it, and fly on to a selection that was waiting for it
+      offs.push(useOverlay.subscribe(() => {
+        push();
+        const sel = useAtlas.getState().selected;
+        if (sel && sel !== focused && overlay.has(sel)) { focused = sel; v.focus(sel); }
+      }));
+
       offs.push(onEvent((e) => v.pulse(e)));
       // a sheet element under the pointer lights up the thing it stands for
       offs.push(useSheetViewer.subscribe((s, prev) => {
@@ -91,6 +108,7 @@ export function AtlasMap() {
       <canvas ref={canvas} aria-label="Atlas: projects, agents, apps and links. Drag to orbit, wheel to zoom, click to select, Esc to go back." />
       <div ref={labels} className="labels" />
       <div className="vig" />
+      {status === 'ready' && <MapTrail />}
     </div>
   );
 }

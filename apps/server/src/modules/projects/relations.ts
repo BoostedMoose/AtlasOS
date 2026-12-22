@@ -102,6 +102,15 @@ function appFor(ref: Extract<Ref, { type: 'endpoint' }>, self: KnownProject, app
 
 /** Relations of one project, from the references found in its files. */
 export function resolveRefs(self: KnownProject, refs: Ref[], projects: KnownProject[], apps: KnownApp[], localMachine: string): FoundRelation[] {
+  return aggregate(self.id, hitsOf(self, refs, projects, apps, localMachine));
+}
+
+/** The files the relations of one project rest on. */
+export function evidenceFiles(self: KnownProject, refs: Ref[], projects: KnownProject[], apps: KnownApp[], localMachine: string): Set<string> {
+  return new Set(hitsOf(self, refs, projects, apps, localMachine).map((h) => h.file));
+}
+
+function hitsOf(self: KnownProject, refs: Ref[], projects: KnownProject[], apps: KnownApp[], localMachine: string): Hit[] {
   const others = projects.filter((p) => p.id !== self.id);
   const hits: Hit[] = [];
   const byRemote = (remote: string) => {
@@ -135,7 +144,7 @@ export function resolveRefs(self: KnownProject, refs: Ref[], projects: KnownProj
       if (app) hits.push({ to: app.thing, kind: r.mode, where, file: r.file });
     }
   }
-  return aggregate(self.id, hits);
+  return hits;
 }
 
 /** Apps whose settings place them in a project: working folder inside it, or the project named. */

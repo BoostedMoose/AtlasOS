@@ -11,7 +11,7 @@ import { CONFIG_FILE, ROOT } from '../../kernel/config.ts';
 import { slug } from '../../kernel/store.ts';
 import type { Policy, StartContext } from '../../kernel/services.ts';
 import { TaskAuthors } from './authors.ts';
-import { assemble, readBriefing, reportDigest } from './context.ts';
+import { assemble, fit, readBriefing, readInstructions, reportDigest } from './context.ts';
 import { gitOut, setGitPath } from './git.ts';
 import { Mandates } from './mandates.ts';
 import type { MandateRecord } from './mandates.ts';
@@ -47,16 +47,19 @@ function setup(ctx: ModuleContext) {
   let lastPolicyText = '';
   let lastCharterText = '';
 
+  const policyNotice = (title: string) => store.notice(title, policyProblems.join('\n'), undefined, { level: 2, key: 'harness:policy' });
+
   function loadHarness(report: boolean) {
     try {
       const text = readFileSync(charterFile, 'utf8');
       if (text !== lastCharterText) { lastCharterText = text; charter = text; if (report) store.emit('harness.changed', { text: 'charter.md reloaded' }); }
+      store.clear('harness:charter');
     } catch {
-      if (!charter) { charter = ''; store.notice('Harness', `The charter ${charterFile} is missing. Agents start without rules text; the policy is still enforced.`); }
+      if (!charter) { charter = ''; store.notice('Agents start without the charter', `The charter ${charterFile} is missing. Agents start without rules text; the policy is still enforced.`, undefined, { level: 2, key: 'harness:charter' }); }
     }
     let text = '';
     try { text = readFileSync(policyFile, 'utf8'); } catch {
-      if (!lastPolicyText) { policyProblems = [`${policyFile} is missing; the default rules apply.`]; store.notice('Harness', policyProblems[0]); }
+      if (!lastPolicyText) { policyProblems = [`${policyFile} is missing; the default rules apply.`]; policyNotice('policy.json is missing'); }
       return;
     }
     if (text === lastPolicyText) return;
@@ -65,11 +68,12 @@ function setup(ctx: ModuleContext) {
       const next = normalizePolicy(JSON.parse(text.replace(/^\uFEFF/, '')));
       policy = next.policy;
       policyProblems = next.problems;
-      if (next.problems.length) store.notice('Harness: policy.json', next.problems.join('\n'));
+      if (next.problems.length) policyNotice(`policy.json: ${next.problems.length === 1 ? 'one rule does' : `${next.problems.length} rules do`} not apply`);
+      else store.clear('harness:policy');
       if (report) store.emit('harness.changed', { text: 'policy.json reloaded' });
     } catch (e) {
       policyProblems = [`policy.json could not be read (${(e as Error).message}); the last valid rules stay in force.`];
-      store.notice('Harness: policy.json', policyProblems[0]);
+      policyNotice('policy.json could not be read');
     }
   }
   loadHarness(false);
@@ -145,7 +149,6 @@ function setup(ctx: ModuleContext) {
     project,
     publishReview: (m, markdown) => publishReview(m, markdown),
     interrupt: async (session) => { await ctx.use('agents')?.interrupt(session); },
-    notify: (title, body, thing) => { ctx.use('notifier')?.notify({ title, body, thing }).catch(() => {}); },
   });
 
   async function publishReview(m: MandateRecord, markdown: string): Promise<string | undefined> {
@@ -207,7 +210,7 @@ function setup(ctx: ModuleContext) {
         gitDirs: rec?.worktree ? gitDirsOf(rec.worktree) : [],
       });
       if (d.park) mandates.park(session.id, d.park);
-      return { decision: d.decision, reason: d.reason };
+      return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}) };
     },
     zoneOf: (path) => zoneOfIn(env(), path),
     mandateOf: (session) => { const m = mandates.of(session); return m ? mandates.toPublic(m) : undefined; },
@@ -277,7 +280,7 @@ function setup(ctx: ModuleContext) {
     const open = new Set(memory.suggestions().map((x) => x.id));
     for (const id of ids) {
       if (!open.has(id)) continue;
-      try { if (choice === 'confirm') memory.confirm(id); else memory.dismiss(id); } catch (err) { store.notice('Atlas memory', (err as Error).message); break; }
+      try { if (choice === 'confirm') memory.confirm(id); else memory.dismiss(id); } catch (err) { store.notice('Memory entries could not be saved', (err as Error).message, undefined, { level: 2, key: 'memory:save' }); break; }
     }
     syncMemory();
   });
@@ -318,7 +321,7 @@ Answer {"entries":[]} when nothing qualifies.`;
     const existing = memory.entries().map((e) => `${e.id}: [${e.section}] ${e.text}`).join('\n') || '(empty)';
     let raw: string | null = null;
     if (lm) {
-      raw = await lm.utility(`Project: ${info.name}\n\nExisting memory:\n${existing}\n\nTask report:\n${report.slice(0, 8000)}`, { system: MEMORY_SYSTEM, json: true, maxTokens: 700 }).catch(() => null);
+      raw = await lm.utility(`Project: ${info.name}\n\nExisting memory:\n${existing}\n\nTask report:\n${report.slice(0, 8000)}`, { purpose: `Propose memory entries from a task report (${info.name})`, system: MEMORY_SYSTEM, json: true, maxTokens: 700 }).catch(() => null);
     }
     let entries: Omit<Entry, 'id' | 'date'>[] = [];
     if (raw) {
@@ -400,7 +403,7 @@ Answer {"entries":[]} when nothing qualifies.`;
     if (lm) {
       const summary = await lm.utility(
         `Summarise this task report for the next agent in 3 to 6 sentences: the goal, what was actually done, the result, what is still open. Plain text, no headings.\n\n${facts.markdown.slice(0, 10000)}`,
-        { maxTokens: 400 },
+        { purpose: `Summarise a task report (${info.name})`, maxTokens: 400 },
       ).catch(() => null);
       if (summary?.trim()) {
         text = withSummary(facts.markdown, summary);
@@ -423,11 +426,16 @@ Answer {"entries":[]} when nothing qualifies.`;
 
   // ───────── start context service ─────────
   const startContext: StartContext = {
-    async build({ project: thing, task, session }) {
+    async build({ project: thing, task, session, provider }) {
       tasks.set(session.id, task);
       const info = thing ? project(thing.id) ?? project(undefined, session) : project(undefined, session);
       const limits = config.value.limits;
       const briefing = info ? readBriefing(info.path, limits.briefingSectionChars) : [];
+      const own = info?.thing ? ctx.use('projects')?.agentDefaults?.(info.thing)?.instructions : undefined;
+      const instructions = [
+        ...(info ? readInstructions(info.path, provider, limits.briefingSectionChars) : []),
+        ...(own ? [{ source: 'the owner (.atlas/atlas.json)', text: fit(own, limits.briefingSectionChars) }] : []),
+      ];
       const reports = info ? related(readReports(reportDirs(info), 300), task).map((r) => ({ title: r.title, path: r.path, text: reportDigest(r.text) })) : [];
       const m = mandates.of(session.id);
       const ws: string[] = [];
@@ -444,7 +452,7 @@ Answer {"entries":[]} when nothing qualifies.`;
       }
       return assemble({
         charter, memory: memory.forAgents((id) => thingOf(id)?.name), projectName: info?.name,
-        briefing, reports, workspace: ws.join('\n'), task,
+        briefing, instructions, reports, workspace: ws.join('\n'), task,
       }, limits.startContextChars);
     },
   };
@@ -548,6 +556,7 @@ Answer {"entries":[]} when nothing qualifies.`;
         scope: { type: 'object', description: '{ project, branch?, milestone? }' },
         minutes: { type: 'number', description: 'how long the mandate lasts' },
         budget: { type: 'object', description: '{ kind: turns | tokens | local-only, amount? }' },
+        quiet: { type: 'boolean', description: 'no review item when it ends; whoever granted it presents the result' },
       },
       required: ['minutes', 'budget'],
     },
@@ -558,6 +567,7 @@ Answer {"entries":[]} when nothing qualifies.`;
         session: p.session ? String(p.session) : undefined,
         scope: { project: String(scope.project ?? ''), branch: scope.branch ? String(scope.branch) : undefined, milestone: scope.milestone ? String(scope.milestone) : undefined },
         minutes: Number(p.minutes),
+        quiet: p.quiet === true,
         budget: { kind: String(budget.kind ?? 'turns') as 'turns', amount: budget.amount === undefined ? undefined : Number(budget.amount) },
       });
       return mandates.toPublic(m) as unknown as Json;

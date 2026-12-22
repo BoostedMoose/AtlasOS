@@ -13,6 +13,7 @@
     "@fastify/cookie": "^11.1.6",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@openai/codex": "^0.179.0",
     "@vscode/ripgrep": "^1.18.0",
     "chokidar": "^6.0.1",

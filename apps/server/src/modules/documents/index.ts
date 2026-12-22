@@ -4,6 +4,7 @@ import type { Json } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
+import { ROOT } from '../../kernel/config.ts';
 import { isInside } from '../files/guard.ts';
 import { DocumentsEngine } from './engine.ts';
 import { extract } from './extract.ts';
@@ -89,9 +90,9 @@ export default defineModule({
         const want = String(p.place ?? '').trim().toLowerCase();
         if (want) {
           usable = usable.filter((x) => x.id.toLowerCase() === want || x.name.toLowerCase() === want);
-          if (!usable.length) throw new ActionError(`Place "${p.place}" has no content search. Switch "Search inside documents" on for it in Settings first.`);
+          if (!usable.length) throw new ActionError(`Place "${p.place}" has no content search. Switch "Search inside documents" on for it in Settings → Folders first.`);
         }
-        if (!usable.length) throw new ActionError('No place has content search switched on. Switch it on for a place in Settings.');
+        if (!usable.length) throw new ActionError('No place has content search switched on. Switch it on for a folder in Settings → Folders.');
         const ids = usable.map((x) => x.id);
         let hits = index.search(q.all, ids, limit * 2);
         if (!hits.length && q.terms.length > 1) hits = index.search(q.any, ids, limit * 2);
@@ -102,6 +103,8 @@ export default defineModule({
           try { real = (await engine.guard.resolve(h.path)).real; } catch { continue; }
           const rt = engine.rts.get(h.place);
           if (!rt?.realRoot || !isInside(rt.realRoot, real)) continue;
+          // AtlasOS's own folder holds the rules and its memory: connected services never look in there
+          if (caller.kind === 'service' && isInside(ROOT, real)) continue;
           const row = index.one(h.path);
           const text = row ? await textOf(row.id, h.path, row.size, row.modified) : '';
           out.push({ path: h.path, name: h.name, place: h.place, snippet: snippet(text, q.terms), score: Math.round(h.score * 1000) / 1000, modified: h.modified });
@@ -117,7 +120,7 @@ export default defineModule({
       params: { type: 'object', properties: { place: { type: 'string', description: 'id of the place' } }, required: ['place'] },
       handler: (p) => {
         const id = String(p.place);
-        if (!engine.reindex(id)) throw new ActionError(`Place "${id}" has no content search. Switch it on in Settings first.`);
+        if (!engine.reindex(id)) throw new ActionError(`Place "${id}" has no content search. Switch it on in Settings → Folders first.`);
         return { ok: true };
       },
     });

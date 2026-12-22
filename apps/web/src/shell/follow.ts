@@ -1,0 +1,48 @@
+// A new agent, or a chat Core started, is shown as soon as it appears (preference "followNewAgents"), unless the owner
+// is writing somewhere the switch would take the text away from, or Core is still answering. Then, and with the preference
+// off, a note offers it.
+import { useEffect } from 'react';
+import { usePrefs } from '../prefs.ts';
+import { onNewChat, onNewSession, useAtlas } from '../state.ts';
+import { sessionName } from '../ui/index.tsx';
+import { isLive, openConversation, startedHere } from '../ui/talk.ts';
+import type { Conversation } from '../ui/talk.ts';
+import { notify } from './Toasts.tsx';
+
+/** Would opening another panel now interrupt the owner's writing? The composers keep their drafts, forms do not. */
+function ownerIsWriting(): boolean {
+  if (useAtlas.getState().panel === 'settings') return true;
+  const el = document.activeElement;
+  if (el instanceof HTMLElement && el.matches('input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true]')) {
+    if (el.closest('.coredock')) return false; // stays where it is, with the text and the focus
+    if (!el.closest('.sheetin')) return true;
+    if ((el as HTMLInputElement).value) return true;
+  }
+  return [...document.querySelectorAll<HTMLTextAreaElement>('.side textarea, .sheetbody textarea')].some((t) => !t.closest('.composer') && t.value.trim() !== '');
+}
+
+/** Core is still answering: switching now would take its thread away mid-answer */
+function coreAnswering(): boolean {
+  const s = useAtlas.getState();
+  return s.coreState ? s.coreState.busy : s.core.some((m) => m.role === 'core' && !m.done);
+}
+
+function show(c: Conversation, t1: string, t2: string) {
+  if (usePrefs.getState().followNewAgents && !ownerIsWriting() && !coreAnswering()) openConversation(c);
+  else notify({ t1, t2, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: () => openConversation(c) } });
+}
+
+export function useFollow() {
+  useEffect(() => {
+    const offs = [
+      onNewSession(async (s) => {
+        if (!s.controllable || !isLive(s) || (await startedHere(s.id))) return;
+        show({ kind: 'run', id: s.id }, s.startedBy === 'core' ? 'Core started an agent' : 'Agent started', s.title || sessionName(s));
+      }),
+      onNewChat((c) => {
+        if (c.startedBy === 'core') show({ kind: 'chat', id: c.id }, 'Core started a chat', c.title);
+      }),
+    ];
+    return () => { for (const off of offs) off(); };
+  }, []);
+}

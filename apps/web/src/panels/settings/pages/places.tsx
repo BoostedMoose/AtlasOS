@@ -22,7 +22,7 @@ export function PlacesPage() {
     if (intent === 'add') { setSeed(null); setEditing('new'); done(); }
   }, [intent, done]);
 
-  if (!data) return <Page title="Places"><Note>Loading…</Note></Page>;
+  if (!data) return <Page title="Folders"><Note>Loading…</Note></Page>;
   const places = data.value.places;
   const fromFile = Array.isArray(data.file.places);
   const suggestions = (data.detected?.places ?? []).filter((d) => !places.some((p) => samePath(p.path, d.path)));
@@ -33,9 +33,9 @@ export function PlacesPage() {
 
   return (
     <Page
-      title="Places"
-      intro="Folders Atlas shows on the map and indexes. Agents work only inside places, and only as far as each place allows."
-      right={editing !== 'new' && <Button kind="pri" onClick={() => { setSeed(null); setEditing('new'); }}>Add place</Button>}
+      title="Folders"
+      intro="The folders Atlas shows on the map and indexes, also called places. Agents work only inside them, and only as far as each one allows. Below: the editor and git Atlas uses."
+      right={editing !== 'new' && <Button kind="pri" onClick={() => { setSeed(null); setEditing('new'); }}>Add folder</Button>}
     >
       {editing === 'new' && (
         <PlaceEditor
@@ -48,8 +48,8 @@ export function PlacesPage() {
         />
       )}
 
-      <Card title="Your places" right={<Origin field={{ set: fromFile }} />}>
-        {!places.length && <p className="m-0 text-[13px] text-muted">No places yet. Add the folder that holds your projects first.</p>}
+      <Card title="Your folders" anchor="places.list" right={<Origin field={{ set: fromFile }} />}>
+        {!places.length && <p className="m-0 text-[13px] text-muted">No folders yet. Add the one that holds your projects first.</p>}
         <div className="flex flex-col gap-1.5">
           {places.map((p) => editing === p.id ? (
             <PlaceEditor
@@ -138,7 +138,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
 
   return (
     <Editor
-      title={initial ? `Edit ${initial.name}` : 'Add a place'}
+      title={initial ? `Edit ${initial.name}` : 'Add a folder'}
       footer={(
         <>
           <Button kind="pri" disabled={!ready} busy={saving.state === 'busy'} onClick={() => onSave({
@@ -147,7 +147,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
             ...(machine ? { machine } : {}),
             ...(contentSearch ? { contentSearch: true } : {}),
           })}>
-            {initial ? 'Save place' : 'Add place'}
+            {initial ? 'Save folder' : 'Add folder'}
           </Button>
           <Button kind="ghost" onClick={onCancel}>Cancel</Button>
           <SaveText saving={saving} />
@@ -186,7 +186,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
 /** The programs Atlas calls for files and projects (top-level settings: editor, git). */
 function Programs() {
   return (
-    <Card title="Programs">
+    <Card title="Programs" anchor="places.programs">
       <TopText
         section="editor"
         label="Editor command"

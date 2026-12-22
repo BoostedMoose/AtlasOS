@@ -8,16 +8,30 @@ A self-hosted control center for one owner: a map of your machines, places, proj
 - It needs Node 24 or newer (a copy in `.tools/node` is used when present) and `npm install` once.
 - The web app is built on the first start. After changing web code, run `npm run build`; the running server serves the new build without a restart.
 - Open `http://localhost:4780`.
+- To start it with the computer: Settings → Advanced → Start with the computer (Windows: when you sign in, without a window; Linux: a systemd user service).
+- On Windows an icon next to the clock (hidden icons) opens AtlasOS in the browser and can restart or stop it.
+
+To stop it: Settings → Advanced, the icon next to the clock, or Ctrl+C in its window. Agents it runs are ended and everything is saved first.
 
 ## First sign-in
 
 On the first start the server prints a setup code in its console and writes it to `data/access/setup-code.txt`. Open AtlasOS, enter the code and choose your password. Forgotten password: stop AtlasOS, delete `data/access/access.json`, start again.
 
+## The local model
+
+Settings → Models → Local model: choose a model file (`.gguf`), and AtlasOS does the rest. It runs the model with its own copy of llama.cpp, starts it with the server, brings it back after a crash and ends it when AtlasOS is stopped (a restart leaves it running). Core reads its instructions and the conversation ahead, so it answers at once.
+
+The model gives the GPU back when something else needs it: it goes to sleep when you start an app that needs the GPU, such as ComfyUI, or when another program, such as a game, keeps the GPU busy for about 15 seconds. Browsers and video don't count. It wakes about 30 seconds after that program has ended. The moon button in Core's header puts it to sleep by hand for one hour, three hours or until you wake it. While it sleeps, Core answers with Claude, which counts towards your plan's limits. The automatic part can be turned off in the same settings page.
+
+llama.cpp and kiwix-serve (for the offline archives) are never taken from the system. When one is missing, AtlasOS downloads the official build for this machine into `.tools/` and checks it against the published checksum; without internet it tries again every ten minutes. On an NVIDIA card it takes the newest CUDA build the driver supports (about 760 MB), otherwise Vulkan. Update in Settings fetches the current llama.cpp and keeps the version before.
+
+Ollama, LM Studio or another server can be used instead: choose "Another model server" there.
+
 ## Settings
 
 Everything that can be set lives in one file, `atlas.config.json`, next to this readme. The Settings panel edits the same file, and changes apply while the server runs. With no file, AtlasOS detects places, the Claude and Codex programs, the local model server and apps on its own.
 
-Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model and its start command), `core`, `knowledge` (Kiwix archives), `editor`, `limits`.
+Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `web` (web search for Core and chats), `gateway` and `connections` (other services), `editor`, `limits`.
 
 ## Reaching it from other devices
 
@@ -25,6 +39,17 @@ Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `app
 - From outside: only through a VPN into your network. Do not forward the port on your router.
 - Add the name or address you use to `server.allowedHosts` if AtlasOS refuses it.
 - HTTPS with a self-signed certificate can be switched on in Settings (`server.https`, port 4781). A phone needs HTTPS for push notifications and for installing AtlasOS as an app.
+
+## The web in chats
+
+Chats with the local model, Claude and Codex can search the web and read public pages. Each chat has a switch for it in the model menu, and the answer shows what was searched and read. A model opens only pages a search found or on a site you named in that chat, never an address in your home network.
+
+## Connecting other services
+
+Under Settings → Connections, in two directions:
+
+- **Other services use Core.** Off at first. Make a key per service; it says whether the service may only talk, look things up, or also do things. Programs that speak the OpenAI API use `http://<this machine>:4780/v1` with the model `core`; MCP clients use `/mcp`. A program can send tools of its own along, for example to switch its lights: Core calls them next to its own abilities, the program runs them and sends the result back. This works with every level, because it gives no rights in AtlasOS. The plain models (`local`, `claude`, `codex`) are offered only to keys you allow them for. Only private and VPN addresses get in. Over plain HTTP the key can be read by anyone who can listen in your network; prefer the HTTPS address. What services asked is listed in Chats under Services.
+- **Core uses other services.** Add an MCP server (address or local program) or write down single HTTP requests. For every tool you choose off, ask first, or allowed; new and changed tools are off. Secrets are kept in `data/connections`, not in the settings file.
 
 ## What is where
 
@@ -37,6 +62,7 @@ Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `app
 | `harness/` | charter and policy every agent works under |
 | `memory/` | Atlas memory (orientation notes for agents) |
 | `proposals/` | proposals for changes to AtlasOS itself, one file each |
+| `.tools/` | programs AtlasOS brings along: Node, llama.cpp, kiwix-serve (not in git) |
 | `data/` | database, sign-in data, logs, agent worktrees (not in git) |
 
 ## AtlasOS improving itself
@@ -54,4 +80,5 @@ The checks run code from the branch with the rights of the server. Read the diff
 
 - On Windows the agent sandbox is best effort: the policy and the command check hold back an agent that follows the rules, not a program that sets out to break them. This gets tighter on Linux.
 - The local model handles small, clearly described changes. Larger work belongs to Claude or Codex, with the diff read by you.
+- Core's web tools reach public addresses only, never the home network, and open only pages a search found or on a site you named. While its conversation holds text from the web, owner actions handed to Core ask first again.
 - Pages from Kiwix archives do not run their own scripts unless `knowledge.contentScripts` is set; switch it on only for archives you trust.

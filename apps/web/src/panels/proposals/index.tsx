@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { definePanel } from '../../panels.ts';
 import { act, onEvent, useAtlas } from '../../state.ts';
-import { Btn, call, Chevron, Confirm, cx, Dot, Empty, Facts, fmtAgo, fmtDate, Kind, Md, message, openPanel, Sec, useNow } from '../../ui/index.tsx';
+import { Btn, call, Chevron, Confirm, cx, Dot, Empty, Facts, fmtAgo, fmtDate, Kind, Md, message, Sec, useNow } from '../../ui/index.tsx';
+import { openRun as showRun } from '../../ui/talk.ts';
 import type { Tone } from '../../ui/index.tsx';
 import './proposals.css';
 
@@ -55,11 +56,7 @@ function useList() {
   return { list, error, reload: load };
 }
 
-function openRun(session: string | null | undefined) {
-  if (!session) return;
-  useAtlas.getState().watch(session);
-  openPanel('agents');
-}
+const openRun = (session: string | null | undefined) => { if (session) showRun(session); };
 
 // ───────── list ─────────
 
@@ -365,6 +362,6 @@ export default definePanel({
   slot: 'dock',
   order: 70,
   icon: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.8 10.6c.7.6 1.3 1.4 1.3 2.4h5c0-1 .6-1.8 1.3-2.4A6 6 0 0 0 12 3z',
-  badge: () => useAtlas.getState().attention.filter((a) => a.kind === 'proposal').length,
+  badge: () => useAtlas.getState().attention.filter((a) => a.kind === 'proposal' && !a.data?.batch).length,
   component: Proposals,
 });

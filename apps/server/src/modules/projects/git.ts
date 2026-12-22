@@ -71,7 +71,8 @@ export function parseGitmodules(text: string): { path: string; url: string }[] {
   return out.filter((s) => s.path || s.url);
 }
 
-export async function gitInfo(project: string, opts: { git: string; timeoutMs: number; slow?: boolean; mapPath?: (p: string) => string }): Promise<GitInfo> {
+/** What the files in .git say: branch, remotes, submodules. A few small reads, no git process. */
+export async function gitFiles(project: string, opts: { timeoutMs: number; mapPath?: (p: string) => string }): Promise<GitInfo> {
   const gitDir = await findGitDir(project, opts.timeoutMs, opts.mapPath);
   if (!gitDir) return { ...EMPTY };
   const info: GitInfo = { ...EMPTY, git: true, gitDir, remotes: [], submodules: [] };
@@ -86,8 +87,14 @@ export async function gitInfo(project: string, opts: { git: string; timeoutMs: n
   const configDir = common ? resolve(gitDir, common) : gitDir;
   info.remotes = parseRemotes(await read(join(configDir, 'config')));
   info.submodules = parseGitmodules(await read(join(project, '.gitmodules')));
-  // HEAD not readable: the repository is somewhere this machine cannot see
-  if (!head) return info;
+  return info;
+}
+
+export async function gitInfo(project: string, opts: { git: string; timeoutMs: number; slow?: boolean; mapPath?: (p: string) => string }): Promise<GitInfo> {
+  const info = await gitFiles(project, opts);
+  const gitDir = info.gitDir;
+  // no branch: HEAD is not readable, the repository is somewhere this machine cannot see
+  if (!gitDir || !info.branch) return info;
 
   const gitTimeout = opts.slow ? opts.timeoutMs * 4 : opts.timeoutMs;
   // a share from another operating system reports file modes this one cannot keep: every file would look changed

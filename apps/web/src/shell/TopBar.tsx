@@ -1,9 +1,14 @@
 // Top bar: brand, zoom path, dock, vitals and clock (desktop); brand, place and clock (phone).
 import { useMemo } from 'react';
-import type { Thing } from '@atlas/protocol';
+import type { LimitGauge, Provider, Thing } from '@atlas/protocol';
+import { needsYou } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
 import { Chevron, cx, go, hms, openPanel, useNow } from '../ui/index.tsx';
+import { useTalk } from '../ui/talk.ts';
+import { openSettings } from '../panels/settings/nav.ts';
 import { byId, dockPanels } from './registry.ts';
+import { useMapView } from './mapview.ts';
+import { thingOf } from './overlay.ts';
 
 const LIVE = new Set(['running', 'starting', 'waiting']);
 
@@ -18,11 +23,16 @@ export const Brand = () => (
   </div>
 );
 
-/** ancestors of the selection, outermost first; machines are left out unless selected (they are the regions of the estate) */
-export function useTrail(): Thing[] {
+/**
+ * ancestors of the selection, outermost first: the map's trail (machine › place › project › area › folders › file,
+ * with the folders it listed itself); without a map, the store's parents, machines left out unless selected
+ */
+export function useTrail(): Pick<Thing, 'id' | 'name' | 'kind'>[] {
   const selected = useAtlas((s) => s.selected);
   const things = useAtlas((s) => s.things);
+  const map = useMapView((s) => s.trail);
   return useMemo(() => {
+    if (selected && map?.length && map[map.length - 1].id === selected) return map;
     const out: Thing[] = [];
     let t = selected ? things[selected] : undefined;
     for (let i = 0; t && i < 10; i++) {
@@ -30,15 +40,16 @@ export function useTrail(): Thing[] {
       t = t.parent ? things[t.parent] : undefined;
     }
     return out;
-  }, [selected, things]);
+  }, [selected, things, map]);
 }
 
 export function goOut() {
   const s = useAtlas.getState();
   if (s.panel) return openPanel(null);
-  const t = s.selected ? s.things[s.selected] : undefined;
+  // folders and files the map listed itself are not in the store
+  const t = thingOf(s.selected);
   if (!s.selected) return;
-  let parent = t?.parent ? s.things[t.parent] : undefined;
+  let parent = thingOf(t?.parent);
   if (parent?.kind === 'machine' && t?.kind !== 'drive') parent = undefined;
   go(parent?.id ?? null);
 }
@@ -74,7 +85,7 @@ export function Dock() {
         return (
           <button key={p.id} className={cx(panel === p.id && 'on')} onClick={() => openPanel(panel === p.id ? null : p.id)} title={p.title} aria-pressed={panel === p.id}>
             {p.icon ? <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d={p.icon} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg> : <span>{p.title.slice(0, 1)}</span>}
-            <span className="lbl">{p.title}</span>
+            <span className={cx('lbl', p.main && 'always')}>{p.title}</span>
             {n > 0 && <span className={cx('bd', p.id !== 'attention' && 'n')}>{n > 99 ? '99+' : n}</span>}
           </button>
         );
@@ -83,9 +94,16 @@ export function Dock() {
   );
 }
 
+const WINDOWS = ['5h', 'week', 'month'];
+/** The limit of a provider that the bar shows: the shortest window it reports. Not every plan has a 5 hour window. */
+export function mainLimit(limits: LimitGauge[], provider: Provider): LimitGauge | undefined {
+  const known = limits.filter((l) => l.provider === provider && l.usedPct != null && WINDOWS.includes(l.window));
+  return known.sort((a, b) => WINDOWS.indexOf(a.window) - WINDOWS.indexOf(b.window))[0];
+}
+
 export function useVitals() {
   const sessions = useAtlas((s) => s.sessions);
-  const attention = useAtlas((s) => s.attention.length);
+  const attention = useAtlas((s) => s.attention.filter((a) => needsYou(a)).length);
   const things = useAtlas((s) => s.things);
   const limits = useAtlas((s) => s.limits);
   const stats = useAtlas((s) => s.stats);
@@ -94,11 +112,12 @@ export function useVitals() {
     const apps = Object.values(things).filter((t) => t.kind === 'app');
     const up = apps.filter((a) => a.state === 'running').length;
     const lim = (p: string, w: string) => limits.find((l) => l.provider === p && l.window === w)?.usedPct ?? null;
+    const codex = mainLimit(limits, 'codex');
     const gpuStats = Object.values(stats).find((x) => x.gpu);
     const others = Object.values(stats).filter((x) => x !== gpuStats);
     return {
       running: live.filter((x) => x.state !== 'waiting').length, live: live.length, attention, up, apps: apps.length,
-      c5: lim('claude', '5h'), x5: lim('codex', '5h'),
+      c5: lim('claude', '5h'), codex: { pct: codex?.usedPct ?? null, window: codex?.window ?? '5h' },
       gpu: gpuStats?.gpu ? { pct: gpuStats.gpu.utilPct, name: shortGpu(gpuStats.gpu.name) } : null,
       others: others.map((o) => ({ id: o.machine, pct: o.cpuPct, name: things[`machine:${o.machine.replace(/^machine:/, '')}`]?.name ?? o.machine.replace(/^machine:/, '') })),
     };
@@ -119,12 +138,12 @@ export function Vitals() {
     );
   return (
     <div className="vitals">
-      <Vital value={String(v.running)} label="agents running" onClick={has('agents') ? () => openPanel('agents') : undefined} />
+      <Vital value={String(v.running)} label="agents running" onClick={() => { useTalk.getState().show(null); useTalk.setState({ filter: 'agents' }); openPanel('chats'); }} />
       <Vital value={String(v.attention)} label="need you" cls={v.attention ? 'warn' : ''} onClick={has('attention') ? () => openPanel('attention') : undefined} />
       <Vital value={`${v.up}/${v.apps}`} label="apps up" onClick={has('apps') ? () => openPanel('apps') : undefined} extra="opt2" />
       <span className="vsep opt2" />
       <Vital value={v.c5 == null ? '–' : `${Math.round(v.c5)}%`} label="Claude 5h" cls={tone(v.c5)} />
-      <Vital value={v.x5 == null ? '–' : `${Math.round(v.x5)}%`} label="Codex 5h" cls={tone(v.x5)} />
+      <Vital value={v.codex.pct == null ? '–' : `${Math.round(v.codex.pct)}%`} label={`Codex ${v.codex.window}`} cls={tone(v.codex.pct)} />
       {(v.gpu || v.others.length > 0) && <span className="vsep opt" />}
       {v.gpu && <Vital value={`${Math.round(v.gpu.pct)}%`} label={v.gpu.name} extra="opt" />}
       {v.others.slice(0, 2).map((o) => <Vital key={o.id} value={`${Math.round(o.pct)}%`} label={o.name} extra="opt" />)}
@@ -146,8 +165,8 @@ export function TopBar() {
       {(selected || panel) && <BackButton />}
       <Crumbs />
       {byId('settings') && (
-        <button className="tbtn" onClick={() => openPanel('settings')} aria-label="Add a place">
-          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.4" /></svg>Add place
+        <button className="tbtn" onClick={() => openSettings('places', 'add')} aria-label="Add a folder">
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.4" /></svg>Add folder
         </button>
       )}
       <Dock />

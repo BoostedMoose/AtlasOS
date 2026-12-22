@@ -1,12 +1,13 @@
 // The context panel: what the selected thing is and what can be done with it. Nothing selected: the estate.
 // Kinds without a view of their own get the generic one, so modules can add kinds without touching this panel.
 import { definePanel } from '../../panels.ts';
-import { useAtlas } from '../../state.ts';
+import { useThing } from '../../shell/overlay.ts';
 import { Empty, go } from '../../ui/index.tsx';
 import { Estate, Generic, VIEWS } from './kinds.tsx';
 
 function Context({ thing }: { thing?: string }) {
-  const t = useAtlas((s) => (thing ? s.things[thing] : undefined));
+  // folders and files the map listed on demand are not in the store: the map's overlay knows them
+  const t = useThing(thing);
   if (!thing) return <Estate />;
   if (!t) {
     return (

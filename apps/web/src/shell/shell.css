@@ -39,8 +39,8 @@ button.vital:hover .cap { color: var(--tx2); }
 .clock { font: 600 15px var(--mono); letter-spacing: .02em; min-width: 72px; text-align: right; flex: none; }
 @media (max-width: 1500px) { .vitals .opt { display: none; } }
 @media (max-width: 1280px) { .vitals .opt2 { display: none; } }
-.dock .lbl { display: none; }
-@media (min-width: 2000px) { .dock .lbl { display: inline; } }
+.dock .lbl:not(.always) { display: none; }
+@media (min-width: 2000px) { .dock .lbl:not(.always) { display: inline; } }
 
 /* columns */
 .col { position: fixed; top: calc(var(--top) + 8px); bottom: 16px; display: flex; flex-direction: column; gap: 10px; z-index: 4; pointer-events: none; }
@@ -77,8 +77,24 @@ button.vital:hover .cap { color: var(--tx2); }
 .toast .acts { flex-wrap: nowrap; }
 @keyframes tin { from { opacity: 0; transform: translateY(-10px); } }
 
+/* a workspace over the map (Chats): from the rail to the right edge; Core's field stays below it, under the conversation */
+.pbody.fill { overflow: hidden; }
+.wide .side { left: calc(16px + var(--colL) + 10px); right: 16px; width: auto; bottom: 78px; }
+.wide:not(:has(.coredock)) .side { bottom: 16px; }
+.wide .side > .panel { background: var(--c1); }
+.wide .layers, .wide .legend { display: none; }
+.wide .coredock { left: calc(16px + var(--colL) + 10px + 300px); right: 16px; }
+.wide .coredock > * { width: min(800px, 100%); }
+/* toasts at the foot of the list, never over the conversation; the list keeps that much room below its last row */
+.wide .toasts { top: auto; bottom: 16px; left: calc(16px + var(--colL) + 18px); right: auto; margin: 0; width: 284px; flex-direction: column-reverse; }
+.wide .toast { background: var(--c2); }
+.wide .crows { padding-bottom: calc(12px + var(--toasts, 0px)); }
+@media (max-width: 1180px) { .wide .side, .wide .coredock { left: 16px; } .wide .rail { visibility: hidden; } .wide .toasts { left: 24px; } .wide:has(.coredock) .toasts { bottom: 86px; } }
+
 /* legend */
 .legend { position: fixed; left: calc(16px + var(--colL) + 20px); bottom: 22px; z-index: 3; font-size: 11px; color: var(--tx2); display: grid; gap: 4px; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; }
+/* beside Core's field only where both have room */
+@media (max-width: 1640px) { .legend { bottom: 100px; } }
 .legend div { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .legend:not(:hover) > *:not(:first-child) { display: none; }
 .legend:hover { background: var(--glassHi); border-color: var(--l1); z-index: 8; }
@@ -98,6 +114,14 @@ button.vital:hover .cap { color: var(--tx2); }
 .screen .card0 { width: min(360px, calc(100% - 32px)); padding: 22px; border-radius: 16px; border: 1px solid var(--l1); background: var(--c1); display: grid; gap: 10px; }
 
 /* phone */
+.phone .bsheet.full { top: calc(var(--vvt, 0px) + env(safe-area-inset-top) + var(--toasts, 0px)); height: auto; border-radius: 0; background: var(--c1); z-index: 8; }
+/* the keyboard (Shell sets --kb where it lies over the page): the sheet and its text field stay above it, without the
+   room for the home bar, which the keyboard covers */
+.phone .bsheet { bottom: var(--kb, 0px); }
+.phone[data-kb] .bsheet { padding-bottom: 0; }
+.phone .sheetbody.fill { overflow: hidden; padding: 0; }
+.phone .sheetbody.fill .card1 { height: 100%; border: 0; border-radius: 0; }
+.phone .toasts { z-index: 9; }
 .atlas-root.phone { --top: 48px; }
 .phone .top { gap: 8px; padding: 0 10px; padding-top: env(safe-area-inset-top); height: calc(var(--top) + env(safe-area-inset-top)); }
 .phone .back { height: 40px; min-width: 40px; padding: 0 12px; }
@@ -109,14 +133,25 @@ button.vital:hover .cap { color: var(--tx2); }
 .attnbar.calm { border-left-color: var(--l1); }
 .phone .layers { top: calc(var(--top) + 50px + env(safe-area-inset-top)); left: 8px; right: 8px; width: auto; max-width: none; margin: 0; }
 .phone .layers.noattn { top: calc(var(--top) + env(safe-area-inset-top)); }
-.phone .layers button { height: 38px; padding: 0 10px; }
+.phone .layers button { height: 40px; padding: 0 10px; }
 .phone .layers kbd { display: none; }
 .phone .toasts { width: auto; left: 8px; right: 8px; top: calc(var(--top) + 98px + env(safe-area-inset-top)); }
+/* a full conversation begins below the toasts */
+.phone:has(.bsheet.full) .toasts { top: calc(var(--vvt, 0px) + env(safe-area-inset-top)); left: 0; right: 0; background: var(--c1); }
+.phone:has(.bsheet.full) .toast { margin: 0 8px; }
+.phone:has(.bsheet.full) .toast:first-child { margin-top: 8px; }
+.phone:has(.bsheet.full) .toast:nth-child(n+3) { display: none; }
+.phone .toast .x { width: 40px; height: 40px; }
 .machsw { display: flex; position: fixed; left: 50%; transform: translateX(-50%); z-index: 5; gap: 2px; padding: 3px; background: var(--glass); border: 1px solid var(--l1); border-radius: 12px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); transition: bottom .35s cubic-bezier(.2,.8,.2,1); }
 .machsw button { height: 44px; padding: 0 16px; border-radius: 9px; font-size: 12px; color: var(--tx2); white-space: nowrap; }
 .machsw button.on { background: var(--tealS); color: var(--tealT); }
 .bsheet { display: flex; flex-direction: column; position: fixed; left: 0; right: 0; bottom: 0; background: var(--glassHi); border-top: 1px solid var(--l2); border-radius: 16px 16px 0 0; z-index: 6; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); padding-bottom: env(safe-area-inset-bottom); transition: height .35s cubic-bezier(.2,.8,.2,1); }
 .grab { height: 18px; display: grid; place-items: center; flex: none; width: 100%; touch-action: none; }
+/* a finger needs more than the visible handle: upwards over the map, or a taller one when the sheet is full */
+.grab { position: relative; }
+.grab::before { content: ""; position: absolute; left: calc(50% - 70px); width: 140px; top: -22px; bottom: 0; }
+.bsheet.full .grab { height: 40px; }
+.bsheet.full .grab::before { display: none; }
 .grab i { width: 36px; height: 4px; border-radius: 999px; background: var(--l2); }
 .shh { display: flex; align-items: center; gap: 10px; padding: 0 6px 0 14px; min-height: 44px; flex: none; width: 100%; text-align: left; }
 .shh .tl { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -126,7 +161,7 @@ button.vital:hover .cap { color: var(--tx2); }
 .tabs { display: flex; gap: 4px; padding: 2px 10px 8px; overflow-x: auto; flex: none; scrollbar-width: none; }
 .tabs button { height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--l1); font-size: 12px; font-weight: 600; color: var(--tx2); white-space: nowrap; flex: none; }
 .tabs button.on { background: var(--tealS); border-color: var(--tealL); color: var(--tealT); }
-.sheetbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; overscroll-behavior: contain; }
+.sheetbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; overscroll-behavior: contain; overflow-anchor: none; }
 .sheetbody > .panel { background: var(--c1); overflow: visible; }
 .sheetbody > .panel .pbody { overflow: visible; }
 .sheetbody .card1 { background: var(--c1); border: 1px solid var(--l1); border-radius: 14px; overflow: hidden; }

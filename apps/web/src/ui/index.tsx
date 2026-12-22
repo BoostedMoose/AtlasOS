@@ -200,7 +200,34 @@ export const CloseIcon = () => (
 /** Markdown from agents and Core: rendered with marked, cleaned with DOMPurify. */
 export function Md({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(text ?? '', { async: false, gfm: true, breaks: true }) as string), [text]);
-  return <div className={cx('md', className)} dangerouslySetInnerHTML={{ __html: html }} />;
+  // each block of code gets a copy button; the button is ours, added after the cleaning
+  const withCopy = useMemo(() => html.replaceAll('<pre>', '<div class="codeb"><button type="button" class="cpy">Copy</button><pre>').replaceAll('</pre>', '</pre></div>'), [html]);
+  const click = (e: React.MouseEvent) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('.cpy');
+    if (!b) return;
+    void copyText(b.nextElementSibling?.textContent ?? '').then((ok) => {
+      b.textContent = ok ? 'Copied' : 'Not copied';
+      setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+    });
+  };
+  return <div className={cx('md', className)} onClick={click} dangerouslySetInnerHTML={{ __html: withCopy }} />;
+}
+
+/** Browsers offer the clipboard only on secure pages; over plain http in the home network the old way still works. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const t = document.createElement('textarea');
+    t.value = text;
+    t.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    return ok;
+  }
 }
 
 /** Text with `backtick` spans shown as inline code (commands and paths in attention items). */

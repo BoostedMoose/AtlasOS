@@ -1,9 +1,9 @@
-// Core permissions: which owner-only actions the resident assistant (Core) may be handed.
+// Core permissions (a card on the Core page): which owner-only actions Core may be handed. Saves at once.
 import { useMemo, useState } from 'react';
 import { useAtlas } from '../../../state.ts';
 import { saveSection, useSaving, useSettings } from '../model.ts';
 import type { Obj } from '../model.ts';
-import { Button, Card, cx, Note, Page, SaveText, Tag, TextInput } from '../ui.tsx';
+import { Button, Card, cx, Note, SaveText, Tag, TextInput } from '../ui.tsx';
 
 type Level = 'none' | 'ask' | 'yes';
 
@@ -31,24 +31,27 @@ function readAllow(): Record<string, 'ask' | 'yes'> {
   return a && typeof a === 'object' && !Array.isArray(a) ? { ...(a as Record<string, 'ask' | 'yes'>) } : {};
 }
 
-export function CorePermissionsPage() {
+export function CorePermissions() {
   const actions = useAtlas((s) => s.actions);
   const data = useSettings((s) => s.data);
   const saving = useSaving();
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
 
   const allow = useMemo(() => {
     const a = (data?.file.core as Obj | undefined)?.allow;
     return a && typeof a === 'object' && !Array.isArray(a) ? (a as Record<string, 'ask' | 'yes'>) : {};
   }, [data]);
 
-  const owner = useMemo(() => actions.filter((a) => a.audience === 'owner').sort((a, b) => a.name.localeCompare(b.name)), [actions]);
+  const owner = useMemo(() => actions.filter((a) => a.audience === 'owner' && a.handover !== false && !a.name.includes(':')).sort((a, b) => a.name.localeCompare(b.name)), [actions]);
   const handed = owner.filter((a) => allow[a.name] === 'ask' || allow[a.name] === 'yes');
   const unknown = Object.keys(allow).filter((k) => !owner.some((a) => a.name === k));
 
   const q = query.trim().toLowerCase();
-  const shown = owner.filter((a) => !q || a.name.toLowerCase().includes(q) || a.description.toLowerCase().includes(q) || a.module.toLowerCase().includes(q));
+  // the full list is long: unasked, only what is handed to Core shows
+  const shown = q ? owner.filter((a) => a.name.toLowerCase().includes(q) || a.description.toLowerCase().includes(q) || a.module.toLowerCase().includes(q))
+    : all ? owner : handed;
   const groups = useMemo(() => {
     const m = new Map<string, typeof owner>();
     for (const a of shown) m.set(a.module, [...(m.get(a.module) ?? []), a]);
@@ -71,27 +74,23 @@ export function CorePermissionsPage() {
   };
 
   return (
-    <Page
-      title="Core permissions"
-      intro="Some actions belong to you alone, like answering approvals or deleting files. Here you can hand single ones to Core, the assistant that runs on your computer. A handed action runs with your rights. Core can be talked into using it by text it reads, such as files or agent reports, so hand over as little as you can."
-    >
-      <Card>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[13px] font-semibold text-text">
-            {handed.length === 0 ? 'No actions are handed to Core.' : `${handed.length} of ${owner.length} actions are handed to Core.`}
-          </span>
-          <span className="ml-auto"><SaveText saving={saving} /></span>
-        </div>
-        {unknown.length > 0 && <Note level="warn">The settings file also lists {unknown.join(', ')}, which {unknown.length === 1 ? 'is' : 'are'} not an owner action on this server. {unknown.length === 1 ? 'It is' : 'They are'} kept as they are.</Note>}
-        <TextInput value={query} onChange={setQuery} placeholder="Search by name, description or module" aria-label="Search actions" />
-      </Card>
+    <Card title="What Core may do" anchor="core.permissions" right={<SaveText saving={saving} />}>
+      <p className="m-0 text-[12.5px] leading-snug text-muted">
+        Some actions belong to you alone, like answering approvals or deleting files. You can hand single ones to Core. A handed action runs with your rights.
+        Core can be talked into using it by text it reads, such as files or agent reports, so hand over as little as you can. Changes here apply at once.
+      </p>
+      <span className="text-[13px] font-semibold text-text">
+        {handed.length === 0 ? 'No actions are handed to Core.' : `${handed.length} of ${owner.length} actions are handed to Core.`}
+      </span>
+      {unknown.length > 0 && <Note level="warn">The settings file also lists {unknown.join(', ')}, which {unknown.length === 1 ? 'is' : 'are'} not an owner action on this server. {unknown.length === 1 ? 'It is' : 'They are'} kept as they are.</Note>}
+      <TextInput value={query} onChange={setQuery} placeholder="Search actions by name, description or module" aria-label="Search actions" />
 
       {owner.length === 0 && <Note>The list of actions has not arrived yet.</Note>}
-      {owner.length > 0 && groups.length === 0 && <Note>No action matches “{query}”.</Note>}
+      {owner.length > 0 && q && groups.length === 0 && <Note>No action matches “{query}”.</Note>}
 
       {groups.map(([module, list]) => (
-        <Card key={module} title={module}>
-          <div className="flex flex-col gap-2">
+        <div key={module} className="flex flex-col gap-2">
+          <span className="label">{module}</span>
             {list.map((a) => {
               const level: Level = allow[a.name] === 'ask' || allow[a.name] === 'yes' ? allow[a.name] : 'none';
               const askOnly = ASK_ONLY(a.name);
@@ -138,9 +137,14 @@ export function CorePermissionsPage() {
                 </div>
               );
             })}
-          </div>
-        </Card>
+        </div>
       ))}
-    </Page>
+
+      {!q && owner.length > 0 && (
+        <div>
+          <Button kind="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show only what is handed over' : `Show all ${owner.length} actions`}</Button>
+        </div>
+      )}
+    </Card>
   );
 }

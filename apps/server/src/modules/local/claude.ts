@@ -4,15 +4,15 @@
 // caller's next chat() brings their results; then the same turn goes on. A request that does not continue
 // the running turn starts a new one with the conversation rendered into the prompt.
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { Json } from '@atlas/protocol';
+import type { Json, ModelChoice } from '@atlas/protocol';
 import type { ConfigStore } from '../../kernel/config.ts';
 import type { Log } from '../../kernel/module.ts';
 import type { ChatMessage, ChatResult, LocalModel } from '../../kernel/services.ts';
-import { claudeReachable, HOST_PREFIX, openToolSession, resolveExecutable } from '../claude/chat.ts';
+import { canStopThinking, claudeReachable, HOST_PREFIX, listModels, openToolSession, resolveExecutable } from '../claude/chat.ts';
 import type { HostToolResult, ToolSession } from '../claude/chat.ts';
 import { continuation, renderPrompt, StepAssembler } from './claudemap.ts';
 
-export type ClaudeChatRequest = Parameters<LocalModel['chat']>[0] & { model?: string };
+export type ClaudeChatRequest = Parameters<LocalModel['chat']>[0];
 
 export class ClaudeChatError extends Error {
   /** offline: no network; limit: subscription limit reached; unavailable: switched off or not installed */
@@ -28,6 +28,10 @@ export const DEFAULT_FALLBACK_MODEL = 'haiku';
 /** a step may wait this long for Claude's first event, and this long between two events */
 const FIRST_EVENT_MS = 120_000;
 const EVENT_GAP_MS = 90_000;
+/** newer models send the summary of their reasoning only when they have finished it: a long silence is normal then */
+const THINKING_GAP_MS = 5 * 60_000;
+/** output tokens allowed on top of the answer when the model reasons, so the answer is not cut off */
+const THINKING_TOKENS = 16_000;
 /** a turn with open tool calls waits this long for their results before it is closed */
 const CONTINUE_MS = 5 * 60_000;
 const MAX_TURNS = 12;
@@ -40,7 +44,6 @@ const ERRORS: Record<string, string> = {
   billing_error: 'Claude reports a billing problem with the account.',
   rate_limit: 'The Claude subscription limit is reached.',
   overloaded: 'Claude is overloaded right now; try again shortly.',
-  model_not_found: 'The model set for the Claude fallback (core.fallbackModel) is not available to this account.',
   max_output_tokens: 'The reply hit the output limit.',
 };
 const LIMIT_TEXT = /^(You've hit your|You've reached your|You're out of|Your org is out of usage)/;
@@ -51,9 +54,14 @@ interface Step { asm: StepAssembler; started: number; resolve: (r: ChatResult) =
 
 interface Live {
   n: number;
-  purpose: string;
+  /** purpose and conversation: only a request of the same one continues or replaces this turn */
+  key: string;
   session: ToolSession;
   model: string;
+  /** the full id Claude Code resolved the model to */
+  modelId?: string;
+  /** the model may reason in this turn (asked for, or it cannot be switched off) */
+  thinks: boolean;
   known: ChatMessage[];
   pending: Pending[];
   waiters: Waiter[];
@@ -81,10 +89,11 @@ export interface ClaudeChatDeps {
 
 export function createClaudeChat(deps: ClaudeChatDeps) {
   const { config, log } = deps;
-  /** open turns; at most one per purpose waits for tool results */
+  /** open turns; at most one per conversation waits for tool results */
   const lives = new Set<Live>();
   let count = 0;
 
+  const keyOf = (req: ClaudeChatRequest) => `${req.purpose ?? 'other'}/${req.thread ?? ''}`;
   const modelOf = (req: ClaudeChatRequest) => req.model || config.value.core.fallbackModel || DEFAULT_FALLBACK_MODEL;
 
   function match(L: Live) {
@@ -141,11 +150,11 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       clearTimeout(L.idle);
       L.idle = setTimeout(() => close(L), CONTINUE_MS);
     }
-    step.resolve({ ...r, seconds, tokensPerSec });
+    step.resolve({ ...r, seconds, tokensPerSec, model: L.modelId ?? L.model });
   }
 
   function handle(L: Live, m: SDKMessage) {
-    if (L.step) arm(L, EVENT_GAP_MS);
+    if (L.step) arm(L, L.thinks ? THINKING_GAP_MS : EVENT_GAP_MS);
     switch (m.type) {
       case 'stream_event':
         if (m.parent_tool_use_id || !L.step) return;
@@ -154,7 +163,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       case 'assistant':
         if (m.parent_tool_use_id) return;
         if (m.error) {
-          L.errorText = ERRORS[m.error] ?? (textOf(m.message?.content) || `Claude reported an error (${m.error}).`);
+          L.errorText = m.error === 'model_not_found' ? `The Claude model "${L.model}" is not available to this account.` : ERRORS[m.error] ?? (textOf(m.message?.content) || `Claude reported an error (${m.error}).`);
           if (m.error === 'rate_limit') fail(L, new ClaudeChatError('limit', L.errorText));
         }
         return;
@@ -170,6 +179,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       }
       case 'system':
         if (m.subtype === 'init') {
+          L.modelId = m.model || undefined;
           const foreign = (m.tools ?? []).filter((t) => !t.startsWith(HOST_PREFIX));
           if (foreign.length) log.warn(`Claude Code offers more than the AtlasOS tools: ${foreign.join(', ')}`);
           if (m.apiKeySource && m.apiKeySource !== 'none') log.warn(`Claude Code uses an API key (${m.apiKeySource}) instead of the subscription login.`);
@@ -216,15 +226,17 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
   }
 
   function open(req: ClaudeChatRequest): Live {
-    const { system, prompt } = renderPrompt(req.messages);
+    const { system, prompt, images } = renderPrompt(req.messages, req.purpose === 'chat' ? 'Assistant' : 'Core', req.purpose === 'service' ? 'Service' : 'Owner');
     const model = modelOf(req);
+    const thinks = !!req.think || !canStopThinking(model);
     const L = {} as Live;
-    Object.assign(L, { n: ++count, purpose: req.purpose ?? 'other', model, known: req.messages, pending: [], waiters: [], closed: false, steps: 0, stderr: '' });
+    Object.assign(L, { n: ++count, key: keyOf(req), model, thinks, known: req.messages, pending: [], waiters: [], closed: false, steps: 0, stderr: '' });
     L.session = openToolSession({
       executable: config.value.providers.claude.path,
       model,
       system,
       prompt,
+      images,
       tools: (req.tools ?? []).map((t) => ({ name: t.function.name, description: t.function.description, parameters: t.function.parameters })),
       onCall: (name, args) => new Promise<HostToolResult>((resolve) => {
         if (L.closed) { resolve({ text: 'The turn is closed.', isError: true }); return; }
@@ -233,7 +245,8 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       }),
       cwd: deps.cwd(),
       maxTurns: MAX_TURNS,
-      maxOutputTokens: req.maxTokens,
+      think: !!req.think,
+      maxOutputTokens: req.maxTokens && thinks ? req.maxTokens + THINKING_TOKENS : req.maxTokens,
       stderr: (d) => { L.stderr = (L.stderr + d).slice(-4000); },
     });
     lives.add(L);
@@ -242,8 +255,8 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
 
   async function chat(req: ClaudeChatRequest): Promise<ChatResult> {
     if (req.signal?.aborted) throw new ClaudeChatError('aborted', 'Stopped.');
-    const purpose = req.purpose ?? 'other';
-    const waiting = [...lives].filter((x) => x.purpose === purpose && !x.closed && !x.step && x.pending.length);
+    const key = keyOf(req);
+    const waiting = [...lives].filter((x) => x.key === key && !x.closed && !x.step && x.pending.length);
     let current: Live | undefined;
     let cont: ReturnType<typeof continuation> = undefined;
     for (const x of waiting) {
@@ -264,7 +277,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       }
     } else {
       for (const x of waiting) close(x);
-      if (!config.value.providers.claude.enabled) throw new ClaudeChatError('unavailable', 'Claude is switched off in the settings (Providers → Claude).');
+      if (!config.value.providers.claude.enabled) throw new ClaudeChatError('unavailable', 'Claude is switched off in the settings (Settings → Models).');
       try {
         L = open(req);
       } catch (e) {
@@ -273,13 +286,15 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
     }
     const fresh = !cont;
     return new Promise<ChatResult>((resolve, reject) => {
-      const onAbort = () => fail(L, new ClaudeChatError('aborted', 'Stopped.'));
+      // a turn that has given its answer only reports its usage and ends by itself
+      const onAbort = () => { if (L.step || L.pending.length) fail(L, new ClaudeChatError('aborted', 'Stopped.')); };
       req.signal?.addEventListener('abort', onAbort, { once: true });
       const done = () => req.signal?.removeEventListener('abort', onAbort);
       L.step = {
-        asm: new StepAssembler(req.onDelta, HOST_PREFIX),
+        asm: new StepAssembler(req.onDelta, HOST_PREFIX, req.onThinking),
         started: Date.now(),
-        resolve: (r) => { done(); resolve(r); },
+        // while its tool calls run, a stop still has to end the turn
+        resolve: (r) => { if (!r.toolCalls.length) done(); resolve(r); },
         reject: (e) => { done(); reject(e); },
       };
       arm(L, FIRST_EVENT_MS);
@@ -290,15 +305,30 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
   /** Whether Claude can stand in now, and why not in plain words. */
   async function ready(): Promise<{ ok: boolean; reason?: string; offline?: boolean }> {
     const c = config.value.providers.claude;
-    if (!c.enabled) return { ok: false, reason: 'Claude is switched off in the settings (Providers → Claude).' };
+    if (!c.enabled) return { ok: false, reason: 'Claude is switched off in the settings (Settings → Models).' };
     if (!resolveExecutable(c.path)) return { ok: false, reason: `Claude Code was not found${c.path ? ` at "${c.path}"` : ''}.` };
     if (!(await claudeReachable())) return { ok: false, offline: true, reason: 'There is no network connection, so Claude cannot be reached.' };
     return { ok: true };
   }
 
+  let known: { at: number; path: string; models: ModelChoice[] } | undefined;
+  /** Models for a picker: what Claude Code offers this login, or the usual aliases when it does not say. */
+  async function models(): Promise<ModelChoice[]> {
+    const path = config.value.providers.claude.path;
+    if (known && known.path === path && Date.now() - known.at < 3_600_000) return known.models;
+    try {
+      const list = await listModels(path, deps.cwd());
+      if (list.length) { known = { at: Date.now(), path, models: list }; return list; }
+    } catch (e) {
+      log.warn('the Claude models could not be listed:', (e as Error).message);
+    }
+    return ['Haiku', 'Sonnet', 'Opus'].map((name) => ({ id: name.toLowerCase(), name, think: true, images: true }));
+  }
+
   return {
     chat,
     ready,
+    models,
     model: () => config.value.core.fallbackModel || DEFAULT_FALLBACK_MODEL,
     stop: () => { for (const x of [...lives]) close(x); },
   };

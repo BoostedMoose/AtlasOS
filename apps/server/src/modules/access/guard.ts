@@ -170,7 +170,7 @@ export function hostRefusal(raw: string | undefined): string {
   if (!shown) return 'AtlasOS needs a Host header. Open it through its address in the browser.';
   const name = parseHost(shown)?.host ?? shown;
   return `AtlasOS does not answer under the address "${shown}". This protects it against foreign web pages (DNS rebinding). `
-    + `If this is your address for AtlasOS, open it once through this machine's IP address and add "${name}" in Settings → Server → Allowed hosts.`;
+    + `If this is your address for AtlasOS, open it once through this machine's IP address and add "${name}" in Settings → Access.`;
 }
 
 const defaultPort = (scheme: string) => (scheme === 'https:' || scheme === 'wss:' ? '443' : '80');

@@ -2,8 +2,9 @@
 // Modules write into it; the browser, the panels and Core read it. Every change is broadcast.
 import { randomUUID } from 'node:crypto';
 import type {
-  AtlasEvent, AttentionItem, Item, Json, LimitGauge, MachineStats, Relation, ServerMessage, Session, Thing, UiCommand, CoreMessage,
+  AtlasEvent, AttentionItem, Chat, ChatEntry, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, Session, Thing, UiCommand, CoreMessage, CoreState,
 } from '@atlas/protocol';
+import { DETAIL_EVENTS, effectOf, levelOf } from '@atlas/protocol';
 import type { Db } from './db.ts';
 
 type Broadcast = (msg: ServerMessage) => void;
@@ -19,6 +20,8 @@ export class Store {
   attention = new Map<string, AttentionItem>();
   limits: LimitGauge[] = [];
   stats = new Map<string, MachineStats>();
+  /** whether Core is answering; in the snapshot, so a browser that connects mid-answer knows */
+  coreState: CoreState = { busy: false, queued: 0 };
   private db: Db;
   private out: Broadcast = () => {};
   private listeners: { prefix: string; fn: EventListener }[] = [];
@@ -45,6 +48,7 @@ export class Store {
     for (const r of db.all<{ json: string }>("SELECT json FROM attention WHERE state = 'open'")) {
       const a = JSON.parse(r.json) as AttentionItem;
       this.attention.set(a.id, a);
+      this.armSnooze(a, 15_000);
     }
   }
 
@@ -131,10 +135,10 @@ export class Store {
     this.listeners.push({ prefix, fn });
   }
 
-  recentEvents(limit = 200, thing?: string): AtlasEvent[] {
-    const rows = thing
-      ? this.db.all('SELECT * FROM events WHERE thing = ? OR "to" = ? ORDER BY id DESC LIMIT ?', thing, thing, limit)
-      : this.db.all('SELECT * FROM events ORDER BY id DESC LIMIT ?', limit);
+  /** The last events, oldest first. `quiet` leaves out the ones that say little by themselves (DETAIL_EVENTS). */
+  recentEvents(limit = 200, thing?: string, quiet = false): AtlasEvent[] {
+    const where = [thing ? '(thing = ? OR "to" = ?)' : '', quiet ? `type NOT IN (${DETAIL_EVENTS.map(() => '?').join(', ')})` : ''].filter(Boolean).join(' AND ');
+    const rows = this.db.all(`SELECT * FROM events ${where ? `WHERE ${where} ` : ''}ORDER BY id DESC LIMIT ?`, ...(thing ? [thing, thing] : []), ...(quiet ? DETAIL_EVENTS : []), limit);
     return rows.reverse().map((r) => ({
       id: r.id as number, ts: r.ts as number, type: r.type as string,
       thing: (r.thing as string) ?? undefined, to: (r.to as string) ?? undefined, text: (r.text as string) ?? undefined,
@@ -142,10 +146,16 @@ export class Store {
     }));
   }
 
+  /** Forget the single tool calls and file changes of long ago; everything else stays. */
+  pruneEvents(olderThanMs = 14 * 86_400_000) {
+    this.db.run(`DELETE FROM events WHERE type IN (${DETAIL_EVENTS.map(() => '?').join(', ')}) AND ts < ?`, ...DETAIL_EVENTS, Date.now() - olderThanMs);
+  }
+
   // ── sessions & items ──
 
-  saveSession(session: Session) {
-    session.updatedAt = Date.now();
+  /** `at`: when it last did something, for sessions seen only from outside */
+  saveSession(session: Session, at = Date.now()) {
+    session.updatedAt = at;
     this.sessions.set(session.id, session);
     this.db.run('INSERT INTO sessions (id, updated, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET updated = excluded.updated, json = excluded.json',
       session.id, session.updatedAt, JSON.stringify(session));
@@ -173,31 +183,98 @@ export class Store {
     this.watchListeners.push(fn);
   }
 
-  items(session: string, limit = 2000): Item[] {
+  items(session: string, limit = 10_000): Item[] {
     return this.db.all<{ json: string }>('SELECT json FROM items WHERE session = ? ORDER BY ts, rowid LIMIT ?', session, limit).map((r) => JSON.parse(r.json));
   }
 
   // ── attention ──
 
-  /** Put something in front of the owner. Resolves with the chosen option id. */
+  /** Put something in front of the owner. Resolves with the chosen option id. The same id or key again updates the open
+   *  item: its age stays, and it is announced again only when it became more urgent. */
   ask(item: Omit<AttentionItem, 'id' | 'state' | 'createdAt'> & { id?: string }): { item: AttentionItem; answer: Promise<string> } {
+    const old = this.sameMatter(item);
+    if (old) {
+      const before = JSON.stringify(old);
+      const level = levelOf(old);
+      Object.assign(old, item, { id: old.id });
+      if (JSON.stringify(old) !== before) {
+        this.persistAttention(old);
+        this.out({ t: 'attention', item: old });
+        if (levelOf(old) < level) this.announce(old);
+      }
+      return { item: old, answer: new Promise<string>((res) => this.waiting.set(old.id, res)) };
+    }
     const full: AttentionItem = { ...item, id: item.id ?? newId('att'), state: 'open', createdAt: Date.now() };
     this.attention.set(full.id, full);
     this.persistAttention(full);
     this.out({ t: 'attention', item: full });
-    this.emit('attention.added', { thing: full.thing, text: full.title, data: { id: full.id, kind: full.kind } });
+    this.announce(full);
     const answer = new Promise<string>((res) => this.waiting.set(full.id, res));
     return { item: full, answer };
   }
 
-  /** A notice needs no answer; it is just shown until dismissed. */
-  notice(title: string, detail?: string, thing?: string) {
-    return this.ask({ kind: 'notice', title, detail, thing, options: [{ id: 'ok', label: 'OK' }] }).item;
+  private announce(a: AttentionItem) {
+    this.emit('attention.added', { thing: a.thing, text: a.title, data: { id: a.id, kind: a.kind, level: levelOf(a) } });
+  }
+
+  /** The open item about the same matter: same id, same key, or (notices without keys) the same title and thing. */
+  private sameMatter(x: Partial<AttentionItem>): AttentionItem | undefined {
+    if (x.id) return this.attention.get(x.id);
+    for (const a of this.attention.values()) {
+      if (x.key && a.key === x.key) return a;
+      if (x.kind === 'notice' && a.kind === 'notice' && !(x.key && a.key) && a.title === x.title && a.thing === x.thing) return a;
+    }
+    return undefined;
+  }
+
+  /** A notice needs no answer; it is shown until dismissed, or until `clear(key)` says the matter is settled.
+   *  Level 1: something is failing or being lost now; 2 (default): the owner should look soon; 3: good to know. */
+  notice(title: string, detail?: string, thing?: string, opts: { level?: 1 | 2 | 3; key?: string; quiet?: boolean } = {}) {
+    return this.ask({
+      kind: 'notice', title, detail, thing, options: [{ id: 'ok', label: 'OK' }],
+      ...(opts.level ? { level: opts.level } : {}), ...(opts.key ? { key: opts.key } : {}), ...(opts.quiet ? { data: { quiet: true } } : {}),
+    }).item;
+  }
+
+  /** The matter behind a key is settled: withdraw its item, if one is open. */
+  clear(key: string) {
+    for (const a of [...this.attention.values()]) if (a.key === key) this.withdrawAttention(a.id);
+  }
+
+  /** Put an item off; it is announced again when the time is up. */
+  snooze(id: string, ms: number) {
+    const a = this.attention.get(id);
+    if (!a) return false;
+    a.snoozedUntil = Date.now() + ms;
+    this.persistAttention(a);
+    this.out({ t: 'attention', item: a });
+    this.emit('attention.snoozed', { thing: a.thing, text: a.title, data: { id, kind: a.kind, until: a.snoozedUntil } });
+    this.armSnooze(a);
+    return true;
+  }
+
+  private armSnooze(a: AttentionItem, atLeastMs = 0) {
+    const until = a.snoozedUntil;
+    if (until === undefined) return;
+    setTimeout(() => {
+      if (this.attention.get(a.id) !== a || a.snoozedUntil !== until) return;
+      if (until > Date.now()) { this.armSnooze(a); return; }
+      delete a.snoozedUntil;
+      this.persistAttention(a);
+      this.out({ t: 'attention', item: a });
+      this.announce(a);
+    }, Math.min(2 ** 31 - 1, Math.max(atLeastMs, until - Date.now()))).unref();
   }
 
   resolveAttention(id: string, resolution: string, data?: Record<string, Json>) {
     const item = this.attention.get(id);
     if (!item || item.state !== 'open') return false;
+    const effect = effectOf(item, resolution);
+    if (effect === 'keep') {
+      this.emit('attention.opened', { thing: item.thing, text: item.title, data: { id, kind: item.kind, option: resolution } });
+      return true;
+    }
+    if (effect !== 'close') return this.snooze(id, effect.snoozeMs);
     item.state = 'resolved';
     item.resolution = resolution;
     if (data) item.data = { ...(item.data ?? {}), ...data };
@@ -241,6 +318,34 @@ export class Store {
     this.out({ t: 'core', message });
   }
 
+  /** Core started or ended a turn, or its queue changed; sent only on a change */
+  setCoreState(state: CoreState) {
+    if (state.busy === this.coreState.busy && state.queued === this.coreState.queued) return;
+    this.coreState = { ...state };
+    this.out({ t: 'core.state', ...state });
+  }
+
+  chat(chat: Chat) {
+    this.out({ t: 'chat', chat });
+  }
+
+  chatRemoved(id: string) {
+    this.out({ t: 'chat.removed', id });
+  }
+
+  chatEntry(entry: ChatEntry) {
+    this.out({ t: 'chat.entry', entry });
+  }
+
+  job(job: ModelJob) {
+    this.out({ t: 'job', job });
+  }
+
+  /** what a connected service asked and got, for the owner to watch (kept by the gateway module) */
+  service(m: Extract<ServerMessage, { t: 'service.talk' | 'service.removed' | 'service.entry' }>) {
+    this.out(m);
+  }
+
   snapshot(): ServerMessage {
     return {
       t: 'snapshot',
@@ -250,6 +355,7 @@ export class Store {
       attention: [...this.attention.values()],
       limits: this.limits,
       stats: [...this.stats.values()],
+      core: this.coreState,
     };
   }
 }

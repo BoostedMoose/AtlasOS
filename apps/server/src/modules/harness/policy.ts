@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import type { Mandate, Session } from '@atlas/protocol';
 import type { Zone } from '../../kernel/config.ts';
 import type { ToolRequest } from '../../kernel/services.ts';
-import { fold, isInside, norm, realLoose } from './paths.ts';
+import { fold, isInside, norm, realLoose, realRoot, within } from './paths.ts';
 import { classify, flavorFor } from './shell.ts';
 
 type AskOrAllow = 'ask' | 'allow';
@@ -108,11 +108,12 @@ export interface ZoneSource {
   from: 'place' | 'policy' | 'project';
 }
 
-/** Deepest zone source containing the path. */
+/** Deepest zone source containing the path: under the source's configured path or its real location
+ *  (the paths asked about are real ones; a place on a mapped drive is configured as P:\…). */
 export function zoneSourceOf(path: string, sources: ZoneSource[]): ZoneSource | undefined {
   let best: ZoneSource | undefined;
   for (const s of sources) {
-    if (!isInside(s.path, path)) continue;
+    if (!within(s.path, path)) continue;
     if (!best || norm(s.path).length > norm(best.path).length) best = s;
   }
   return best;
@@ -156,12 +157,14 @@ export interface Decision {
   reason: string;
   /** an "ask" a mandate turns into "allow" */
   liftable: boolean;
+  /** an "ask" the owner may answer once for the whole session; false: what lies outside the project or is protected */
+  session?: boolean;
   /** inside a mandate: the question to park (decision is then deny) */
   park?: string;
 }
 
 const RANK = { allow: 0, liftable: 1, ask: 2, deny: 3 } as const;
-type Step = { d: 'allow' | 'liftable' | 'ask' | 'deny'; why: string };
+type Step = { d: 'allow' | 'liftable' | 'ask' | 'deny'; why: string; session?: boolean };
 
 function worst(steps: Step[]): Step {
   return steps.reduce((a, b) => (RANK[b.d] > RANK[a.d] ? b : a), { d: 'allow', why: '' } as Step);
@@ -171,7 +174,10 @@ export function mandateActive(m: Mandate | undefined, now = Date.now()): m is Ma
   return !!m && m.state === 'active' && m.endsAt > now;
 }
 
-const short = (p: string, root: string) => (isInside(root, p) ? p.slice(norm(root).length).replace(/^[\\/]/, '') || '.' : p);
+const short = (p: string, root: string) => {
+  const r = isInside(root, p) ? norm(root) : within(root, p) ? realRoot(root) : undefined;
+  return r ? p.slice(r.length).replace(/^[\\/]/, '') || '.' : p;
+};
 
 export function evaluate(env: Env, input: DecideInput): Decision {
   const { tool, task } = input;
@@ -182,7 +188,8 @@ export function evaluate(env: Env, input: DecideInput): Decision {
   const projectZone = zoneOfIn(env, projectRoot);
   const protectedPaths = [...env.protectedPaths, ...(input.gitDirs ?? []).flatMap((g) => [join(g, 'hooks'), join(g, 'config'), join(g, 'config.worktree'), join(g, 'atlas-hooks')])];
 
-  const inOwn = (p: string) => isInside(workRoot, p) || isInside(projectRoot, p);
+  // the paths asked about are real (realLoose); the roots may be named through a mapped drive or a link
+  const inOwn = (p: string) => within(workRoot, p) || within(projectRoot, p);
 
   const readStep = (raw: string): Step => {
     const p = realLoose(raw);
@@ -198,14 +205,14 @@ export function evaluate(env: Env, input: DecideInput): Decision {
 
   const writeStep = (raw: string): Step => {
     const p = realLoose(raw);
-    const prot = protectedPaths.find((x) => isInside(x, p));
+    const prot = protectedPaths.find((x) => within(x, p));
     if (prot) return { d: 'ask', why: `changes ${p}: the harness, Atlas memory, settings and git hooks or configuration are always the owner's decision` };
     if (/[\\/]\.git([\\/]|$)/.test(p) && inOwn(p)) return { d: 'ask', why: `changes git's internal folder (${short(p, workRoot)})` };
-    if (inMandate && isInside(projectRoot, p) && !isInside(workRoot, p)) {
+    if (inMandate && within(projectRoot, p) && !within(workRoot, p)) {
       return { d: 'ask', why: `writes to the owner's checkout (${short(p, projectRoot)}); this mandate works in ${workRoot}` };
     }
-    if (isInside(workRoot, p) || isInside(projectRoot, p)) {
-      if (projectZone === 'read') return { d: 'ask', why: `the project is read-only and ${short(p, workRoot)} would change` };
+    if (inOwn(p)) {
+      if (projectZone === 'read') return { d: 'ask', why: `the project is read-only and ${short(p, workRoot)} would change`, session: true };
       return P.defaults.editInProject === 'allow' ? { d: 'allow', why: '' } : { d: 'liftable', why: `changes ${short(p, workRoot)} in the project` };
     }
     const src = zoneSourceOf(p, env.zones);
@@ -249,11 +256,12 @@ export function evaluate(env: Env, input: DecideInput): Decision {
   }
 
   const w = worst(steps);
+  const session = steps.every((s) => s.d === 'allow' || s.d === 'liftable' || !!s.session);
   if (w.d === 'allow') return { decision: 'allow', reason: inMandate ? 'allowed' : 'allowed by the policy', liftable: false };
   if (w.d === 'deny') return { decision: 'deny', reason: cap(w.why), liftable: false };
   if (w.d === 'liftable') {
     if (inMandate) return { decision: 'allow', reason: `allowed by the mandate: ${w.why}`, liftable: true };
-    return { decision: 'ask', reason: `${cap(w.why)}. Without a mandate this is asked.`, liftable: true };
+    return { decision: 'ask', reason: `${cap(w.why)}. Without a mandate this is asked.`, liftable: true, session };
   }
   // ask that no mandate lifts
   if (inMandate) {
@@ -262,7 +270,7 @@ export function evaluate(env: Env, input: DecideInput): Decision {
       reason: `Parked for the owner: ${w.why}. A mandate cannot allow this. The question is recorded for the owner's review; continue with the work that does not depend on it, and stop when nothing is left.`,
     };
   }
-  return { decision: 'ask', reason: `${cap(w.why)}. A mandate could not allow this either.`, liftable: false };
+  return { decision: 'ask', reason: `${cap(w.why)}. A mandate could not allow this either.`, liftable: false, session };
 }
 
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);

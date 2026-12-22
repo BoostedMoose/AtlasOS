@@ -69,6 +69,21 @@ export interface AtlasEvent {
 
 export type Provider = 'claude' | 'codex' | 'local' | (string & {});
 
+/** Who started a run or chat, or wrote a message in it. Absent on older records: unknown. */
+export type Author = 'owner' | 'core' | 'system';
+
+/** A file the owner added to a message (chat, Core or agent). Content: GET /api/attachments/<id>. */
+export interface Attachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** how it reaches the model: as a picture, as text (also text taken from PDFs and documents), or not readable */
+  kind: 'image' | 'text' | 'unreadable';
+  /** what the owner should know, e.g. "only the first 40 pages were read" */
+  note?: string;
+}
+
 export type SessionState = 'starting' | 'running' | 'waiting' | 'idle' | 'finished' | 'failed' | 'stopped';
 
 export interface Session {
@@ -82,8 +97,14 @@ export interface Session {
   state: SessionState;
   /** started from AtlasOS (true) or only observed (false, view-only) */
   controllable: boolean;
+  startedBy?: Author;
+  /** run this one took over from (continued with another provider) */
+  continues?: string;
   model?: string;
   mandate?: string; // mandate id
+  /** chosen at dispatch; kept for follow-ups */
+  effort?: string;
+  think?: boolean;
   startedAt: number;
   updatedAt: number;
   usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number; turns?: number };
@@ -101,6 +122,13 @@ export interface Item {
   ts: number;
   type: ItemType;
   text?: string;
+  /** type=user: who wrote it */
+  from?: Author;
+  attachments?: Attachment[];
+  /** type=user, first of a run: the full prompt the agent received (charter, memory, briefing, task), when it differs from `text` */
+  prompt?: string;
+  /** step of a subagent: id of the tool item (in the same session) that started the subagent */
+  parentItem?: string;
   tool?: {
     name: string;
     input?: Json;
@@ -108,6 +136,8 @@ export interface Item {
     status: 'running' | 'ok' | 'error' | 'denied';
     /** files touched, for the map and co-change detection */
     files?: string[];
+    /** pictures the tool showed the agent (a screenshot, an image it read), at most 4; content: GET /api/attachments/<id> */
+    images?: Attachment[];
   };
 }
 
@@ -116,6 +146,10 @@ export interface DispatchRequest {
   project: string; // thing id or project slug
   task: string;
   model?: string;
+  /** claude and codex: how hard the model works (see agent.providers → options.effort) */
+  effort?: string;
+  /** local: reason before each step (true) or not (false); omitted = the model server's default */
+  think?: boolean;
   mandate?: MandateGrant;
   /** resume an earlier session instead of starting fresh */
   resume?: string;
@@ -125,6 +159,8 @@ export interface MandateGrant {
   scope: { project: string; branch?: string; milestone?: string };
   minutes: number;
   budget: { kind: 'turns' | 'tokens' | 'local-only'; amount?: number };
+  /** no review item at the end: whoever granted it presents the result (proposal builds) */
+  quiet?: boolean;
 }
 
 export interface Mandate extends MandateGrant {
@@ -149,12 +185,30 @@ export interface AttentionItem {
   thing?: string;
   session?: string;
   /** buttons; the chosen id is sent back with `attention.resolve` */
-  options: { id: string; label: string; style?: 'primary' | 'danger' | 'plain' }[];
+  options: {
+    id: string; label: string; style?: 'primary' | 'danger' | 'plain';
+    /** the button only leads somewhere; the item stays open */
+    keep?: boolean;
+    /** the button puts the item off for this long */
+    snoozeMs?: number;
+  }[];
   state: 'open' | 'resolved';
   resolution?: string;
   createdAt: number;
+  /** `quiet: true`: no push and no toast */
   data?: Record<string, Json>;
+  /** how important it is (attention.ts); absent: worked out from the kind */
+  level?: 1 | 2 | 3;
+  /** names the matter: asking again with the same key updates the open item instead of adding one */
+  key?: string;
+  /** withdrawn by itself at this time */
+  expiresAt?: number;
+  /** put off by the owner until then */
+  snoozedUntil?: number;
 }
+
+export * from './attention.ts';
+export * from './events.ts';
 
 // ───────────────────────── actions ─────────────────────────
 
@@ -176,6 +230,8 @@ export interface ActionInfo {
    */
   audience: 'owner' | 'core';
   module: string;
+  /** false: the settings cannot hand it to Core (core.allow has no effect on it) */
+  handover?: false;
 }
 
 export interface ActionResult<T = Json> {
@@ -232,11 +288,158 @@ export interface MachineStats {
   ts: number;
 }
 
+// ───────────────────────── chats ─────────────────────────
+
+/** A conversation with one model, beside Core, started by the owner or by Core. No tools: it talks, it does not act.
+ *  The owner sees and can join every chat; Core can read every chat when it needs to, but writes only in the ones it started. */
+export interface Chat {
+  id: string;
+  provider: 'local' | 'claude' | 'codex';
+  /** empty: the provider's configured default */
+  model?: string;
+  title: string;
+  startedBy: Author;
+  /** let the model reason before answering, and show it */
+  think: boolean;
+  /** let the model search the web and read pages; absent in chats from before this existed: yes */
+  web?: boolean;
+  /** standing instruction for this conversation */
+  system?: string;
+  state: 'idle' | 'answering';
+  /** last entry of the branch being shown; the conversation is this entry and its parents */
+  leaf?: string;
+  pinned?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** One search or one page a model asked for while it wrote an answer. */
+export interface WebStep {
+  kind: 'search' | 'read';
+  /** the search words, or the address */
+  text: string;
+  /** read: title of the page */
+  title?: string;
+  /** search: what was found */
+  hits?: { title: string; url: string }[];
+  /** absent while it runs */
+  ok?: boolean;
+  /** why it failed, in plain words */
+  error?: string;
+}
+
+export interface ChatEntry {
+  id: string;
+  chat: string;
+  /** entry this one follows; siblings are versions (an edited message, a retried answer). null: the first */
+  parent: string | null;
+  /** user: a message to the model, written by `from` */
+  role: 'user' | 'assistant' | 'error';
+  from?: Author;
+  attachments?: Attachment[];
+  text: string;
+  /** the model's reasoning, as far as the provider shows it */
+  reasoning?: string;
+  /** role=assistant: what was looked up in the web for this answer, in order */
+  web?: WebStep[];
+  ts: number;
+  /** false while the model is still writing */
+  done: boolean;
+  /** role=assistant: what wrote it; one chat may use several models */
+  provider?: Chat['provider'];
+  model?: string;
+  /** role=assistant: so many of the oldest messages were left out because the conversation did not fit this model's context */
+  omitted?: number;
+  /** role=assistant: the answer stopped at the length limit */
+  cut?: boolean;
+}
+
+/** A model the owner can pick. */
+export interface ModelChoice {
+  id: string;
+  name: string;
+  note?: string;
+  /** reasoning can be switched on and off */
+  think: boolean;
+  /** takes pictures */
+  images: boolean;
+}
+
+/** chat.models: what each provider offers now */
+export interface ProviderModels {
+  provider: Chat['provider'];
+  ok: boolean;
+  reason?: string;
+  /** id of the model used when none is chosen */
+  default?: string;
+  models: ModelChoice[];
+  /** whether a chat with it can use the web, and why not */
+  web?: { ok: boolean; reason?: string };
+}
+
+/** A background call AtlasOS itself makes to a model (summaries, memory, suggestions): listed so nothing runs unseen. */
+export interface ModelJob {
+  id: string;
+  /** what it is for, in plain words */
+  purpose: string;
+  provider: 'local' | 'claude';
+  model?: string;
+  state: 'running' | 'ok' | 'failed';
+  prompt: string;
+  output?: string;
+  reasoning?: string;
+  startedAt: number;
+  endedAt?: number;
+}
+
+// ───────────────────────── connections ─────────────────────────
+
+/** What the key of a connected service allows: only talking, also looking things up, also changing things. */
+export type ServiceLevel = 'talk' | 'read' | 'act';
+
+/** What one connected service and AtlasOS said to each other. Kept apart from the owner's conversation with Core. */
+export interface ServiceTalk {
+  id: string;
+  /** id of the key, and the name it had then (the key may be gone) */
+  service: string;
+  name: string;
+  /** chat: it asked a model. mcp: it used actions with a model of its own. */
+  via: 'chat' | 'mcp';
+  /** core, local, claude or codex; via=chat only */
+  model?: string;
+  /** what the key allowed at the last request */
+  level?: ServiceLevel;
+  /** an answer is being written */
+  running?: boolean;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ServiceEntry {
+  id: string;
+  talk: string;
+  ts: number;
+  /** service: what it sent. answer: what it got. action: what ran for it in AtlasOS, or was refused. tool: a tool of its
+   *  own the model asked it to run; the text is the result, once it sent one. error: why there was no answer. */
+  role: 'service' | 'answer' | 'action' | 'tool' | 'error';
+  text: string;
+  reasoning?: string;
+  /** role=answer: the model that wrote it */
+  model?: string;
+  /** ok: missing while it runs, and always for a tool of the service, which alone knows */
+  action?: { name: string; params?: Json; ok?: boolean };
+  /** role=tool: id of the call; `done` is false until the result came */
+  call?: string;
+  /** false while it is being written */
+  done?: false;
+}
+
 // ───────────────────────── wire ─────────────────────────
 
 export type ServerMessage =
   | { t: 'hello'; version: string; actions: ActionInfo[]; user: { signedIn: boolean } }
-  | { t: 'snapshot'; things: Thing[]; relations: Relation[]; sessions: Session[]; attention: AttentionItem[]; limits: LimitGauge[]; stats: MachineStats[] }
+  | { t: 'snapshot'; things: Thing[]; relations: Relation[]; sessions: Session[]; attention: AttentionItem[]; limits: LimitGauge[]; stats: MachineStats[]; /** absent from older servers */ core?: CoreState }
   | { t: 'things'; upsert?: Thing[]; remove?: string[] }
   | { t: 'relations'; upsert?: Relation[]; remove?: string[] }
   | { t: 'event'; event: AtlasEvent }
@@ -246,6 +449,14 @@ export type ServerMessage =
   | { t: 'limits'; limits: LimitGauge[] }
   | { t: 'stats'; stats: MachineStats }
   | { t: 'core'; message: CoreMessage }
+  | ({ t: 'core.state' } & CoreState)
+  | { t: 'chat'; chat: Chat }
+  | { t: 'chat.removed'; id: string }
+  | { t: 'chat.entry'; entry: ChatEntry }
+  | { t: 'job'; job: ModelJob }
+  | { t: 'service.talk'; talk: ServiceTalk }
+  | { t: 'service.removed'; id: string }
+  | { t: 'service.entry'; entry: ServiceEntry }
   | { t: 'ui'; command: UiCommand }
   | { t: 'result'; id: string; ok: boolean; result?: Json; error?: string };
 
@@ -264,13 +475,23 @@ export interface CoreMessage {
   id: string;
   role: 'owner' | 'core' | 'action';
   text: string;
+  attachments?: Attachment[];
   ts: number;
   /** for role=action: which action Core called and how it went */
-  action?: { name: string; params?: Json; ok?: boolean };
+  action?: { name: string; params?: Json; ok?: boolean; /** what it started or wrote to, for a direct link */ opened?: { session?: string; chat?: string } };
+  /** role=core: the model's reasoning before and while writing this message, when thinking is on */
+  reasoning?: string;
   /** streaming: false while Core is still writing this message */
   done: boolean;
   /** role=core/action: which model answered (the local model, or Claude standing in); absent on older messages */
   via?: 'local' | 'claude';
-  /** a quiet status line from Core (e.g. that it now runs on Claude), not an answer */
+  /** a quiet status line from Core (e.g. that it now runs on Claude, or what is new for the owner), not an answer */
   notice?: boolean;
+}
+
+/** Whether Core is answering: a turn runs, or messages wait for one. */
+export interface CoreState {
+  busy: boolean;
+  /** owner messages waiting behind the one being answered */
+  queued: number;
 }

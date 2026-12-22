@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { api, connect } from '../../../state.ts';
 import { useAction, useHas, useSectionDraft, useSettings } from '../model.ts';
 import type { FieldState } from '../model.ts';
+import { useNav } from '../nav.ts';
 import {
-  Button, Card, ConfirmButton, Dot, Field, ListEditor, Note, NumberInput, Outcome, Page, SaveBar, Switch, Tag, TextInput, Unavailable,
+  Button, Card, ConfirmButton, Dot, Field, Link, ListEditor, Note, NumberInput, Outcome, Page, SaveBar, Switch, Tag, TextInput, Unavailable,
 } from '../ui.tsx';
 import { ago } from '../words.ts';
 
@@ -12,6 +13,7 @@ const MIN = 8;
 type Device = { id: string; label?: string; ip?: string; lastSeen?: number; created?: number; current?: boolean };
 
 export function AccessPage() {
+  const go = useNav((s) => s.go);
   const server = useSectionDraft('server');
   const data = useSettings((s) => s.data);
   const hosts = server.field<string[]>(['allowedHosts']);
@@ -36,7 +38,7 @@ export function AccessPage() {
       <PasswordCard />
       <DevicesCard />
 
-      <Card title="Connection">
+      <Card title="Connection" anchor="access.connection">
         <Field label="Further names for this server" field={hosts as FieldState<unknown>}
           help={`Needed only when you open AtlasOS under a name other than ${machineName} or its address, for example the name your VPN gives it.`}>
           <ListEditor items={hosts.value ?? []} onChange={hosts.change} placeholder="e.g. atlas.home or workstation.tailnet.ts.net" />
@@ -59,38 +61,10 @@ export function AccessPage() {
         <Field label="Port" field={port as FieldState<unknown>} help="The address ends in this number. Takes effect after a restart; bookmarks on your devices must change with it.">
           <NumberInput value={port.value} onChange={port.change} min={1} max={65535} />
         </Field>
-        {restart && <Note level="warn">Saved. Restart AtlasOS (close its window and start it again) for the new port or HTTPS setting to apply.</Note>}
+        {restart && <Note level="warn">Saved. The new setting applies after a restart. <Link onClick={() => go('advanced', null, 'advanced.restart')}>Restart under Advanced ›</Link></Note>}
         <SaveBar dirty={server.dirty} saving={server.saving} onSave={() => void save()} onDiscard={server.discard} />
       </Card>
-
-      <RestartCard />
     </Page>
-  );
-}
-
-function RestartCard() {
-  const restart = useAction<{ restarting?: boolean }>('server.restart');
-  const [sent, setSent] = useState(false);
-  return (
-    <Card title="Restart">
-      {!restart.available ? <Unavailable /> : (
-        <>
-          <p className="m-0 text-[12.5px] leading-snug text-muted">
-            Stops AtlasOS and starts it again, for example after a new module was accepted or a port was changed. It works when AtlasOS was started with start.cmd or start.sh; started by hand, it only stops.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <ConfirmButton
-              label="Restart AtlasOS"
-              confirm="Restart now? This page reconnects on its own."
-              busy={restart.busy}
-              onConfirm={() => void restart.run().then((r) => { if (r !== undefined) setSent(true); })}
-            />
-          </div>
-          {sent && <Note>AtlasOS is restarting. This page reconnects when it is back.</Note>}
-          {restart.error && <Note level="bad">{restart.error}</Note>}
-        </>
-      )}
-    </Card>
   );
 }
 
@@ -103,7 +77,7 @@ function PasswordCard() {
   const differ = again.length > 0 && again !== next;
   const ready = old && next.length >= MIN && next === again;
   return (
-    <Card title="Password">
+    <Card title="Password" anchor="access.password">
       {!change.available ? <Unavailable /> : (
         <form
           className="flex flex-col gap-3"
@@ -144,7 +118,7 @@ function DevicesCard() {
   const canLogout = useHas('access.devices');
   const [out, setOut] = useState(false);
   return (
-    <Card title="Signed-in devices" right={list.available && <Button kind="ghost" small busy={list.busy} onClick={() => void list.run()}>Refresh</Button>}>
+    <Card title="Signed-in devices" anchor="access.devices" right={list.available && <Button kind="ghost" small busy={list.busy} onClick={() => void list.run()}>Refresh</Button>}>
       {!list.available && <Unavailable />}
       {list.error && <Note level="bad">{list.error}</Note>}
       {revoke.error && <Note level="bad">{revoke.error}</Note>}

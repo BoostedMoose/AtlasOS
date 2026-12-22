@@ -369,7 +369,8 @@ export class Observed {
         data: { relation: `${stat.kind}:${stat.from}>${stat.to}:observed`, kind: stat.kind, origin: 'observed' },
       });
     }
-    this.dirtyFlag = false;
+    // while projects may still be arriving, the pairs are looked at again
+    this.dirtyFlag = settling;
     this.recomputedAt = now;
     return stats;
   }

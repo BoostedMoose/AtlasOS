@@ -1,28 +1,56 @@
 // Toasts: the store's messages (results and failures of actions) and what happens on the map while the owner watches.
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AtlasEvent, UiCommand } from '@atlas/protocol';
-import { onEvent, onUi, useAtlas } from '../state.ts';
+import { isQuiet, levelOf } from '@atlas/protocol';
+import { onEvent, onUi, TOAST_MS, useAtlas } from '../state.ts';
 import { Btn, CloseIcon, Dot, go, openPanel, reachable } from '../ui/index.tsx';
+import { KIND_LABEL, openAttention } from '../ui/attention.ts';
+import { openRun } from '../ui/talk.ts';
 
-interface Note { id: number; t1: string; t2?: string; tone: 'ok' | 'warn' | 'bad' | 'teal'; action?: { label: string; run: () => void }; ttl: number }
+interface Note { id: number; t1: string; t2?: string; tone: 'ok' | 'warn' | 'bad' | 'teal'; action?: { label: string; run: () => void };
+  /** milliseconds; 0: until closed */
+  ttl: number }
 
 let seq = 0;
 const listeners = new Set<(n: Note) => void>();
 /** Show a toast with an action button (the store's toasts are text only). */
 export function notify(n: Omit<Note, 'id' | 'ttl'> & { ttl?: number }) {
-  const note = { ...n, id: ++seq, ttl: n.ttl ?? (n.tone === 'warn' || n.tone === 'bad' ? 8000 : 5000) };
+  const note = { ...n, id: ++seq, ttl: n.ttl ?? TOAST_MS[n.tone === 'teal' ? 'ok' : n.tone] };
   for (const fn of listeners) fn(note);
 }
 
 function fromEvent(e: AtlasEvent): Parameters<typeof notify>[0] | null {
   const name = (id?: string) => (id ? useAtlas.getState().things[id]?.name ?? id.replace(/^[a-z]+:/, '') : '');
+  const session = e.thing?.startsWith('agent:') ? e.thing.slice(6) : undefined;
   switch (e.type) {
-    case 'attention.added': return { t1: 'Needs you', t2: e.text, tone: 'warn', action: { label: 'Review', run: () => openPanel('attention') } };
-    case 'agent.started': return { t1: 'Agent started', t2: e.text ?? name(e.thing), tone: 'ok', action: e.thing ? { label: 'Watch', run: () => go(e.thing!) } : undefined };
-    case 'agent.finished': return { t1: 'Agent finished', t2: e.text ?? name(e.thing), tone: 'teal', action: e.thing ? { label: 'Show', run: () => go(e.thing!) } : undefined };
+    case 'attention.added': {
+      const item = useAtlas.getState().attention.find((a) => a.id === e.data?.id);
+      const level = item ? levelOf(item) : e.data?.level;
+      if (level === 3 || (item && isQuiet(item))) return null;
+      const action = { label: 'Show', run: () => openAttention(item?.id ?? null) };
+      return level === 2
+        ? { t1: KIND_LABEL[item?.kind ?? ''] ?? 'For you', t2: e.text, tone: 'teal', ttl: TOAST_MS.warn, action }
+        : { t1: 'Needs you', t2: e.text, tone: 'warn', action };
+    }
+    case 'agent.started': {
+      // agents started from here or by Core are announced by follow.ts, which may open them right away
+      if (session && useAtlas.getState().sessions[session]?.controllable) return null;
+      return { t1: 'Agent started', t2: e.text ?? name(e.thing), tone: 'ok', action: session ? { label: 'Watch', run: () => openRun(session) } : undefined };
+    }
+    case 'agent.turn': {
+      // a failure or a question is announced by its item; whoever has the run open sees its end
+      if (e.data?.outcome !== 'done' || !session || useAtlas.getState().watching === session) return null;
+      return { t1: 'Agent finished', t2: useAtlas.getState().sessions[session]?.title || name(e.thing), tone: 'teal', action: { label: 'Show', run: () => openRun(session) } };
+    }
     case 'app.started': return { t1: `${name(e.thing)} is running`, t2: e.text, tone: 'ok' };
+    case 'app.crashed': return { t1: e.text ?? `${name(e.thing)} crashed`, t2: 'Its last output is in the log.', tone: 'bad', action: e.thing ? { label: 'Log', run: () => go(e.thing!) } : undefined };
+    case 'app.restarting': return { t1: `${name(e.thing)} is being restarted`, t2: e.text, tone: 'warn' };
+    case 'limit.high': return { t1: 'Limit nearly used up', t2: e.text, tone: 'warn' };
     case 'app.stopped': return { t1: `${name(e.thing)} stopped`, t2: e.text, tone: 'teal' };
-    case 'sheet.published': return { t1: 'Sheet published', t2: e.text, tone: 'teal', action: e.thing ? { label: 'Show', run: () => go(e.thing!) } : undefined };
+    case 'sheet.published':
+      // announced by the item that asks for the decision or the review
+      if (e.data?.template === 'decision' || String(e.data?.sheet ?? '').startsWith('review-')) return null;
+      return { t1: 'Sheet published', t2: e.text, tone: 'teal', action: e.thing ? { label: 'Show', run: () => go(e.thing!) } : undefined };
     default: return null;
   }
 }
@@ -30,11 +58,22 @@ function fromEvent(e: AtlasEvent): Parameters<typeof notify>[0] | null {
 export function Toasts({ events = true }: { events?: boolean }) {
   const storeToasts = useAtlas((s) => s.toasts);
   const [notes, setNotes] = useState<Note[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+
+  // where toasts share the screen with a conversation, the layout makes room for them (shell.css)
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const root = document.documentElement.style;
+    const ro = new ResizeObserver(() => root.setProperty('--toasts', `${Math.ceil(el.getBoundingClientRect().height)}px`));
+    ro.observe(el);
+    return () => { ro.disconnect(); root.removeProperty('--toasts'); };
+  }, []);
 
   useEffect(() => {
     const add = (n: Note) => {
       setNotes((list) => [n, ...list].slice(0, 3));
-      setTimeout(() => setNotes((list) => list.filter((x) => x.id !== n.id)), n.ttl);
+      if (n.ttl) setTimeout(() => setNotes((list) => list.filter((x) => x.id !== n.id)), n.ttl);
     };
     listeners.add(add);
     const offEvent = events ? onEvent((e) => { const n = fromEvent(e); if (n) notify(n); }) : () => {};
@@ -54,7 +93,7 @@ export function Toasts({ events = true }: { events?: boolean }) {
   ].slice(0, 4);
 
   return (
-    <div className="toasts" aria-live="polite">
+    <div ref={box} className="toasts" aria-live="polite">
       {shown.map((n) => (
         <div key={n.key} className={`toast ${n.tone}`} role={n.tone === 'bad' ? 'alert' : 'status'}>
           <Dot tone={n.tone === 'ok' ? 'ok' : n.tone === 'teal' ? 'teal' : n.tone} />

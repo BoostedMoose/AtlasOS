@@ -27,7 +27,7 @@ export default defineModule({
   setup(ctx) {
     const own = new Set<string>();
     const limits = new Limits(join(ctx.dataDir(), 'limits.json'), (g) => ctx.store.setLimits('claude', g));
-    const provider = createProvider({ config: ctx.config, log: ctx.log, limits, own });
+    const provider = createProvider({ config: ctx.config, log: ctx.log, limits, own, attachments: () => ctx.use('attachments') });
     const observer = new Observer(ctx, join(claudeHome(), 'projects'), own);
     const hookUrl = () => `http://127.0.0.1:${ctx.config.value.server.port}${hooks.HOOK_PATH}`;
     const backups = () => join(ctx.dataDir(), 'backups');

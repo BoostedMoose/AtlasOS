@@ -39,7 +39,7 @@ export interface ModuleContext {
 
 export interface ModuleDef {
   id: string;
-  /** shown in Settings → Modules */
+  /** shown in Settings → Advanced */
   name: string;
   description?: string;
   /** lower runs first; default 100. Services are fetched lazily, so order rarely matters. */
@@ -128,6 +128,7 @@ export class ModuleHost {
       try {
         await m.def.ready?.(m.ctx);
         this.loaded.push({ id: m.def.id, name: m.def.name, description: m.def.description, ok: true });
+        this.deps.store.clear(`module:${m.def.id}`);
       } catch (e) {
         this.fail(m.def.id, m.def.name, e);
       }
@@ -138,7 +139,7 @@ export class ModuleHost {
     const error = e instanceof Error ? e.message : String(e);
     console.error(`[modules] ${id} failed:`, e);
     this.loaded.push({ id, name, ok: false, error });
-    this.deps.store.notice(`Module "${name}" could not start`, error);
+    this.deps.store.notice(`"${name}" could not start`, `This part of AtlasOS is not working: ${error}`, undefined, { key: `module:${id}`, level: 1 });
   }
 
   async stopAll() {

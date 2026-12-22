@@ -139,5 +139,7 @@ export default defineModule({
 
   ready(ctx) {
     parts.get(ctx)?.suggester.restore();
+    // the observations are in the database: the relations they add up to are on the map from the start
+    parts.get(ctx)?.observed.recompute();
   },
 });

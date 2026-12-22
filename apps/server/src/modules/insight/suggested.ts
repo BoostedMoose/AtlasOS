@@ -354,7 +354,7 @@ export class Suggester {
     db.run(`INSERT INTO insight_analysis (project, attempt) VALUES (?, ?) ON CONFLICT (project) DO UPDATE SET attempt = excluded.attempt`, id, t0);
     let answer: string | null = null;
     try {
-      answer = await lm.utility(prompt, { system: SYSTEM, maxTokens: MAX_TOKENS, json: true });
+      answer = await lm.utility(prompt, { purpose: `Suggest areas and links for a project (${id})`, system: SYSTEM, maxTokens: MAX_TOKENS, json: true });
     } finally {
       this.running = null;
       this.noteActivity();

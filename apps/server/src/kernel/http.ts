@@ -21,6 +21,8 @@ export interface RouteOptions {
   public?: boolean;
   /** only from this machine (loopback), no login: for hooks of local tools */
   localOnly?: boolean;
+  /** the body is handed over as a stream, whatever its type; the handler limits its size */
+  raw?: boolean;
 }
 
 type RouteHandler = (req: FastifyRequest, reply: FastifyReply) => unknown;
@@ -87,7 +89,12 @@ export class Http {
       reply.code(status).send({ ok: false, error: err.message });
     });
 
-    for (const r of this.routes) app.route({ method: r.method, url: r.path, handler: r.handler, config: r.opts });
+    for (const r of this.routes) if (!r.opts.raw) app.route({ method: r.method, url: r.path, handler: r.handler, config: r.opts });
+    await app.register(async (scope) => {
+      scope.removeAllContentTypeParsers();
+      scope.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
+      for (const r of this.routes) if (r.opts.raw) scope.route({ method: r.method, url: r.path, handler: r.handler, config: r.opts });
+    });
 
     app.post('/api/actions/:name', async (req) => {
       const { name } = req.params as { name: string };
@@ -97,8 +104,8 @@ export class Http {
     app.get('/api/actions', async () => this.actions.list());
     app.get('/api/state', async () => this.store.snapshot());
     app.get('/api/events', async (req) => {
-      const q = req.query as { thing?: string; limit?: string };
-      return this.store.recentEvents(Math.min(Number(q.limit) || 200, 1000), q.thing);
+      const q = req.query as { thing?: string; limit?: string; all?: string };
+      return this.store.recentEvents(Math.min(Number(q.limit) || 200, 1000), q.thing, q.all !== '1');
     });
     app.get('/api/sessions/:id/items', async (req) => this.store.items((req.params as { id: string }).id));
 
@@ -171,10 +178,11 @@ export class Http {
         const secure = await this.build(await this.certificate());
         await secure.listen({ port: httpsPort, host });
         this.apps.push(secure);
+        this.store.clear('https');
         console.log(`[http] and on https://localhost:${httpsPort}`);
       } catch (e) {
         console.error('[http] HTTPS could not start:', e);
-        this.store.notice('HTTPS could not start', (e as Error).message);
+        this.store.notice('HTTPS could not start', (e as Error).message, undefined, { level: 2, key: 'https' });
       }
     }
   }

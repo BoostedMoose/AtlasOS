@@ -6,13 +6,16 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { CanUseTool, HookCallback, ModelUsage, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { CanUseTool, EffortLevel, HookCallback, ModelUsage, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Item, Json, Session } from '@atlas/protocol';
 import type { ConfigStore } from '../../kernel/config.ts';
 import type { Log } from '../../kernel/module.ts';
-import type { AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
+import type { Attachments, ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
+import { imagesIn, showImages } from '../attachments/seen.ts';
 import { toolFiles, toolKind, toolRequest } from './tools.ts';
 import type { Limits } from './limits.ts';
+import { claudeContent, claudeRefuses } from '../attachments/image.ts';
+import { LiveBlocks } from './stream.ts';
 
 /** a finished turn keeps the process for follow-ups this long; after that a follow-up resumes the session */
 const IDLE_MS = 15 * 60 * 1000;
@@ -36,6 +39,12 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'atlasos/0.1';
   env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS = '1';
   return env;
+}
+
+/** Reasoning with a readable summary: current models send empty thinking blocks unless one is asked for, and the
+ *  4.5 generation only knows a fixed budget. */
+export function readableThinking(model: string | undefined): Options['thinking'] {
+  return /(haiku|sonnet|opus)-4-5/.test(model ?? '') ? { type: 'enabled', budgetTokens: 4096 } : { type: 'adaptive', display: 'summarized' };
 }
 
 /** The configured executable as an absolute path (a bare name is looked up on PATH). */
@@ -67,7 +76,7 @@ export interface TestResult { ok: boolean; version?: string; reason?: string; lo
 export async function testClaude(path: string): Promise<TestResult> {
   const exe = resolveExecutable(path);
   if (!exe) {
-    return { ok: false, reason: `Claude Code was not found${path ? ` at "${path}"` : ''}. Install Claude Code, or set its path under Settings → Providers → Claude.` };
+    return { ok: false, reason: `Claude Code was not found${path ? ` at "${path}"` : ''}. Install Claude Code, or set its path under Settings → Models.` };
   }
   const v = await run(exe, ['--version'], 20_000);
   const version = /(\d+\.\d+\.\d+)/.exec(v.out)?.[1];
@@ -98,9 +107,9 @@ class Input implements AsyncIterable<SDKUserMessage> {
   private wake?: () => void;
   closed = false;
 
-  push(text: string) {
+  push(text: string, images?: ImagePart[]) {
     if (this.closed) throw new Error('This session is closing; send the message again in a moment.');
-    this.queue.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, origin: { kind: 'human' } } as SDKUserMessage);
+    this.queue.push({ type: 'user', message: { role: 'user', content: claudeContent(text, images) }, parent_tool_use_id: null, origin: { kind: 'human' } } as SDKUserMessage);
     this.wake?.();
   }
 
@@ -127,7 +136,7 @@ const ERRORS: Record<string, string> = {
   billing_error: 'Claude reports a billing problem with the account.',
   rate_limit: 'The subscription limit is reached. The session can continue after the limit resets.',
   overloaded: 'Claude is overloaded right now; try again shortly.',
-  model_not_found: 'The chosen model is not available to this account. Change it under Settings → Providers → Claude.',
+  model_not_found: 'The chosen model is not available to this account. Change it under Settings → Models.',
   max_output_tokens: 'The reply hit the output limit.',
 };
 
@@ -144,6 +153,8 @@ export interface ProviderDeps {
   limits: Limits;
   /** native ids of sessions AtlasOS runs, so observers skip them */
   own: Set<string>;
+  /** where pictures tools return are kept (may be missing) */
+  attachments?: () => Attachments | undefined;
 }
 
 export function createProvider(deps: ProviderDeps): AgentProvider {
@@ -163,18 +174,21 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
   async function start(run: RunContext): Promise<RunHandle> {
     const cfg = config.value.providers.claude;
     const exe = resolveExecutable(cfg.path);
-    if (!exe) throw new Error(`Claude Code was not found at "${cfg.path}". Set its path under Settings → Providers → Claude.`);
+    if (!exe) throw new Error(`Claude Code was not found at "${cfg.path}". Set its path under Settings → Models.`);
 
     const nativeId = run.resume ?? randomUUID();
     own.add(nativeId);
     if (!run.resume) run.patch({ nativeId });
 
     const input = new Input();
-    input.push(run.prompt);
+    input.push(run.prompt, run.images);
     const abort = new AbortController();
     run.signal.addEventListener('abort', () => abort.abort(), { once: true });
 
     const tools = new Map<string, Item>();
+    /** tool call id → item id, kept after the result: a background subagent goes on after its call returned */
+    const itemIds = new Map<string, string>();
+    const live = new LiveBlocks(run);
     const denied = new Set<string>();
     const startTurns = run.session.usage?.turns ?? 0;
     let turns = 0;
@@ -217,6 +231,10 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
         permissionMode: 'default',
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
+        thinking: readableThinking(run.model || cfg.model),
+        ...(run.effort ? { effort: run.effort as EffortLevel } : {}),
+        includePartialMessages: true,
+        forwardSubagentText: true,
         disallowedTools: ['AskUserQuestion'],
         mcpServersDelivery: 'argv',
         abortController: abort,
@@ -250,8 +268,33 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
       return { inputTokens, outputTokens, costUsd: m.total_cost_usd ?? 0, turns: startTurns + turns };
     }
 
+    function toolItem(b: Record<string, unknown>, parentItem?: string) {
+      const name = String(b.name ?? 'tool');
+      const toolInput = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>;
+      const files = toolFiles(name, toolInput, run.cwd);
+      const item = run.emit({ type: 'tool', tool: { name, input: toolInput as Json, status: 'running', ...(files.length ? { files } : {}) }, ...(parentItem ? { parentItem } : {}) });
+      tools.set(String(b.id), item);
+      itemIds.set(String(b.id), item.id);
+    }
+
+    /** A step of a subagent: recorded under the tool item that started it; state and step stay the session's own. */
+    function subagent(m: Extract<SDKMessage, { type: 'assistant' }>, parentItem: string) {
+      if (m.error) run.emit({ type: 'error', text: ERRORS[m.error] ?? `Claude reported an error (${m.error}).`, parentItem });
+      for (const b of (m.message?.content ?? []) as unknown as Record<string, unknown>[]) {
+        if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) run.emit({ type: 'assistant', text: b.text, parentItem });
+        else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) run.emit({ type: 'thinking', text: b.thinking, parentItem });
+        else if (b.type === 'tool_use' && typeof b.id === 'string') toolItem(b, parentItem);
+      }
+    }
+
     function handle(m: SDKMessage) {
       switch (m.type) {
+        case 'stream_event': {
+          if (m.parent_tool_use_id) return;
+          const kind = live.event(m.event);
+          if (kind && run.session.state === 'running') state('running', kind === 'thinking' ? 'thinking' : 'writing');
+          return;
+        }
         case 'system': {
           if (m.subtype === 'init') {
             own.add(m.session_id);
@@ -275,25 +318,24 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           return;
         }
         case 'assistant': {
-          if (m.parent_tool_use_id) return;
+          if (m.parent_tool_use_id) {
+            const parent = itemIds.get(m.parent_tool_use_id);
+            if (parent) subagent(m, parent);
+            return;
+          }
           if (run.session.state !== 'running' && run.session.state !== 'waiting') state('running');
           if (m.error) run.emit({ type: 'error', text: ERRORS[m.error] ?? `Claude reported an error (${m.error}).` });
           const blocks = (m.message?.content ?? []) as unknown as Record<string, unknown>[];
           for (const b of blocks) {
-            if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) run.emit({ type: 'assistant', text: b.text });
-            else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) run.emit({ type: 'thinking', text: b.thinking });
-            else if (b.type === 'tool_use' && typeof b.id === 'string') {
-              const name = String(b.name ?? 'tool');
-              const toolInput = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>;
-              const files = toolFiles(name, toolInput, run.cwd);
-              const item = run.emit({ type: 'tool', tool: { name, input: toolInput as Json, status: 'running', ...(files.length ? { files } : {}) } });
-              tools.set(b.id, item);
-            }
+            if (b.type === 'text' && typeof b.text === 'string') live.settle('assistant', b.text);
+            else if (b.type === 'thinking' && typeof b.thinking === 'string') live.settle('thinking', b.thinking);
+            else if (b.type === 'tool_use' && typeof b.id === 'string') toolItem(b);
           }
           return;
         }
         case 'user': {
-          if (m.parent_tool_use_id || !Array.isArray(m.message?.content)) return;
+          // results of the session's own tools and of its subagents' tools; a subagent's prompt is in its tool item
+          if (!Array.isArray(m.message?.content)) return;
           for (const b of m.message.content as unknown as Record<string, unknown>[]) {
             if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
             const item = tools.get(b.tool_use_id);
@@ -302,10 +344,12 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
             item.tool.output = clip(textOf(b.content));
             run.update(item);
             tools.delete(b.tool_use_id);
+            showImages(item, imagesIn(b.content), deps.attachments?.(),`session:${run.session.id}`, (i) => run.update(i))?.catch((e) => log.warn('pictures of a tool result not kept:', (e as Error).message));
           }
           return;
         }
         case 'result': {
+          live.close();
           run.patch({ usage: usageOf(m) });
           const secs = Math.round(m.duration_ms / 1000);
           if (m.subtype === 'success' && !m.is_error) {
@@ -340,6 +384,7 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
         throw new Error(`Claude Code stopped unexpectedly: ${(e as Error).message}${detail ? ` (${detail.slice(0, 400)})` : ''}`);
       } finally {
         clearTimeout(idle);
+        live.close();
         for (const item of tools.values()) {
           if (item.tool?.status === 'running') { item.tool.status = 'error'; item.tool.output = 'The session ended before this finished.'; run.update(item); }
         }
@@ -347,14 +392,17 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     })();
 
     return {
-      async send(text) {
+      async send(text, images) {
         clearTimeout(idle);
-        input.push(text);
+        input.push(text, images);
         state('running', 'working on a follow-up');
       },
       async interrupt() {
         interrupting = true;
         await q.interrupt();
+      },
+      async setModel(model) {
+        await q.setModel(model || undefined);
       },
       async stop() {
         stopping = true;
@@ -369,8 +417,10 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
   return {
     id: 'claude',
     name: 'Claude',
+    options: { effort: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    refuseImages: async (images) => claudeRefuses(images),
     async available() {
-      if (!config.value.providers.claude.enabled) return { ok: false, reason: 'Claude is switched off in the settings (providers.claude.enabled)' };
+      if (!config.value.providers.claude.enabled) return { ok: false, reason: 'Claude is switched off (Settings → Models)' };
       const t = await check();
       return t.ok ? { ok: true } : { ok: false, reason: t.reason };
     },

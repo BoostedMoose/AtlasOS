@@ -2,12 +2,20 @@
 // the same actions Core uses. Live data arrives over one WebSocket and lands in this store.
 import { create } from 'zustand';
 import type {
-  ActionInfo, AtlasEvent, AttentionItem, ClientMessage, CoreMessage, Item, Json, LimitGauge, MachineStats, Relation, ServerMessage, Session, Thing, UiCommand,
+  ActionInfo, AtlasEvent, AttentionItem, Chat, ChatEntry, ClientMessage, CoreMessage, CoreState, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, ServiceEntry, ServiceTalk, Session, Thing, UiCommand,
 } from '@atlas/protocol';
+
+export interface Message { id: number; text: string; level: 'ok' | 'warn' | 'bad'; ts: number }
+
+/** how long a message stays; a failure stays until it is closed */
+export const TOAST_MS: Record<Message['level'], number> = { ok: 5000, warn: 10_000, bad: 0 };
+const KEEP_MESSAGES = 20;
 
 export interface AtlasState {
   /** offline: no connection. login: the server wants a sign-in. setup: first start, no password yet. */
   connection: 'connecting' | 'online' | 'offline' | 'login' | 'setup';
+  /** the server said it goes down on purpose; cleared once it is back */
+  goingDown: 'stop' | 'restart' | null;
   things: Record<string, Thing>;
   relations: Record<string, Relation>;
   sessions: Record<string, Session>;
@@ -18,6 +26,17 @@ export interface AtlasState {
   events: AtlasEvent[];
   actions: ActionInfo[];
   core: CoreMessage[];
+  /** whether Core is answering, as the server says; null: an older server that does not say */
+  coreState: CoreState | null;
+  /** conversations with single models, the owner's and Core's */
+  chats: Record<string, Chat>;
+  /** entries per chat; a chat is absent until its history was asked for or something arrived */
+  chatEntries: Record<string, ChatEntry[]>;
+  /** calls AtlasOS makes to a model on its own */
+  jobs: Record<string, ModelJob>;
+  /** what connected services asked and got; entries only of the ones opened here or running */
+  serviceTalks: Record<string, ServiceTalk>;
+  serviceEntries: Record<string, ServiceEntry[]>;
   /** thing selected on the map / in a list */
   selected: string | null;
   /** session whose run is open; its items stream in */
@@ -25,7 +44,9 @@ export interface AtlasState {
   items: Item[];
   /** which panel is open in the side area (panel id), if any */
   panel: string | null;
-  toasts: { id: number; text: string; level: 'ok' | 'warn' | 'bad' }[];
+  toasts: Message[];
+  /** the last messages shown as toasts, newest last; the Log panel lists them */
+  messages: Message[];
   select(id: string | null): void;
   watch(session: string | null): void;
   openPanel(panel: string | null, thing?: string): void;
@@ -35,26 +56,51 @@ export interface AtlasState {
 let toastId = 0;
 
 export const useAtlas = create<AtlasState>((set, get) => ({
-  connection: 'connecting',
-  things: {}, relations: {}, sessions: {}, attention: [], limits: [], stats: {}, events: [], actions: [], core: [],
-  selected: null, watching: null, items: [], panel: null, toasts: [],
+  connection: 'connecting', goingDown: null,
+  things: {}, relations: {}, sessions: {}, attention: [], limits: [], stats: {}, events: [], actions: [], core: [], coreState: null, chats: {}, chatEntries: {}, jobs: {}, serviceTalks: {}, serviceEntries: {},
+  selected: null, watching: null, items: [], panel: null, toasts: [], messages: [],
   select: (id) => set({ selected: id }),
   watch: (session) => {
     set({ watching: session, items: [] });
     send({ t: 'watch', session });
-    if (session) {
-      api<Item[]>(`/api/sessions/${encodeURIComponent(session)}/items`).then((items) => {
-        if (get().watching === session) set({ items });
-      }).catch(() => {});
-    }
+    if (session) void loadItems(session);
   },
-  openPanel: (panel, thing) => set(thing ? { panel, selected: thing } : { panel }),
+  openPanel: (name, thing) => {
+    const panel = name === 'agents' ? 'chats' : name; // agent runs live in the Chats workspace; the server may still say "agents"
+    set(thing ? { panel, selected: thing } : { panel });
+  },
   toast: (text, level = 'ok') => {
-    const id = ++toastId;
-    set((s) => ({ toasts: [...s.toasts, { id, text, level }] }));
-    setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 5000);
+    const m: Message = { id: ++toastId, text, level, ts: Date.now() };
+    set((s) => ({
+      // the same failure again replaces the one still shown
+      toasts: [...s.toasts.filter((t) => t.text !== text || t.level !== level), m],
+      messages: [...s.messages, m].slice(-KEEP_MESSAGES),
+    }));
+    if (TOAST_MS[level]) setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== m.id) })), TOAST_MS[level]);
   },
 }));
+
+/** The items of a run so far. What streamed in meanwhile is newer than the answer and wins. */
+async function loadItems(session: string) {
+  try {
+    const items = await api<Item[]>(`/api/sessions/${encodeURIComponent(session)}/items`);
+    if (useAtlas.getState().watching !== session) return;
+    useAtlas.setState((s) => ({ items: mergeById(items, s.items) }));
+  } catch { /* the run shows what streams in */ }
+}
+
+/** `older` with the entries of `newer` put in place (same id) or appended. */
+export function mergeById<T extends { id: string }>(older: T[], newer: T[]): T[] {
+  const live = new Map(newer.map((x) => [x.id, x]));
+  const known = new Set(older.map((x) => x.id));
+  return [...older.map((x) => live.get(x.id) ?? x), ...newer.filter((x) => !known.has(x.id))];
+}
+
+/** One streamed entry: replaces the one with its id, else goes to the end. */
+const upsert = <T extends { id: string }>(list: T[], x: T): T[] => {
+  const i = list.findIndex((y) => y.id === x.id);
+  return i >= 0 ? list.map((y, n) => (n === i ? x : y)) : [...list, x];
+};
 
 // ── UI commands from the server (Core focusing the map, opening an app) ──
 
@@ -72,6 +118,22 @@ const eventListeners = new Set<EventListener>();
 export function onEvent(fn: EventListener) {
   eventListeners.add(fn);
   return () => { eventListeners.delete(fn); };
+}
+
+type SessionListener = (session: Session) => void;
+const sessionListeners = new Set<SessionListener>();
+/** Sessions that appear while connected (not the ones already there when the page opened). */
+export function onNewSession(fn: SessionListener) {
+  sessionListeners.add(fn);
+  return () => { sessionListeners.delete(fn); };
+}
+
+type ChatListener = (chat: Chat) => void;
+const chatListeners = new Set<ChatListener>();
+/** Chats created while connected. */
+export function onNewChat(fn: ChatListener) {
+  chatListeners.add(fn);
+  return () => { chatListeners.delete(fn); };
 }
 
 // ── HTTP ──
@@ -133,13 +195,24 @@ function receive(msg: ServerMessage) {
   const s = useAtlas.getState();
   switch (msg.t) {
     case 'hello':
-      useAtlas.setState({ actions: msg.actions, connection: 'online' });
-      if (s.watching) send({ t: 'watch', session: s.watching });
+      useAtlas.setState({ actions: msg.actions, connection: 'online', goingDown: null });
+      if (s.watching) {
+        send({ t: 'watch', session: s.watching });
+        if (s.items.length) void loadItems(s.watching); // reconnected: fetch what was missed
+      }
+      act<Chat[]>('chat.list').then((list) => { if (Array.isArray(list)) useAtlas.setState({ chats: index(list) }); }).catch((e) => {
+        // an older server has no chats; anything else is said, so an empty list is not mistaken for no chats
+        const why = e instanceof Error ? e.message : String(e);
+        console.warn('chat.list failed:', why);
+        if (!/^(Unknown action|Connection lost)/.test(why)) useAtlas.getState().toast(`The chats could not be loaded: ${why}`, 'warn');
+      });
+      act<ModelJob[]>('job.list').then((list) => { if (Array.isArray(list)) useAtlas.setState({ jobs: index(list) }); }).catch(() => { /* an older server does not list its jobs */ });
+      act<ServiceTalk[]>('gateway.talks', { limit: 300 }).then((list) => { if (Array.isArray(list)) useAtlas.setState({ serviceTalks: index(list) }); }).catch(() => { /* an older server has no connected services */ });
       break;
     case 'snapshot':
       useAtlas.setState({
         things: index(msg.things), relations: index(msg.relations), sessions: index(msg.sessions),
-        attention: msg.attention, limits: msg.limits, stats: Object.fromEntries(msg.stats.map((x) => [x.machine, x])),
+        attention: msg.attention, limits: msg.limits, stats: Object.fromEntries(msg.stats.map((x) => [x.machine, x])), coreState: msg.core ?? null,
       });
       break;
     case 'things': {
@@ -157,16 +230,18 @@ function receive(msg: ServerMessage) {
       break;
     }
     case 'event':
+      if (msg.event.type === 'server.stopping') useAtlas.setState({ goingDown: 'stop' });
+      if (msg.event.type === 'server.restarting') useAtlas.setState({ goingDown: 'restart' });
       useAtlas.setState({ events: [...s.events.slice(-299), msg.event] });
       for (const fn of eventListeners) fn(msg.event);
       break;
     case 'session':
       useAtlas.setState({ sessions: { ...s.sessions, [msg.session.id]: msg.session } });
+      if (!s.sessions[msg.session.id]) for (const fn of sessionListeners) fn(msg.session);
       break;
     case 'item':
       if (msg.item.session === s.watching) {
-        const i = s.items.findIndex((x) => x.id === msg.item.id);
-        useAtlas.setState({ items: i >= 0 ? s.items.map((x, n) => (n === i ? msg.item : x)) : [...s.items, msg.item] });
+        useAtlas.setState({ items: upsert(s.items, msg.item) });
       }
       break;
     case 'attention':
@@ -183,10 +258,40 @@ function receive(msg: ServerMessage) {
       useAtlas.setState({ stats: { ...s.stats, [msg.stats.machine]: msg.stats } });
       break;
     case 'core': {
-      const i = s.core.findIndex((m) => m.id === msg.message.id);
-      useAtlas.setState({ core: i >= 0 ? s.core.map((m, n) => (n === i ? msg.message : m)) : [...s.core.slice(-199), msg.message] });
+      useAtlas.setState({ core: upsert(s.core, msg.message).slice(-200) });
       break;
     }
+    case 'core.state':
+      useAtlas.setState({ coreState: { busy: msg.busy, queued: msg.queued } });
+      break;
+    case 'chat':
+      useAtlas.setState({ chats: { ...s.chats, [msg.chat.id]: msg.chat } });
+      if (!s.chats[msg.chat.id] && Date.now() - msg.chat.createdAt < 60_000) for (const fn of chatListeners) fn(msg.chat);
+      break;
+    case 'chat.removed': {
+      const { [msg.id]: _chat, ...chats } = s.chats;
+      const { [msg.id]: _entries, ...chatEntries } = s.chatEntries;
+      useAtlas.setState({ chats, chatEntries });
+      break;
+    }
+    case 'chat.entry':
+      useAtlas.setState({ chatEntries: { ...s.chatEntries, [msg.entry.chat]: upsert(s.chatEntries[msg.entry.chat] ?? [], msg.entry) } });
+      break;
+    case 'service.talk':
+      useAtlas.setState({ serviceTalks: { ...s.serviceTalks, [msg.talk.id]: msg.talk } });
+      break;
+    case 'service.removed': {
+      const { [msg.id]: _talk, ...serviceTalks } = s.serviceTalks;
+      const { [msg.id]: _entries, ...serviceEntries } = s.serviceEntries;
+      useAtlas.setState({ serviceTalks, serviceEntries });
+      break;
+    }
+    case 'service.entry':
+      useAtlas.setState({ serviceEntries: { ...s.serviceEntries, [msg.entry.talk]: upsert(s.serviceEntries[msg.entry.talk] ?? [], msg.entry) } });
+      break;
+    case 'job':
+      useAtlas.setState({ jobs: { ...s.jobs, [msg.job.id]: msg.job } });
+      break;
     case 'ui':
       if (msg.command.c === 'toast') s.toast(msg.command.text, msg.command.level);
       if (msg.command.c === 'focus') s.select(msg.command.thing);

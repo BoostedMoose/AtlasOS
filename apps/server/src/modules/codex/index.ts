@@ -2,16 +2,22 @@
 // starts. Approvals go through the harness (run.permit), account limits feed the limits gauge, and an observer
 // shows sessions started elsewhere (VS Code, terminal) from their rollout files, view-only.
 import { existsSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { Item, Json, LimitGauge, Session } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
-import type { AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
+import type { ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
+import { codexInput } from '../attachments/image.ts';
+import { imageType } from '../attachments/read.ts';
+import { showImages } from '../attachments/seen.ts';
+import { MAX_BYTES } from '../attachments/store.ts';
+import { createCodexChat } from './chat.ts';
 import { AppServer, resolveCodex, runCodex } from './rpc.ts';
 import type { RpcId } from './rpc.ts';
-import { APPROVAL_METHODS, approvalAnswer, approvalToTool, gaugesFromRateLimits, mapItem, mergeRateLimits, turnErrorText } from './map.ts';
+import { APPROVAL_METHODS, approvalAnswer, approvalToTool, codexImages, gaugesFromRateLimits, imageViewPath, mapItem, mergeRateLimits, turnErrorText } from './map.ts';
 import type { CodexItem } from './map.ts';
 import { readGrowth, readThreadNames, recentRollouts, RolloutParser } from './rollout.ts';
 import type { RolloutChange, TrackedFile } from './rollout.ts';
@@ -37,6 +43,8 @@ interface Entry {
   buf: string;
   /** index of the reasoning summary part being streamed */
   part?: number;
+  /** a subagent's step: the item that started the subagent */
+  parentItem?: string;
   timer?: NodeJS.Timeout;
 }
 
@@ -49,6 +57,8 @@ function create(ctx: ModuleContext) {
   const { store, log } = ctx;
   const cfg = () => ctx.config.value.providers.codex;
   const runs = new Map<string, CodexRun>(); // by thread id
+  /** threads of subagents: their steps are recorded under the item that started them */
+  const children = new Map<string, { run: CodexRun; parentItem?: string }>();
   let account: AccountState | undefined;
   let lastLimits: any;
   let lastUse = Date.now();
@@ -68,7 +78,7 @@ function create(ctx: ModuleContext) {
         for (const r of live) r.lost(`Codex stopped unexpectedly (exit ${code ?? signal}). Send a follow-up to continue this session.`);
         if (live.length && Date.now() - lastCrashNotice > 10 * 60_000) {
           lastCrashNotice = Date.now();
-          store.notice('Codex stopped unexpectedly', `The Codex app-server ended while a session was running. It starts again with the next request.\n\n${stderr.trim().split('\n').slice(-5).join('\n')}`);
+          store.notice('Codex stopped unexpectedly', `The Codex app-server ended while a session was running. It starts again with the next request.\n\n${stderr.trim().split('\n').slice(-5).join('\n')}`, undefined, { level: 3, key: 'codex:crash' }); // each run that was lost has an item of its own
         }
       },
     },
@@ -141,7 +151,9 @@ function create(ctx: ModuleContext) {
     }
     const threadId = p?.threadId ?? p?.thread?.id;
     const run = threadId ? runs.get(threadId) : undefined;
-    run?.notify(method, p);
+    if (run) { run.notify(method, p); return; }
+    const child = threadId ? children.get(threadId) : undefined;
+    if (child) child.run.notifyChild(threadId, child, method, p);
   }
 
   async function onRequest(method: string, p: any, _id: RpcId): Promise<unknown> {
@@ -212,25 +224,29 @@ function create(ctx: ModuleContext) {
       this.gen = server.generation;
     }
 
-    async turn(text: string) {
+    async turn(text: string, images?: ImagePart[]) {
       lastUse = Date.now();
       await this.rejoin();
-      const resp = await server.request<any>('turn/start', { threadId: this.threadId, input: [{ type: 'text', text, text_elements: [] }] });
+      const model = this.ctx.model || cfg().model || undefined;
+      const resp = await server.request<any>('turn/start', { threadId: this.threadId, ...(model ? { model } : {}), input: codexInput(text, images),
+        // Codex sends no reasoning unless a summary is asked for
+        summary: 'auto', ...(this.ctx.effort ? { effort: this.ctx.effort } : {}),
+      });
       this.turnId = resp?.turn?.id ?? this.turnId;
       this.active = true;
     }
 
-    async send(text: string) {
+    async send(text: string, images?: ImagePart[]) {
       if (this.ended) throw new Error('This Codex session has ended.');
       if (this.active && this.turnId) {
         try {
-          await server.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text, text_elements: [] }] });
+          await server.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: codexInput(text, images) });
           return;
         } catch (e) {
           log.info('steer failed, starting a new turn:', (e as Error).message);
         }
       }
-      await this.turn(text);
+      await this.turn(text, images);
     }
 
     async interrupt() {
@@ -254,6 +270,7 @@ function create(ctx: ModuleContext) {
       if (this.ended) return;
       this.ended = true;
       this.active = false;
+      for (const [id, c] of children) if (c.run === this) children.delete(id);
       for (const e of this.entries.values()) this.flush(e);
       runs.delete(this.threadId);
       if (server.running && this.gen === server.generation) server.request('thread/unsubscribe', { threadId: this.threadId }, 10_000).catch(() => {});
@@ -285,12 +302,29 @@ function create(ctx: ModuleContext) {
       if ((m.type === 'assistant' || m.type === 'thinking') && !text) text = e.buf;
       if (!e.item) {
         if ((m.type === 'assistant' || m.type === 'thinking') && !text) return; // nothing to show yet
-        e.item = this.ctx.emit({ type: m.type, text, tool: m.tool, id: this.itemId(e.codex.id) });
-        return;
+        e.item = this.ctx.emit({ type: m.type, text, tool: m.tool, id: this.itemId(e.codex.id), ...(e.parentItem ? { parentItem: e.parentItem } : {}) });
+      } else {
+        e.item = { ...e.item, text, tool: m.tool };
+        if (final) this.flush(e);
+        else if (!e.timer) e.timer = setTimeout(() => this.flush(e), UPDATE_THROTTLE_MS);
       }
-      e.item = { ...e.item, text, tool: m.tool };
-      if (final) this.flush(e);
-      else if (!e.timer) e.timer = setTimeout(() => this.flush(e), UPDATE_THROTTLE_MS);
+      if (final && m.tool) void this.pictures(e.codex, e.item);
+    }
+
+    /** What a finished tool showed the model: pictures in its result, or the file view_image read (the owner decided to see
+     *  what the agent saw, also from outside the places). Added to the item once stored. */
+    private async pictures(codex: CodexItem, item: Item) {
+      try {
+        let seen = codexImages(codex);
+        const file = imageViewPath(codex, this.ctx.cwd);
+        if (file && (await stat(file)).size <= MAX_BYTES) {
+          const data = await readFile(file);
+          seen = [{ mime: imageType(data) ?? 'image/png', data: data.toString('base64') }];
+        }
+        await showImages(item, seen, ctx.use('attachments'), `session:${this.ctx.session.id}`, (i) => this.ctx.update(i));
+      } catch (e) {
+        log.info('pictures of a tool item not kept:', (e as Error).message);
+      }
     }
 
     private flush(e: Entry) {
@@ -305,6 +339,23 @@ function create(ctx: ModuleContext) {
       return e;
     }
 
+    /** A subagent works in a thread of its own; the item that started it names that thread. */
+    private adopt(codex: CodexItem, item?: Item) {
+      const threads: unknown[] = codex.type === 'subAgentActivity' ? [codex.agentThreadId] : codex.type === 'collabAgentToolCall' && codex.tool === 'spawnAgent' ? codex.receiverThreadIds ?? [] : [];
+      for (const t of threads) if (typeof t === 'string' && t !== this.threadId && !children.has(t)) children.set(t, { run: this, parentItem: item?.id });
+    }
+
+    /** Steps of a subagent. Only its items count: turns, state and usage of the session stay its own. */
+    notifyChild(threadId: string, child: { parentItem?: string }, method: string, p: any) {
+      if (this.ended || !method.startsWith('item/') || !child.parentItem) return;
+      const own = (id: string) => `${threadId.slice(-8)}-${id}`;
+      if (p.item?.id) {
+        const e = this.entry({ ...p.item, id: own(p.item.id) });
+        e.parentItem = child.parentItem;
+        this.notify(method, { ...p, item: e.codex });
+      } else if (p.itemId) this.notify(method, { ...p, itemId: own(p.itemId) });
+    }
+
     notify(method: string, p: any) {
       switch (method) {
         case 'turn/started':
@@ -317,6 +368,7 @@ function create(ctx: ModuleContext) {
           if (!p.item?.id) return;
           const e = this.entry(p.item);
           this.show(e, method === 'item/completed');
+          this.adopt(e.codex, e.item);
           if (method === 'item/completed') this.entries.delete(p.item.id);
           return;
         }
@@ -403,11 +455,19 @@ function create(ctx: ModuleContext) {
   const provider: AgentProvider = {
     id: 'codex',
     name: 'Codex',
+    options: { effort: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    // Codex keeps the last model of a thread, so "the default" has to be named
+    refuseModel: (model) => (model || cfg().model ? undefined : 'Choose a Codex model by name; a running thread has no way back to "default".'),
+    async refuseImages(_images, model) {
+      const l = await chat.service.models().catch(() => undefined);
+      const m = l?.models.find((x) => x.id === (model || l.default));
+      return m && !m.images ? `${m.name} takes no pictures. Choose another model or remove the picture.` : undefined;
+    },
     async available() {
-      if (!cfg().enabled) return { ok: false, reason: 'Codex is turned off in Settings (providers.codex.enabled).' };
+      if (!cfg().enabled) return { ok: false, reason: 'Codex is switched off (Settings → Models).' };
       const r = resolveCodex(cfg().path);
       if ((isAbsolute(r.file) || r.file.includes('/') || r.file.includes('\\')) && !existsSync(r.file)) {
-        return { ok: false, reason: `The Codex CLI was not found at ${cfg().path}. Set providers.codex.path in Settings or run "npm install" in the AtlasOS folder.` };
+        return { ok: false, reason: `The Codex CLI was not found at ${cfg().path}. Set its path in Settings → Models or run "npm install" in the AtlasOS folder.` };
       }
       const a = await readAccount();
       return a.ok ? { ok: true } : { ok: false, reason: a.reason };
@@ -417,14 +477,14 @@ function create(ctx: ModuleContext) {
       const r = new CodexRun(run);
       await r.open();
       try {
-        await r.turn(run.prompt);
+        await r.turn(run.prompt, run.images);
       } catch (e) {
         runs.delete(r.threadId);
         throw e;
       }
       if (!lastLimits) readLimits();
       return {
-        send: (text) => r.send(text),
+        send: (text, images) => r.send(text, images),
         interrupt: () => r.interrupt(),
         stop: () => r.stop(),
         done: r.done,
@@ -432,18 +492,23 @@ function create(ctx: ModuleContext) {
     },
   };
 
+  const chat = createCodexChat({
+    path: () => cfg().path, model: () => cfg().model, dataDir: () => ctx.dataDir(), ready: () => provider.available(),
+    limits: (p) => onNotification('account/rateLimits/updated', p), log: (...a) => log.warn(...a),
+  });
+
   // ── codex.test ──
 
   async function test(): Promise<Record<string, Json>> {
     const path = cfg().path;
     const r = resolveCodex(path);
     if ((isAbsolute(r.file) || r.file.includes('/') || r.file.includes('\\')) && !existsSync(r.file)) {
-      return { ok: false, reason: `The Codex CLI was not found at ${path}. Run "npm install" in the AtlasOS folder, or set providers.codex.path in Settings to a codex executable.` };
+      return { ok: false, reason: `The Codex CLI was not found at ${path}. Run "npm install" in the AtlasOS folder, or set the path of a codex executable in Settings → Models.` };
     }
     const v = await runCodex(path, ['--version']);
     const version = /(\d+\.\d+\.\d+[\w.-]*)/.exec(v.out)?.[1];
     if (v.code !== 0 || !version) {
-      return { ok: false, reason: `Codex did not start from ${path}: ${(v.err || v.out).trim().split('\n').slice(-2).join(' ') || 'no output'}. Check providers.codex.path in Settings.` };
+      return { ok: false, reason: `Codex did not start from ${path}: ${(v.err || v.out).trim().split('\n').slice(-2).join(' ') || 'no output'}. Check its path in Settings → Models.` };
     }
     const a = await readAccount(true);
     if (!a.ok) return { ok: false, version, reason: a.reason ?? null };
@@ -512,9 +577,11 @@ function create(ctx: ModuleContext) {
       for (const i of store.items(id)) t.known.set(i.id, fingerprint(i));
     }
     const items: Item[] = [];
+    // written in VS Code or a terminal: by the owner; run by another program: unknown
+    const typed = meta.source === 'vscode' || meta.source === 'cli';
     for (const c of changes) {
       if (c.kind === 'item') {
-        const item: Item = { ...c.item, session: id };
+        const item: Item = { ...c.item, session: id, ...(c.item.type === 'user' && typed ? { from: 'owner' as const } : {}) };
         if (item.type === 'user' && !t.firstUser && item.text) t.firstUser = item.text;
         const fp = fingerprint(item);
         if (t.known.get(item.id) === fp) continue;
@@ -534,7 +601,8 @@ function create(ctx: ModuleContext) {
       JSON.stringify(old.usage ?? null) !== JSON.stringify(t.usage ?? old.usage ?? null) || (running && old.step !== step);
     if (changed) {
       agents.observe({
-        id, provider: 'codex', cwd: meta.cwd, title, state, project, startedAt: meta.startedAt,
+        id, provider: 'codex', cwd: meta.cwd, title, state, project, startedAt: meta.startedAt, updatedAt: t.mtime,
+        ...(typed ? { startedBy: 'owner' as const } : {}),
         ...(t.model ? { model: t.model } : old?.model ? { model: old.model } : {}),
         ...(t.usage ?? old?.usage ? { usage: t.usage ?? old?.usage } : {}),
         ...(step ? { step: running ? step : 'idle' } : {}),
@@ -559,16 +627,17 @@ function create(ctx: ModuleContext) {
     account = undefined;
     sandboxCache = undefined;
     if (!c.providers.codex.enabled || !runs.size) server.stop().catch(() => {});
+    chat.reset();
   });
 
   ctx.onStop(async () => {
     clearInterval(limitTimer);
     if (observeTimer) clearInterval(observeTimer);
     await Promise.all([...runs.values()].map((r) => r.stop().catch(() => {})));
-    await server.stop();
+    await Promise.all([server.stop(), chat.stop()]);
   });
 
-  return { provider, test, startObserver, readAccount, readLimits };
+  return { provider, chat: chat.service, test, startObserver, readAccount, readLimits };
 }
 
 let instance: ReturnType<typeof create> | undefined;
@@ -581,6 +650,7 @@ export default defineModule({
   setup(ctx) {
     const codex = create(ctx);
     instance = codex;
+    ctx.provide('codexChat', codex.chat);
     ctx.action({
       name: 'codex.test',
       description: 'Check that the Codex CLI starts and is signed in with ChatGPT; says what to do if not.',

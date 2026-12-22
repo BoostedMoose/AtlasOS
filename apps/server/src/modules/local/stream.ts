@@ -66,9 +66,11 @@ export class TagFilter {
   private pending = '';
   private block = '';
   private onText?: (t: string) => void;
+  private onThinking?: (t: string) => void;
 
-  constructor(onText?: (t: string) => void) {
+  constructor(onText?: (t: string) => void, onThinking?: (t: string) => void) {
     this.onText = onText;
+    this.onThinking = onThinking;
   }
 
   private emit(t: string) {
@@ -91,6 +93,7 @@ export class TagFilter {
         if (open === TAGS.think[1]) {
           // reasoning written without an opening tag: what came before was thinking
           this.reasoning += this.visible;
+          if (this.visible) this.onThinking?.(this.visible);
           this.visible = '';
           this.pending = this.pending.slice(open.length);
           continue;
@@ -120,7 +123,7 @@ export class TagFilter {
   }
 
   private take(t: string) {
-    if (this.mode === 'think') this.reasoning += t;
+    if (this.mode === 'think') { this.reasoning += t; if (t) this.onThinking?.(t); }
     else this.block += t;
   }
 
@@ -146,9 +149,11 @@ export class ChatAssembler {
   private timings?: Assembled['timings'];
   /** set after the first generated token, for a tokens/s estimate when the server sends no timings */
   firstTokenAt?: number;
+  private onThinking?: (text: string) => void;
 
-  constructor(onDelta?: (text: string) => void) {
-    this.filter = new TagFilter(onDelta);
+  constructor(onDelta?: (text: string) => void, onThinking?: (text: string) => void) {
+    this.filter = new TagFilter(onDelta, onThinking);
+    this.onThinking = onThinking;
   }
 
   push(chunk: unknown) {
@@ -171,7 +176,7 @@ export class ChatAssembler {
     if (choice.finish_reason) this.finish = choice.finish_reason;
     const d = choice.delta ?? choice.message ?? {};
     const reasoning = d.reasoning_content ?? d.reasoning ?? d.thinking;
-    if (typeof reasoning === 'string' && reasoning) { this.firstTokenAt ??= Date.now(); this.reasoningField += reasoning; }
+    if (typeof reasoning === 'string' && reasoning) { this.firstTokenAt ??= Date.now(); this.reasoningField += reasoning; this.onThinking?.(reasoning); }
     if (typeof d.content === 'string' && d.content) { this.firstTokenAt ??= Date.now(); this.filter.push(d.content); }
     if (Array.isArray(d.tool_calls)) {
       this.firstTokenAt ??= Date.now();

@@ -53,7 +53,6 @@ export function KnowledgePage() {
   const found = detect.result === undefined ? undefined
     : asFound(detect.result).filter((f) => !f.added && !sources.some((s) => s.path.toLowerCase() === f.path.toLowerCase()));
   const stateOf = (s: SourceCfg) => status.result?.sources?.find((x) => x.id === s.id || x.path === s.path);
-  const serve = tool.field<string>(['kiwixServe']);
   const port = tool.field<number>(['port']);
 
   return (
@@ -62,7 +61,7 @@ export function KnowledgePage() {
       intro="Offline archives Core can look things up in, such as all of Wikipedia. They come as Kiwix .zim files."
       right={editing !== 'new' && <Button kind="pri" onClick={() => setEditing('new')}>Add archive</Button>}
     >
-      <Card title="Status" right={<ActionButton run={status} label="Check" small />}>
+      <Card title="Status" anchor="knowledge.status" right={<ActionButton run={status} label="Check" small />}>
         {!status.available && <p className="m-0 text-[13px] text-muted">The knowledge module is not on this server yet; archives you add here are used once it is.</p>}
         {(status.result || status.error) && (
           <Outcome ok={status.error ? false : status.result?.ok}>
@@ -87,7 +86,7 @@ export function KnowledgePage() {
           onSave={async (s) => { if (await add(s.path, s.name)) setEditing(null); }} />
       )}
 
-      <Card title="Archives">
+      <Card title="Archives" anchor="knowledge.list">
         {!sources.length && <p className="m-0 text-[13px] text-muted">None yet. Detect looks for .zim files on this machine; or add one you downloaded from library.kiwix.org.</p>}
         <div className="flex flex-col gap-1.5">
           {sources.map((s) => editing === s.id ? (
@@ -121,7 +120,7 @@ export function KnowledgePage() {
         {editing === null && <SaveText saving={saving} />}
       </Card>
 
-      <Card title="Detect" right={<ActionButton run={detect} label={found ? 'Detect again' : 'Detect'} small busyLabel="Looking…" />}>
+      <Card title="Detect" anchor="knowledge.detect" right={<ActionButton run={detect} label={found ? 'Detect again' : 'Detect'} small busyLabel="Looking…" />}>
         <p className="m-0 text-[13px] text-muted">Looks for .zim files in your places and on your drives.</p>
         {detect.error && <Note level="bad">{detect.error}</Note>}
         {found && !found.length && <p className="m-0 text-[13px] text-text-2">No new archives found.</p>}
@@ -138,10 +137,8 @@ export function KnowledgePage() {
         )}
       </Card>
 
-      <Card title="Kiwix server tool">
-        <Field label="Program" field={serve as FieldState<unknown>} help="kiwix-serve, which reads the archives. Found on its own when installed above or on the PATH.">
-          <TextInput value={serve.value} onChange={serve.change} mono />
-        </Field>
+      <Card title="Kiwix server tool" anchor="knowledge.tool">
+        <p className="m-0 text-[13px] text-muted">AtlasOS brings its own copy of kiwix-serve, which reads the archives, and downloads it when it is missing.</p>
         <Field label="Port" field={port as FieldState<unknown>} help="Where kiwix-serve listens on this machine; only AtlasOS talks to it.">
           <NumberInput value={port.value} onChange={port.change} min={1} max={65535} />
         </Field>

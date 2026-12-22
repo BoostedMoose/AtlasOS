@@ -1,6 +1,7 @@
 // Widgets about things that several panels show: an app's buttons and address, a thing's recent events.
 import { useEffect, useMemo, useState } from 'react';
 import type { AtlasEvent, Thing } from '@atlas/protocol';
+import { isDetail } from '@atlas/protocol';
 import { act, api, useAtlas } from '../state.ts';
 import { attr, Btn, Empty, fire, hms, message, openApp } from './index.tsx';
 
@@ -43,22 +44,24 @@ export function ThingLog({ thing, limit = 30 }: { thing: string; limit?: number 
   const [past, setPast] = useState<AtlasEvent[] | null>(null);
   const [lines, setLines] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // for a file or an agent the changes and tool calls are the log; for a project they would bury everything else
+  const detail = /^(file|folder|agent|run):/.test(thing);
   useEffect(() => {
     let off = false;
-    api<AtlasEvent[]>(`/api/events?thing=${encodeURIComponent(thing)}&limit=${limit}`).then((e) => { if (!off) setPast(e); }).catch((e) => { if (!off) { setPast([]); setError(message(e)); } });
+    api<AtlasEvent[]>(`/api/events?thing=${encodeURIComponent(thing)}&limit=${limit}${detail ? '&all=1' : ''}`).then((e) => { if (!off) setPast(e); }).catch((e) => { if (!off) { setPast([]); setError(message(e)); } });
     if (hasLogs && thing.startsWith('app:')) {
       act<string[] | string>('app.logs', { app: thing }).then((r) => {
         if (!off) setLines(Array.isArray(r) ? r : String(r ?? '').split('\n'));
       }).catch((e) => { if (!off) setError(message(e)); });
     }
     return () => { off = true; };
-  }, [thing, limit, hasLogs]);
+  }, [thing, limit, hasLogs, detail]);
   const events = useMemo(() => {
     const all = new Map<number, AtlasEvent>();
     for (const e of past ?? []) all.set(e.id, e);
-    for (const e of live) if (e.thing === thing || e.to === thing) all.set(e.id, e);
+    for (const e of live) if ((e.thing === thing || e.to === thing) && (detail || !isDetail(e))) all.set(e.id, e);
     return [...all.values()].sort((a, b) => b.ts - a.ts).slice(0, limit);
-  }, [past, live, thing, limit]);
+  }, [past, live, thing, limit, detail]);
   return (
     <div>
       {error && <div className="empty bad">{error}</div>}

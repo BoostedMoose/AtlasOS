@@ -21,6 +21,10 @@ export interface PanelDef {
   /** number shown as a badge on the dock entry */
   badge?: () => number;
   component: ComponentType<{ thing?: string }>;
+  /** slot=dock: a workspace. It may take the room of the map (desktop) or the whole screen (phone), and scrolls inside itself. */
+  wide?: boolean;
+  /** a main place: its name is always shown in the dock, and it is among the first tabs on the phone */
+  main?: boolean;
 }
 
 // A function declaration (hoisted), not a const: the panels import it while this module is still importing them.

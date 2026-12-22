@@ -1,0 +1,34 @@
+/* A run's tool steps: the file a reading tool looked at, clickable file names, and its subagents. */
+.tfile { display: grid; gap: 4px; justify-items: start; text-align: left; margin-top: 5px; max-width: min(100%, 460px); padding: 6px 8px; border: 1px solid var(--l1); border-radius: 10px; background: var(--page); color: var(--tx2); min-width: 0; }
+.tfile:hover:not([disabled]) { border-color: var(--tealL); }
+.tfile:hover:not([disabled]) .n { color: var(--tealT); }
+.tfile[disabled] { cursor: default; }
+.tfile.pic { padding: 4px; }
+.tfile img { display: block; max-height: 160px; max-width: 100%; min-width: 40px; border-radius: 7px; object-fit: contain; background: var(--c2); }
+.tfile .hd { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font: 11px var(--mono); }
+.tfile .n { font-weight: 600; color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tfile .d { color: var(--mu); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font: 11px var(--mono); }
+.tfile.off .d { color: var(--warn); }
+.tfile .tx { display: block; font: 11px/1.45 var(--mono); white-space: pre; overflow: hidden; max-width: 100%; color: var(--tx2); }
+.tfile .tx.prose { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; font-family: inherit; font-size: 12px; }
+.step .mt .fchip { font: 11px var(--mono); color: var(--tx2); max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step .mt .fchip:hover { color: var(--tealT); text-decoration: underline; }
+.step .atts { margin-top: 5px; }
+
+/* subagents: the head of a folded one, the list of a run, one on its own */
+.subag .rhw { display: flex; align-items: center; min-width: 0; }
+.subag .rhw > .rh { flex: 1; min-width: 0; }
+.subag .rh .rk { font: 11px var(--mono); color: var(--mu); white-space: nowrap; }
+.subag .ro { font: 11px var(--mono); color: var(--tealT); padding: 0 6px; flex: none; min-height: 26px; }
+.subag .ro:hover { text-decoration: underline; }
+.subs { margin-top: 10px; border: 1px solid var(--l1); border-radius: 12px; background: var(--g1); }
+.subs > .rh { border-radius: 12px; padding: 0 10px; }
+.subs ul { list-style: none; margin: 0; padding: 0 4px 4px; }
+.subs li button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left; padding: 4px 6px; border-radius: 8px; font-size: 12px; color: var(--tx2); }
+.subs li button:hover, .subs li button[aria-current=true] { background: var(--c2); color: var(--tx); }
+.subs .sn { font-weight: 600; white-space: nowrap; }
+.subs .sd { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subs .sf { font: 11px var(--mono); color: var(--mu); white-space: nowrap; flex: none; }
+.subhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--l1); border-radius: 10px; background: var(--g1); font-size: 12.5px; min-width: 0; }
+.subhead .sd { color: var(--tx2); min-width: 0; overflow-wrap: anywhere; }
+.subhead .sf { font: 11px var(--mono); color: var(--mu); margin-left: auto; white-space: nowrap; }

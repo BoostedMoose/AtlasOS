@@ -100,10 +100,14 @@ select.inp { appearance: none; padding-right: 24px; background-image: linear-gra
 .att .h .r { margin-left: auto; font: 11px var(--mono); color: var(--mu); white-space: nowrap; }
 .att .t { margin-top: 4px; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .att code, .cfm code, .md code { font: 12px var(--mono); background: var(--c3); padding: 1px 6px; border-radius: 6px; overflow-wrap: anywhere; }
-.att .m { margin-top: 3px; font-size: 12px; color: var(--mu); overflow-wrap: anywhere; }
+.att .m { margin-top: 3px; font-size: 12px; color: var(--mu); overflow-wrap: anywhere; white-space: pre-line; }
 .att pre { margin-top: 6px; font: 11.5px/1.5 var(--mono); color: var(--tx2); background: var(--page); border: 1px solid var(--l1); border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .att .acts { margin-top: 9px; }
 .att.new { animation: attin .7s ease-out; }
+.att.linked { background: var(--tealS); }
+.attfold { width: 100%; display: flex; justify-content: space-between; gap: 8px; padding: 9px 12px 9px 14px; font-size: 12px; color: var(--tx2); border-top: 1px solid var(--l1); }
+.attfold:hover { color: var(--tx); background: var(--c2); }
+.attfold span { color: var(--mu); }
 @keyframes attin { from { background: var(--warnS); } to { background: transparent; } }
 
 /* gauges */
@@ -250,8 +254,6 @@ button.dmini:hover .nm { color: var(--tealT); }
 .st.wait { color: var(--warn); border-color: var(--warnL); }
 .st.done { color: var(--ok); border-color: color-mix(in srgb, var(--color-ok) 35%, transparent); }
 .st.bad { color: var(--bad); border-color: var(--badL); }
-.steer { display: flex; gap: 6px; margin-top: 10px; }
-.steer .inp { flex: 1; }
 .viewonly { margin-top: 10px; font-size: 12px; color: var(--mu); border: 1px dashed var(--l2); border-radius: 10px; padding: 8px 10px; }
 .more { width: 100%; font: 11px var(--mono); color: var(--tealT); padding: 6px; border: 1px dashed var(--l1); border-radius: 8px; margin-bottom: 6px; }
 .more:hover { border-color: var(--tealL); }
@@ -264,6 +266,7 @@ button.dmini:hover .nm { color: var(--tealT); }
 .md h1, .md h2, .md h3, .md h4 { font-size: 13px; font-weight: 600; margin: 8px 0 4px; }
 .md blockquote { border-left: 2px solid var(--l2); padding-left: 8px; color: var(--tx2); }
 .md table { border-collapse: collapse; font-size: 12px; margin: 4px 0; } .md th, .md td { border: 1px solid var(--l1); padding: 2px 6px; }
+.md img { max-width: 100%; height: auto; }
 
 /* files */
 .fi { width: 14px; height: 11px; flex: none; display: inline-block; position: relative; border: 1px solid var(--mu); border-radius: 2px; margin-top: 1px; }
@@ -329,13 +332,13 @@ button.dmini:hover .nm { color: var(--tealT); }
 
 @media (pointer: coarse) {
   .btn, .btn.sm { min-height: 44px; }
-  .row, .prow, .plrow, .drow, .sr, .logrow { min-height: 44px; }
+  .row, .prow, .plrow, .drow, .sr, .logrow, .attfold { min-height: 44px; }
+  .attfold { align-items: center; }
   .seg button { min-height: 40px; }
   .inp { min-height: 44px; font-size: 16px; }
   .lst .lr { height: 44px; }
 }
 .runbar { position: sticky; bottom: 0; z-index: 1; background: var(--glassHi); padding: 8px 0 6px; margin-top: 8px; border-top: 1px solid var(--l1); }
-.runbar .steer { margin-top: 0; }
 .disp { border: 1px solid var(--l1); border-radius: 12px; background: var(--g1); padding: 10px 12px; margin: 4px 0 6px; }
 .disp .hd { display: flex; align-items: center; gap: 8px; }
 .disp .hd .r { margin-left: auto; }

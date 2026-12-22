@@ -3,6 +3,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import type { Item, Json, Mandate, MandateGrant, Session } from '@atlas/protocol';
+import { SNOOZE_MS } from '@atlas/protocol';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Db } from '../../kernel/db.ts';
 import type { Log } from '../../kernel/module.ts';
@@ -117,7 +118,6 @@ export interface MandateDeps {
   /** publish the review sheet; returns where it went */
   publishReview(m: MandateRecord, markdown: string): Promise<string | undefined>;
   interrupt(session: string): Promise<void>;
-  notify(title: string, body: string, thing?: string): void;
   now?: () => number;
 }
 
@@ -197,6 +197,7 @@ export class Mandates {
       id, session: s.id, state: 'active', grantedAt: now, endsAt: now + minutes * 60_000, parked: [],
       scope: { project: project.thing ?? project.path, branch: wt.branch, milestone: input.scope?.milestone },
       minutes, budget: { kind: budget.kind, amount: budget.amount === undefined ? undefined : Number(budget.amount) },
+      ...(input.quiet ? { quiet: true } : {}),
       worktree: wt.worktree, cwd: wt.cwd, branch: wt.branch, base: wt.base,
       projectPath: norm(project.path), projectThing: project.thing, projectName: project.name, provider: s.provider,
     };
@@ -235,7 +236,7 @@ export class Mandates {
     const s = m.session ? this.d.store.sessions.get(m.session) : undefined;
     const u = s?.usage ?? {};
     const items = m.session ? this.d.store.items(m.session) : [];
-    const turns = u.turns ?? items.filter((i) => i.type === 'assistant' || i.type === 'result').length;
+    const turns = u.turns ?? items.filter((i) => !i.parentItem && (i.type === 'assistant' || i.type === 'result')).length;
     return { turns, tokens: (u.inputTokens ?? 0) + (u.outputTokens ?? 0) };
   }
 
@@ -275,18 +276,17 @@ export class Mandates {
     }
     this.save(m);
     const s = m.session ? this.d.store.sessions.get(m.session) : undefined;
-    const title = `Review: ${s?.title ?? m.projectName}`;
-    this.d.store.ask({
-      kind: 'review', title, thing: m.projectThing, session: m.session,
+    // a parked question holds the work up; a mandate the owner ended themselves needs no message
+    if (!m.quiet) this.d.store.ask({
+      kind: 'review', title: `Review: ${s?.title ?? m.projectName}`, key: `mandate:${m.id}`, level: m.parked.length ? 1 : 2, thing: m.projectThing, session: m.session,
       detail: `The mandate ended because ${reason}. Branch ${m.branch}${m.parked.length ? `, ${m.parked.length} parked question(s)` : ''}.${m.review ? ` Review sheet: ${m.review}.` : ''} Pushing stays with you.`,
-      options: [{ id: 'reviewed', label: 'Reviewed', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain' }],
-      data: { mandate: m.id, branch: m.branch, worktree: m.worktree ?? null, review: m.review ?? null, markdown: markdown.slice(0, 20_000) },
+      options: [{ id: 'reviewed', label: 'Reviewed', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain', snoozeMs: SNOOZE_MS }],
+      data: { ...(state === 'revoked' ? { quiet: true } : {}), mandate: m.id, branch: m.branch, worktree: m.worktree ?? null, review: m.review ?? null, markdown: markdown.slice(0, 20_000) },
     });
     this.d.store.emit('mandate.ended', {
       thing: m.session ? `agent:${m.session}` : m.projectThing, to: m.projectThing,
       text: `Mandate ended: ${reason}`, data: { mandate: m.id, state, branch: m.branch, review: m.review ?? null },
     });
-    this.d.notify('Mandate ended', `${s?.title ?? m.projectName}: ${reason}. A review is waiting.`, m.projectThing);
   }
 
   /** Remove the worktree folder of an ended mandate; the branch and its commits stay. */
@@ -331,7 +331,7 @@ export class Mandates {
     if (leftover) lines.push('- Uncommitted changes were committed by AtlasOS at the end so nothing is lost.');
     const done = doneSummary(items);
     for (const d of done) lines.push(`- ${d}`);
-    const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && i.text?.trim());
+    const last = [...items].reverse().find((i) => (i.type === 'result' || i.type === 'assistant') && !i.parentItem && i.text?.trim());
     if (last?.text) lines.push('', '**Agent\'s last message:**', '', quote(last.text, 1500));
     lines.push('', '## Parked questions', '');
     if (m.parked.length) for (const p of m.parked) lines.push(`- ${new Date(p.ts).toISOString().slice(11, 16)} ${p.question}`);
@@ -381,7 +381,7 @@ export class Mandates {
     const u = m.state === 'active' ? this.usage(m) : undefined;
     return {
       id: m.id, session: m.session, state: m.state, grantedAt: m.grantedAt, endsAt: m.endsAt, parked: m.parked,
-      worktree: m.worktree, cwd: m.cwd, scope: m.scope, minutes: m.minutes, budget: m.budget,
+      worktree: m.worktree, cwd: m.cwd, scope: m.scope, minutes: m.minutes, budget: m.budget, quiet: m.quiet,
       branch: m.branch, project: m.projectThing ?? m.projectPath, endReason: m.endReason, review: m.review,
       used: u ? { turns: u.turns, tokens: u.tokens } : undefined,
     } as Mandate & Record<string, Json | undefined>;

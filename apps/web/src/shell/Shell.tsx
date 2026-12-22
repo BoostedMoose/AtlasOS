@@ -3,8 +3,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Layer } from '../atlas/api.ts';
 import type { PanelDef } from '../panels.ts';
+import { needsYou, rankAttention } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
-import { Badge, Chevron, CloseIcon, cx, Dot, go, openPanel, sessionName, SlotContext } from '../ui/index.tsx';
+import { Badge, Chevron, CloseIcon, cx, Dot, go, Icon, openPanel, sessionName, SlotContext } from '../ui/index.tsx';
 import type { Slot } from '../ui/index.tsx';
 import { Guard } from '../ui/Guard.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
@@ -12,6 +13,9 @@ import { setInsets, setLayers } from './mapview.ts';
 import { byId, contextFor, dockPanels, overlayPanels, railPanels } from './registry.ts';
 import { BackButton, Brand, Clock, goOut, TopBar, useTrail, useVitals } from './TopBar.tsx';
 import { Toasts } from './Toasts.tsx';
+import { useFollow } from './follow.ts';
+import { useTalk } from '../ui/talk.ts';
+import { useDropGuard } from '../ui/attachments.tsx';
 import './shell.css';
 
 // ── layout helpers ──
@@ -57,6 +61,36 @@ function useInsets(root: React.RefObject<HTMLDivElement | null>, deps: unknown[]
     const late = setTimeout(schedule, 400); // after width transitions
     return () => { ro.disconnect(); removeEventListener('resize', schedule); cancelAnimationFrame(frame); clearTimeout(late); };
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/**
+ * iOS lays the keyboard over the page instead of making the page shorter (Android does, see index.html). Tell the CSS
+ * what is still visible: --vvt from the top, --vvh tall, --kb covered below; `data-kb` while the keyboard is up.
+ */
+function useVisualViewport(root: React.RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const el = root.current;
+    if (!vv || !el) return;
+    const on = () => {
+      const zoomed = vv.scale > 1.01; // pinched: what is visible is not what is left
+      const top = zoomed ? 0 : Math.max(0, Math.round(vv.offsetTop));
+      const h = zoomed ? innerHeight : Math.round(vv.height);
+      const kb = Math.max(0, innerHeight - h - top);
+      el.style.setProperty('--vvt', `${top}px`);
+      el.style.setProperty('--vvh', `${h}px`);
+      el.style.setProperty('--kb', `${kb}px`);
+      if (kb > 0) el.dataset.kb = '';
+      else {
+        delete el.dataset.kb;
+        if (scrollY) scrollTo(0, 0); // iOS may leave the page pushed up after the keyboard went down
+      }
+    };
+    on();
+    vv.addEventListener('resize', on);
+    vv.addEventListener('scroll', on);
+    return () => { vv.removeEventListener('resize', on); vv.removeEventListener('scroll', on); };
+  }, [root]);
 }
 
 const LAYERS: [Layer | 'all', string, string][] = [['all', 'All', ''], ['projects', 'Projects', '1'], ['agents', 'Agents', '2'], ['apps', 'Apps', '3'], ['memory', 'Memory', '4'], ['links', 'Links', '5']];
@@ -113,7 +147,7 @@ function useContextTabs() {
   return { selected, list, current, setTab };
 }
 
-function SideArea() {
+function SideArea({ wide }: { wide: boolean }) {
   const panelId = useAtlas((s) => s.panel);
   const selected = useAtlas((s) => s.selected);
   const dock = byId(panelId);
@@ -124,9 +158,14 @@ function SideArea() {
         <div className="ph">
           <span className="cap">{dock.title}</span>
           <span className="r" />
+          {dock.wide && (
+            <button className="ib x" onClick={() => useTalk.getState().setWide(!wide)} aria-label={wide ? 'Make smaller' : 'Make larger'} title={wide ? 'Smaller: show the map beside it' : 'Larger: use the room of the map'}>
+              <Icon size={14} d={wide ? 'M20 10h-6V4M4 14h6v6M14 10l7-7M10 14l-7 7' : 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7'} />
+            </button>
+          )}
           <button className="ib x" onClick={() => openPanel(null)} aria-label="Close"><CloseIcon /></button>
         </div>
-        <div className="pbody"><Mount key={dock.id} panel={dock} slot="side" thing={selected ?? undefined} /></div>
+        <div className={cx('pbody', dock.wide && 'fill')}><Mount key={dock.id} panel={dock} slot="side" thing={selected ?? undefined} /></div>
       </section>
     );
   }
@@ -168,16 +207,19 @@ function Desktop() {
   const selected = useAtlas((s) => s.selected);
   const panel = useAtlas((s) => s.panel);
   const estate = !selected && !(byId(panel)?.slot === 'dock');
-  useInsets(root, [estate, selected, panel]);
+  const large = useTalk((s) => s.wide);
+  const wide = large && !!byId(panel)?.wide;
+  useInsets(root, [estate, selected, panel, wide]);
   return (
-    <div ref={root} className={cx('atlas-root', estate && 'estate')}>
+    <div ref={root} className={cx('atlas-root', estate && 'estate', wide && 'wide')}>
       <AtlasMap />
       <TopBar />
       <LayersBar layer={layer} setLayer={setLayer} />
       <aside className="col rail" data-inset="left">
         {railPanels().map((p) => <div key={p.id} className={`slot slot-${p.id}`}><Mount panel={p} slot="rail" /></div>)}
       </aside>
-      <aside className="col side" data-inset="right"><SideArea /></aside>
+      {/* over the whole map there is nothing left to frame: the map keeps its place behind the workspace */}
+      <aside className="col side" data-inset={wide ? undefined : 'right'}><SideArea wide={wide} /></aside>
       <Legend />
       <Toasts />
       {overlayPanels().map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
@@ -189,13 +231,12 @@ function Desktop() {
 
 const TAB_NAMES: Record<string, string> = { core: 'Core', context: 'Context', attention: 'Needs you', apps: 'Apps', status: 'Limits' };
 
-const URGENCY = ['permission', 'question', 'decision', 'review', 'reminder', 'proposal', 'suggestion', 'notice'];
-const urgency = (k: string) => { const i = URGENCY.indexOf(k); return i < 0 ? URGENCY.length : i; };
-
+/** What needs the owner, the most urgent item first. Suggestions and notes wait in the list and show no bar. */
 function AttnBar() {
   const attention = useAtlas((s) => s.attention);
-  const first = useMemo(() => [...attention].sort((a, b) => urgency(a.kind) - urgency(b.kind) || b.createdAt - a.createdAt)[0], [attention]);
-  const count = attention.length;
+  const urgent = rankAttention(attention).filter((a) => needsYou(a));
+  const first = urgent[0];
+  const count = urgent.length;
   const c5 = useAtlas((s) => s.limits.find((l) => l.provider === 'claude' && l.window === '5h')?.usedPct);
   const session = useAtlas((s) => (first?.session ? s.sessions[first.session] : undefined));
   if (!first) return null;
@@ -243,7 +284,7 @@ function Phone() {
   const [sheetH, setSheetH] = useState(140);
   const selected = useAtlas((s) => s.selected);
   const panel = useAtlas((s) => s.panel);
-  const attention = useAtlas((s) => s.attention.length);
+  const attention = useAtlas((s) => s.attention.filter((a) => needsYou(a)).length);
   const thing = useAtlas((s) => (s.selected ? s.things[s.selected] : undefined));
   const trail = useTrail();
   const v = useVitals();
@@ -254,12 +295,14 @@ function Phone() {
   const dock = dockPanels().filter((p) => !rail.includes(p));
   const tabs: { id: string; name: string; panel?: PanelDef }[] = [
     ...(core ? [{ id: 'core', name: 'Core', panel: core }] : []),
+    ...dock.filter((p) => p.main).map((p) => ({ id: p.id, name: p.title, panel: p })),
     { id: 'context', name: 'Context' },
     ...rail.map((p) => ({ id: p.id, name: (TAB_NAMES[p.id] ?? p.title) + (p.id === 'attention' && attention ? ` · ${attention}` : ''), panel: p })),
-    ...dock.map((p) => ({ id: p.id, name: p.title, panel: p })),
+    ...dock.filter((p) => !p.main).map((p) => ({ id: p.id, name: p.title, panel: p })),
   ];
 
-  useEffect(() => { if (selected) setTab('context'); }, [selected]);
+  // Core moving the map does not close the workspace
+  useEffect(() => { if (selected && !byId(useAtlas.getState().panel)?.wide) setTab('context'); }, [selected]);
   useEffect(() => {
     if (panel && tabs.some((t) => t.id === panel)) { setTab(panel); setOpen(true); }
   }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -270,7 +313,18 @@ function Phone() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  useInsets(root, [open, attention > 0]);
+  const full = open && !!byId(tab)?.wide;
+  const conversation = useTalk((s) => s.open);
+  // the workspace has a text field of its own in every conversation but Core's
+  const ownField = full && !!conversation && conversation.kind !== 'core';
+  useInsets(root, [open, full, attention > 0]);
+  useVisualViewport(root);
+
+  /** open or close the sheet; the panel in the store follows, so that asking for the same panel again opens it again */
+  const reveal = (on: boolean) => {
+    setOpen(on);
+    openPanel(on && byId(tab)?.slot === 'dock' ? tab : null);
+  };
 
   const pick = (id: string) => {
     setTab(id);
@@ -298,7 +352,7 @@ function Phone() {
       {!open && <MachineSwitch bottom={sheetH} />}
       <Toasts events={false} />
       {overlayPanels().filter((p) => p.id !== 'core').map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
-      <section ref={sheet} className={cx('bsheet', open && 'open')} style={{ height: open ? '62dvh' : undefined }} aria-label="Details" data-inset="bottom">
+      <section ref={sheet} className={cx('bsheet', open && 'open', full && 'full')} style={{ height: full ? undefined : open ? 'min(62dvh, calc(var(--vvh, 100dvh) - var(--top) - env(safe-area-inset-top)))' : undefined }} aria-label="Details" data-inset={full ? undefined : 'bottom'}>
         <button
           className="grab"
           aria-label={open ? 'Close details' : 'Open details'}
@@ -307,22 +361,22 @@ function Phone() {
             if (y0.current === null) return;
             const d = e.clientY - y0.current;
             y0.current = null;
-            setOpen(d < -30 ? true : d > 30 ? false : !open);
+            reveal(d < -30 ? true : d > 30 ? false : !open);
           }}
         ><i /></button>
-        <button className="shh" onClick={() => setOpen(!open)}>
+        {!full && <button className="shh" onClick={() => reveal(!open)}>
           <div style={{ minWidth: 0 }}>
             <div className="tl">{thing?.name ?? 'Atlas'}</div>
             <div className="sb">{thing ? thing.summary ?? thing.kind : `${v.live} agents · ${v.attention} need you · ${v.up}/${v.apps} apps up`}</div>
           </div>
           <span className="chev"><Chevron dir="up" /></span>
-        </button>
+        </button>}
         {open && (
           <>
-            <div className="tabs" role="tablist">
+            {!(full && conversation) && <div className="tabs" role="tablist">
               {tabs.map((t) => <button key={t.id} role="tab" aria-selected={t.id === current.id} className={cx(t.id === current.id && 'on')} onClick={() => pick(t.id)}>{t.name}</button>)}
-            </div>
-            <div className="sheetbody">
+            </div>}
+            <div className={cx('sheetbody', full && 'fill')}>
               {current.id === 'context' ? (
                 ctx.current && (
                   <div className="card1" key={`${ctx.current.id}:${selected}`}>
@@ -340,12 +394,14 @@ function Phone() {
             </div>
           </>
         )}
-        {core && <div className="sheetin"><Mount panel={core} slot="sheet-input" /></div>}
+        {core && !ownField && <div className="sheetin"><Mount panel={core} slot="sheet-input" /></div>}
       </section>
     </div>
   );
 }
 
 export function Shell() {
+  useFollow();
+  useDropGuard();
   return usePhoneLayout() ? <Phone /> : <Desktop />;
 }

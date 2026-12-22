@@ -10,11 +10,14 @@ export class ToolNames {
   private toTool = new Map<string, string>();
   private toAction = new Map<string, string>();
 
-  constructor(actions: string[]) {
+  /** `taken`: names that belong to someone else's tools; an action with such a name gets another one */
+  constructor(actions: string[], taken: Iterable<string> = []) {
+    const others = new Set([...taken].map((t) => t.toLowerCase()));
     for (const action of [...new Set(actions)].sort()) {
       let tool = clean(action);
+      for (let n = 1; others.has(tool.toLowerCase()); n++) tool = `atlas${n > 1 ? n : ''}_${clean(action)}`.slice(0, 64);
       if (this.toAction.has(tool)) tool = clean(action.replace(/\./g, '__'));
-      for (let n = 2; this.toAction.has(tool); n++) tool = `${clean(action).slice(0, 60)}_${n}`;
+      for (let n = 2; this.toAction.has(tool) || others.has(tool.toLowerCase()); n++) tool = `${clean(action).slice(0, 60)}_${n}`;
       this.toTool.set(action, tool);
       this.toAction.set(tool, action);
     }
@@ -53,6 +56,7 @@ export function tighten(text: string, max: number): string {
 export function toolFor(info: Pick<ActionInfo, 'name' | 'description' | 'params'>, name: string): ChatTool {
   const properties: Record<string, Json> = {};
   for (const [key, spec] of Object.entries(info.params?.properties ?? {})) {
+    if (spec.description?.includes('(owner only)')) continue; // refused for Core anyway
     const p: Record<string, Json> = { type: spec.type };
     if (spec.description) p.description = tighten(spec.description, 110);
     if (spec.enum) p.enum = spec.enum;

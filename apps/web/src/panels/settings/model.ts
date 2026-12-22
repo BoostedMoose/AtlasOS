@@ -30,13 +30,19 @@ export interface Cfg {
   providers: {
     claude: { enabled: boolean; path: string; model: string };
     codex: { enabled: boolean; path: string; model: string };
-    local: { enabled: boolean; baseUrl: string; model: string; start: string; contextTokens: number };
+    /** file, autostart, args: newer servers */
+    local: { enabled: boolean; baseUrl: string; model: string; file?: string; autostart?: boolean; autoSleep?: boolean; args?: string; start: string; contextTokens: number };
   };
-  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string; allow?: Record<string, 'ask' | 'yes'> };
-  knowledge: { kiwixServe: string; port: number; sources: SourceCfg[] };
+  core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string; think?: boolean; allow?: Record<string, 'ask' | 'yes'> };
+  knowledge: { port: number; sources: SourceCfg[] };
+  /** newer servers */
+  web?: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
   editor: string;
+  /** newer servers */
+  desktop?: { trayIcon: boolean };
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
+  notifications: { quietHours: { enabled: boolean; from: string; to: string }; agentFinished: { enabled: boolean; minMinutes: number } };
 }
 
 export interface ConfigData {
@@ -171,7 +177,7 @@ export interface FieldState<T = unknown> {
 }
 
 /**
- * Edit one object section (server, providers, core, knowledge) as the owner's file section.
+ * Edit one object section (server, providers, core, knowledge, notifications) as the owner's file section.
  * A field shows the owner's value when set, the detected value otherwise.
  */
 export function useSectionDraft(section: keyof Cfg, keep: string[] = []) {

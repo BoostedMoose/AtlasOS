@@ -1,11 +1,12 @@
 // Notifications: push to this device when an agent waits for you, with the conditions stated plainly.
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useAction, useHas } from '../model.ts';
+import { useAction, useHas, useSectionDraft } from '../model.ts';
+import type { FieldState } from '../model.ts';
 import { useNav } from '../nav.ts';
 import { disablePush, enablePush, pushState } from '../push.ts';
 import type { PushState } from '../push.ts';
-import { ActionButton, Button, Card, Dot, Note, Outcome, Page, Unavailable } from '../ui.tsx';
+import { ActionButton, Button, Card, Dot, Field, Note, NumberInput, Outcome, Page, SaveBar, Switch, TextInput, Unavailable } from '../ui.tsx';
 
 function Condition({ ok, title, children }: { ok: boolean; title: string; children?: ReactNode }) {
   return (
@@ -16,6 +17,48 @@ function Condition({ ok, title, children }: { ok: boolean; title: string; childr
         {children && <span className="block text-[12.5px] leading-snug text-muted">{children}</span>}
       </span>
     </div>
+  );
+}
+
+/** What is sent and when: settings of the server, so they hold for every device. */
+function Sending() {
+  const n = useSectionDraft('notifications');
+  const quiet = n.field<boolean>(['quietHours', 'enabled']);
+  const from = n.field<string>(['quietHours', 'from']);
+  const to = n.field<string>(['quietHours', 'to']);
+  const finished = n.field<boolean>(['agentFinished', 'enabled']);
+  const minutes = n.field<number>(['agentFinished', 'minMinutes']);
+  return (
+    <>
+      <Card title="Quiet hours · all devices" anchor="notifications.quiet">
+        <Field label="Quiet hours" field={quiet as FieldState<unknown>}>
+          <Switch checked={quiet.value === true} onChange={quiet.change} label="Hold notifications back at night"
+            help="Approvals, questions, reminders and failures that need you now still arrive. Everything else is sent as one summary when quiet hours end, without what has been settled by then." />
+        </Field>
+        {quiet.value === true && (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="From" field={from as FieldState<unknown>}><TextInput type="time" value={from.value} onChange={from.change} mono /></Field>
+            <Field label="To" field={to as FieldState<unknown>}><TextInput type="time" value={to.value} onChange={to.change} mono /></Field>
+          </div>
+        )}
+        <div className="text-[12px] leading-snug text-muted">Applies to the server and every device, in the time of the computer AtlasOS runs on.</div>
+      </Card>
+
+      <Card title="Finished agents · all devices" anchor="notifications.finished">
+        <Field label="Finished agents" field={finished as FieldState<unknown>}>
+          <Switch checked={finished.value === true} onChange={finished.change} label="Notify when an agent has finished"
+            help="Only for longer runs, and not during quiet hours. An agent that fails or needs you is always announced." />
+        </Field>
+        {finished.value === true && (
+          <Field label="Only when it ran at least (minutes)" field={minutes as FieldState<unknown>}>
+            <NumberInput value={minutes.value} onChange={minutes.change} min={0} max={1440} />
+          </Field>
+        )}
+        <div className="text-[12px] leading-snug text-muted">Applies to the server and every device.</div>
+      </Card>
+
+      <SaveBar dirty={n.dirty} saving={n.saving} onSave={() => void n.save()} onDiscard={n.discard} />
+    </>
   );
 }
 
@@ -42,13 +85,13 @@ export function NotificationsPage() {
 
   const on = !!s?.subscribed && s.permission === 'granted';
   return (
-    <Page title="Notifications" intro="Be told on this device when an agent waits for your approval, a decision is due, or a reminder rings. Each device is turned on by itself.">
+    <Page title="Notifications" intro="Be told on this device when an agent waits for your approval, a decision is due, or a reminder rings. Each device is turned on by itself; what is sent and when holds for all of them.">
       {!canPush && <Note>Notifications are not available on this server yet.</Note>}
       {s && (
         <Card title="Conditions">
           <div>
             <Condition ok={s.secure} title={s.secure ? 'Opened over HTTPS' : 'Needs HTTPS'}>
-              {s.secure ? undefined : <>Browsers deliver notifications only to secure pages. Turn on HTTPS under <button type="button" className="cursor-pointer text-teal hover:underline" onClick={() => go('access')}>Access</button>, then open AtlasOS through its https address.</>}
+              {s.secure ? undefined : <>Browsers deliver notifications only to secure pages. Turn on HTTPS under <button type="button" className="cursor-pointer text-teal hover:underline" onClick={() => go('access', null, 'access.connection')}>Access</button>, then open AtlasOS through its https address.</>}
             </Condition>
             {s.ios && (
               <Condition ok={s.standalone} title={s.standalone ? 'Opened from the home screen' : 'Add AtlasOS to the home screen'}>
@@ -63,7 +106,7 @@ export function NotificationsPage() {
         </Card>
       )}
 
-      <Card title="This device">
+      <Card title="This device" anchor="notifications.device">
         <Outcome ok={on}>{on ? 'Notifications are on for this device.' : 'Notifications are off for this device.'}</Outcome>
         <div className="flex flex-wrap items-center gap-2">
           {!on
@@ -77,6 +120,8 @@ export function NotificationsPage() {
         {test.error && <Note level="bad">{test.error}</Note>}
         {done && !error && <Outcome ok>{done}</Outcome>}
       </Card>
+
+      <Sending />
     </Page>
   );
 }

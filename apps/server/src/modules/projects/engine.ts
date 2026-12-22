@@ -11,17 +11,19 @@ import type { PlaceConfig } from '../../kernel/config.ts';
 import { ROOT } from '../../kernel/config.ts';
 import { slug } from '../../kernel/store.ts';
 import { ATLAS_DIR, readAtlasFile, readBriefing, readSheetFile, readSheets, templates } from './atlasdir.ts';
-import type { AtlasFile, AtlasLink, SheetFile } from './atlasdir.ts';
-import { gitInfo } from './git.ts';
-import type { GitInfo } from './git.ts';
+import type { AtlasAgent, AtlasLink, SheetFile } from './atlasdir.ts';
+import { gitFiles, gitInfo } from './git.ts';
 import { CATEGORY_ORDER, category, extractIdentity, extractRefs, normalizeRemote } from './refs.ts';
 import type { Identity, Ref } from './refs.ts';
-import { appConfigRelations, cloneRelations, ownerOf, resolveRefs } from './relations.ts';
+import { appConfigRelations, cloneRelations, evidenceFiles, ownerOf, resolveRefs } from './relations.ts';
 import type { FoundRelation, KnownApp, KnownProject } from './relations.ts';
+import { Snapshot, SNAPSHOT_TABLES } from './snapshot.ts';
+import type { SavedPlace, SavedProject } from './snapshot.ts';
 import { languages, skipDir, walk } from './walk.ts';
-import { matchProject } from './match.ts';
+import { findProject } from './match.ts';
+import type { MatchTier } from './match.ts';
 import type { WalkFile } from './walk.ts';
-import { pathKey, plain, pool, posix, withTimeout } from './util.ts';
+import { isMissing, isMounted, mountOf, pathKey, plain, pool, posix, withTimeout } from './util.ts';
 
 const SOURCE = 'projects';
 /** limits for reading file contents during relation detection, per project */
@@ -32,36 +34,33 @@ const LOCAL_FULL_MS = 60 * 60_000;
 const REMOTE_LIGHT_MS = 5 * 60_000;
 const REMOTE_FULL_MS = 30 * 60_000;
 const SELF_WRITE_MS = 5_000;
+/** how long the check of the saved map may hold up the start, per place; a place that takes longer counts as not reachable for now */
+const CHECK_LOCAL_MS = 4_000;
+const CHECK_REMOTE_MS = 2_000;
+const SAVE_MS = 1_000;
 
-export interface ProjectState {
+/** SavedProject: what survives a restart. `key` is the id without the `project:` prefix, and the prefix of area ids. */
+export interface ProjectState extends SavedProject {
   id: string;
-  /** id without the `project:` prefix; also the prefix of area ids */
-  key: string;
   slug: string;
-  folder: string;
   path: string;
   place: PlaceConfig;
   machine: string;
   remote: boolean;
   aliases: string[];
-  git: GitInfo;
-  files: WalkFile[];
-  topDirs: string[];
-  truncated: boolean;
-  lastActivity: number;
-  languages: string[];
-  refs: Ref[];
+  /** `names` of all manifests together */
   identity: Identity;
-  atlas: { exists: boolean; data: AtlasFile; problems: string[] };
-  hasAtlasDir: boolean;
   sheets: Map<string, SheetFile>;
   offline: boolean;
-  scannedAt: number;
 }
 
 interface PlaceStatus {
   reachable: boolean | null;
   reason?: string;
+  /** project folders at the last look; empty when the place's own folder is gone */
+  folders?: Set<string>;
+  /** root of the volume the place lies on, to tell a deleted folder from a drive that is not connected */
+  mount?: string;
   noticed?: boolean;
   scanning?: Promise<void>;
   again?: boolean;
@@ -69,6 +68,14 @@ interface PlaceStatus {
 }
 
 const emptyIdentity = (): Identity => ({ npm: [], python: [], cargo: [] });
+function identityOf(names: SavedProject['names']): Identity {
+  const all = emptyIdentity();
+  for (const file of Object.keys(names).sort()) {
+    for (const k of ['npm', 'python', 'cargo'] as const) for (const n of names[file][k] ?? []) if (!all[k].includes(n)) all[k].push(n);
+  }
+  return all;
+}
+const byPosition = (a: Ref, b: Ref) => a.file.localeCompare(b.file) || a.line - b.line;
 /** The path a remote machine itself uses for a mounted folder: P:\home\owner\x → /home/owner/x. */
 function nativeAliases(place: PlaceConfig, path: string): string[] {
   if (!place.machine) return [];
@@ -86,13 +93,18 @@ export class Engine {
   private selfWrites = new Map<string, number>();
   private foundIds = new Set<string>();
   private started = false;
+  private stopped = false;
   private seenBefore: boolean;
   private templateList: string[] = [];
   private tracks: Record<'local' | 'remote', Promise<void>> = { local: Promise.resolve(), remote: Promise.resolve() };
+  private snapshot: Snapshot;
+  private unsaved = new Set<string>();
+  private saveTimer?: NodeJS.Timeout;
 
   constructor(ctx: ModuleContext) {
     this.ctx = ctx;
-    ctx.db.migrate('projects', ['CREATE TABLE projects_files (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL)']);
+    ctx.db.migrate('projects', ['CREATE TABLE projects_files (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL)', SNAPSHOT_TABLES]);
+    this.snapshot = new Snapshot(ctx.db);
     this.seenBefore = !!ctx.db.get('SELECT 1 AS x FROM projects_files LIMIT 1');
   }
 
@@ -135,6 +147,8 @@ export class Engine {
   }
 
   async stop() {
+    this.stopped = true;
+    this.saveNow();
     for (const t of this.timers) clearInterval(t);
     for (const t of this.debounces.values()) clearTimeout(t);
     await Promise.all([...this.watchers.values()].map((w) => w.close().catch(() => {})));
@@ -142,6 +156,7 @@ export class Engine {
   }
 
   private debounce(key: string, ms: number, fn: () => unknown) {
+    if (this.stopped) return;
     clearTimeout(this.debounces.get(key));
     this.debounces.set(key, setTimeout(() => {
       this.debounces.delete(key);
@@ -161,6 +176,150 @@ export class Engine {
     if (Date.now() - t < SELF_WRITE_MS) return true;
     this.selfWrites.delete(k);
     return false;
+  }
+
+  // ── the map of the last run ──
+
+  /**
+   * Put the projects of the last run back on the map. Runs before the server answers anyone, and only shows what is
+   * confirmed: places that are still in the settings, projects, areas and relations whose folders and files still
+   * exist. A place that cannot be read right now (drive not connected, machine off, no answer in time) keeps its
+   * projects, shown as offline; one whose own folder is gone from a connected drive loses them.
+   * What changed inside the projects is found by the scan that follows.
+   */
+  async restore() {
+    const t0 = Date.now();
+    this.templateList = await templates(join(ROOT, 'harness', 'sheets'));
+    // local places first: file calls to a share that does not answer would hold up theirs
+    const saved = this.snapshot.load(this.projectPlaces()).sort((a, b) => Number(!!a.place.machine) - Number(!!b.place.machine));
+    await Promise.all(saved.map((s) => this.restorePlace(s)));
+    await Promise.all(saved.map((s) => this.checkEvidence(s.place)));
+    if (!this.projects.size) return;
+    this.upsertMachines();
+    for (const p of this.projects.values()) this.publish(p);
+    this.recomputeRelations();
+    this.ctx.log.info(`${this.projects.size} projects of the last run are on the map after ${Date.now() - t0} ms`);
+  }
+
+  private async restorePlace({ place, mount, projects }: SavedPlace) {
+    const st = this.status(place);
+    st.mount = mount;
+    let list = projects.map((s): ProjectState => ({ ...this.newProject(place, s.folder), ...s, id: `project:${s.key}`, identity: identityOf(s.names) }));
+    try {
+      const { folders, checked } = await withTimeout(this.checkPlace(place, list), place.machine ? CHECK_REMOTE_MS : CHECK_LOCAL_MS, `checking ${place.path}`);
+      st.reachable = true;
+      st.folders = folders;
+      for (const apply of checked.values()) apply();
+      for (const p of list) if (!checked.has(p)) this.snapshot.remove(p.id);
+      list = list.filter((p) => checked.has(p));
+    } catch (e) {
+      st.reachable = false;
+      st.reason = plain(e);
+      if (await this.placeGone(st, e)) {
+        st.folders = new Set();
+        for (const p of list) this.snapshot.remove(p.id);
+        list = [];
+      }
+      for (const p of list) p.offline = true;
+    }
+    for (const p of list) this.projects.set(p.id, p);
+  }
+
+  /** What is left of saved projects on disk. Changes nothing itself, so a check that comes too late has no effect. */
+  private async checkPlace(place: PlaceConfig, list: ProjectState[]): Promise<{ folders: Set<string>; checked: Map<ProjectState, () => void> }> {
+    const folders = new Set(await this.listFolders(place));
+    const checked = new Map<ProjectState, () => void>();
+    await pool(list.filter((p) => folders.has(p.folder)), 8, async (p) => {
+      let entries;
+      try {
+        entries = await readdir(p.path, { withFileTypes: true });
+      } catch (e) {
+        if (!isMissing(e)) checked.set(p, () => {});
+        return;
+      }
+      const [git, atlas] = await Promise.all([gitFiles(p.path, this.gitOpts(p)), this.readAtlas(p)]);
+      const names = new Set(entries.map((e) => e.name));
+      const dirs = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
+      // a folder is an area as long as there is a file in it
+      await Promise.all(p.topDirs.map(async (d) => {
+        for (const f of dirs.has(d) ? p.files : []) {
+          if (f.rel.startsWith(d + '/') && await stat(join(p.path, f.rel)).then(() => true, (e) => !isMissing(e))) return;
+        }
+        dirs.delete(d);
+        names.delete(d);
+      }));
+      checked.set(p, () => {
+        p.topDirs = p.topDirs.filter((d) => dirs.has(d));
+        p.files = p.files.filter((f) => names.has(f.rel.split('/', 1)[0]));
+        p.git = git.git ? { ...git, dirty: p.git.dirty, lastCommit: p.git.lastCommit } : git;
+        Object.assign(p, atlas);
+      });
+    });
+    return { folders, checked };
+  }
+
+  /** The files that relations rest on: one that is gone takes its references along, a changed one is read again. */
+  private async checkEvidence(place: PlaceConfig) {
+    const list = [...this.projects.values()].filter((p) => p.place.id === place.id && !p.offline);
+    const known = this.known();
+    const apps = this.apps();
+    const applies: (() => void)[] = [];
+    const check = pool(list, 4, async (p) => {
+      const files = evidenceFiles(known.find((k) => k.id === p.id)!, p.refs, known, apps, this.localMachine);
+      for (const f of Object.keys(p.names)) files.add(f);
+      await pool([...files], 8, async (rel) => {
+        const before = p.files.find((f) => f.rel === rel);
+        let now: WalkFile | undefined;
+        try {
+          const s = await stat(join(p.path, rel));
+          now = { rel, size: s.size, mtime: Math.round(s.mtimeMs) };
+          if (before?.size === now.size && before.mtime === now.mtime) return;
+        } catch (e) {
+          if (!isMissing(e)) return;
+        }
+        const facts = now && await this.readFacts(p, rel);
+        applies.push(() => {
+          p.files = [...p.files.filter((f) => f.rel !== rel), ...(now ? [now] : [])];
+          p.refs = [...p.refs.filter((r) => r.file !== rel), ...(facts?.refs ?? [])].sort(byPosition);
+          const { [rel]: _old, ...names } = p.names;
+          p.names = facts?.names ? { ...names, [rel]: facts.names } : names;
+          p.identity = identityOf(p.names);
+        });
+      });
+    });
+    try {
+      await withTimeout(check, place.machine ? CHECK_REMOTE_MS : CHECK_LOCAL_MS, `checking ${place.path}`);
+      for (const apply of applies) apply();
+    } catch (e) {
+      const st = this.status(place);
+      st.reachable = false;
+      st.reason = plain(e);
+      for (const p of list) p.offline = true;
+    }
+  }
+
+  /** A place that cannot be listed: true when its folder was deleted or moved, false when its drive or machine is just not there now. */
+  private async placeGone(st: PlaceStatus, e: unknown): Promise<boolean> {
+    if (!isMissing(e) || !st.mount) return false;
+    return withTimeout(isMounted(st.mount), CHECK_REMOTE_MS, 'looking for the drive').catch(() => false);
+  }
+
+  private saveSoon(p: ProjectState) {
+    if (!p.scannedAt) return;
+    this.unsaved.add(p.id);
+    this.saveTimer ??= setTimeout(() => this.saveNow(), SAVE_MS);
+  }
+
+  private saveNow() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    const list = [...this.unsaved].flatMap((id) => { const p = this.projects.get(id); return p ? [{ id, place: p.place.id, state: p }] : []; });
+    this.unsaved.clear();
+    try {
+      if (list.length) this.snapshot.save(list);
+    } catch (e) {
+      this.ctx.log.warn('the map could not be saved for the next start:', plain(e));
+    }
   }
 
   // ── machines ──
@@ -202,6 +361,19 @@ export class Engine {
 
   private projectPlaces() {
     return this.config.places.filter((p) => p.kind === 'projects');
+  }
+
+  private status(place: PlaceConfig): PlaceStatus {
+    let st = this.places.get(place.id);
+    if (!st) this.places.set(place.id, (st = { reachable: null, lastFull: 0 }));
+    return st;
+  }
+
+  /** The folders of a place that count as projects. */
+  private async listFolders(place: PlaceConfig): Promise<string[]> {
+    const list = readdir(place.path, { withFileTypes: true });
+    const entries = await (place.machine ? withTimeout(list, REMOTE_LIMITS.opTimeout, `listing ${place.path}`) : list);
+    return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !skipDir(e.name)).map((e) => e.name).sort();
   }
 
   private setupWatchers() {
@@ -319,8 +491,7 @@ export class Engine {
 
   /** One place: list its folders, add new projects, remove vanished ones. full: walk and read every project again. */
   scanPlace(place: PlaceConfig, depth: 'full' | 'light'): Promise<void> {
-    const st = this.places.get(place.id) ?? { reachable: null, lastFull: 0 };
-    this.places.set(place.id, st);
+    const st = this.status(place);
     if (st.scanning) {
       // a full scan waits for the running one; a light one is folded into a single follow-up
       if (depth === 'full') return st.scanning.catch(() => {}).then(() => this.scanPlace(place, 'full'));
@@ -339,17 +510,22 @@ export class Engine {
 
   private async scanPlaceNow(place: PlaceConfig, depth: 'full' | 'light', st: PlaceStatus) {
     const remote = !!place.machine;
-    const limits = remote ? REMOTE_LIMITS : LOCAL_LIMITS;
     let folders: string[];
     try {
-      const list = readdir(place.path, { withFileTypes: true });
-      const entries = await (remote ? withTimeout(list, limits.opTimeout, `listing ${place.path}`) : list);
-      folders = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !skipDir(e.name)).map((e) => e.name).sort();
+      folders = await this.listFolders(place);
+      st.folders = new Set(folders);
       this.setReachable(place, true);
     } catch (e) {
-      this.setReachable(place, false, plain(e));
+      const gone = await this.placeGone(st, e);
+      if (gone) {
+        st.folders = new Set();
+        for (const p of [...this.projects.values()]) if (p.place.id === place.id) this.removeProject(p);
+      }
+      this.setReachable(place, false, plain(e), gone);
       return;
     }
+    st.mount = await withTimeout(mountOf(place.path), REMOTE_LIMITS.opTimeout, 'looking for the drive').catch(() => st.mount);
+    this.snapshot.savePlace(place, st.mount ?? '');
     let changed = false;
     // the place's settings may have changed: zone and name follow, a new folder means new projects
     for (const p of [...this.projects.values()]) {
@@ -360,6 +536,7 @@ export class Engine {
     const known = [...this.projects.values()].filter((p) => p.place.id === place.id);
     const present = new Set(folders);
     for (const p of known) if (!present.has(p.folder)) { this.removeProject(p); changed = true; }
+    for (const p of known) if (p.offline && present.has(p.folder)) { p.offline = false; this.publish(p); }
     const fresh: ProjectState[] = [];
     for (const folder of folders) {
       let p = known.find((k) => k.folder === folder);
@@ -373,7 +550,6 @@ export class Engine {
     await pool(targets, remote ? 2 : 3, (p) => this.scanProject(p).catch((e) => this.ctx.log.warn(`scan of ${p.path} failed:`, plain(e))));
     if (depth === 'light' && remote) await pool(known.filter((p) => present.has(p.folder)), 2, (p) => this.refreshGit(p));
     if (depth === 'full') st.lastFull = Date.now();
-    for (const p of [...known, ...fresh]) if (p.offline && present.has(p.folder)) { p.offline = false; this.publish(p); }
     if (fresh.length || changed || depth === 'full') {
       if (this.started) {
         for (const p of fresh) this.ctx.store.emit('project.added', { thing: p.id, text: `${p.folder} appeared in ${place.name}` });
@@ -382,7 +558,7 @@ export class Engine {
     }
   }
 
-  private setReachable(place: PlaceConfig, ok: boolean, reason?: string) {
+  private setReachable(place: PlaceConfig, ok: boolean, reason?: string, gone = false) {
     const st = this.places.get(place.id)!;
     const before = st.reachable;
     st.reachable = ok;
@@ -390,16 +566,23 @@ export class Engine {
     if (ok) {
       if (before === false) this.ctx.log.info(`${place.path} is reachable again`);
       st.noticed = false;
+      this.ctx.store.clear(`place:${place.id}`);
+      if (place.machine) this.ctx.store.clear(`machine-offline:${place.machine}`);
     } else {
       for (const p of this.projects.values()) if (p.place.id === place.id && !p.offline) { p.offline = true; this.publish(p); }
       if (!st.noticed) {
         st.noticed = true;
         const machine = this.config.machines.find((m) => m.id === place.machine);
         const what = machine ? `Machine "${machine.name}" is not reachable` : `Place "${place.name}" is not reachable`;
-        this.ctx.store.notice(what, place.machine
+        if (gone) {
+          this.ctx.store.notice(`The folder of place "${place.name}" is gone`,
+            `${place.path} does not exist any more, although its drive is there, so its projects have left the map. If the folder was moved, change the path in Settings → Folders.`, `place:${place.id}`, { level: 2, key: `place:${place.id}` });
+        } else this.ctx.store.notice(what, place.machine
           ? `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline and Atlas tries again every ${REMOTE_LIGHT_MS / 60_000} minutes. Check that the share is mounted and the machine is on.`
-          : `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline. Check the folder in Settings → Places, then rescan.`,
-          place.machine ? this.machineId(place.machine) : `place:${place.id}`);
+          : `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline. Check the folder in Settings → Folders, then rescan.`,
+          place.machine ? this.machineId(place.machine) : `place:${place.id}`,
+          // a machine that is switched off is normal; a local folder that cannot be read is not
+          place.machine ? { level: 3, key: `machine-offline:${place.machine}` } : { level: 2, key: `place:${place.id}` });
       }
     }
     if (before !== ok && place.machine) this.upsertMachines();
@@ -414,13 +597,14 @@ export class Engine {
       id: `project:${key}`, key, slug: s, folder, path, place, machine: place.machine ? slug(place.machine) : this.localMachine,
       remote: !!place.machine, aliases: nativeAliases(place, path),
       git: { git: false, branch: null, dirty: null, lastCommit: null, remotes: [], submodules: [] },
-      files: [], topDirs: [], truncated: false, lastActivity: 0, languages: [], refs: [], identity: emptyIdentity(),
+      files: [], topDirs: [], truncated: false, lastActivity: 0, languages: [], refs: [], names: {}, identity: emptyIdentity(),
       atlas: { exists: false, data: {}, problems: [] }, hasAtlasDir: false, sheets: new Map(), offline: false, scannedAt: 0,
     };
   }
 
   private removeProject(p: ProjectState) {
     this.projects.delete(p.id);
+    this.snapshot.remove(p.id);
     for (const a of this.ctx.store.children(p.id)) if (a.kind === 'area' && a.source === SOURCE) this.ctx.store.remove(a.id);
     this.ctx.store.remove(p.id);
     if (this.started) this.ctx.store.emit('project.removed', { text: `${p.folder} left ${p.place.name}`, data: { project: p.id } });
@@ -441,7 +625,7 @@ export class Engine {
     p.languages = languages(w.files);
     p.git = git;
     await this.readContents(p, deadline);
-    await this.loadAtlas(p, true);
+    await this.loadAtlas(p);
     p.scannedAt = Date.now();
     this.publish(p);
   }
@@ -461,47 +645,40 @@ export class Engine {
       chosen.push(f);
     }
     const refs: Ref[] = [];
-    const identity = emptyIdentity();
+    const names: SavedProject['names'] = {};
     const extraDeadline = Math.max(deadline, Date.now() + 20_000);
     await pool(chosen, p.remote ? 4 : 8, async (f) => {
-      if (Date.now() > extraDeadline) return;
-      let text: string;
-      try {
-        const r = readFile(join(p.path, f.rel), 'utf8');
-        text = await (p.remote ? withTimeout(r, limits.opTimeout, `reading ${f.rel}`) : r);
-      } catch {
-        return;
-      }
-      if (text.slice(0, 2000).includes('\u0000')) return;
-      refs.push(...extractRefs(f.rel, p.path, text));
-      if (f.rel.split('/').length <= 3) {
-        const id = extractIdentity(f.rel, text);
-        for (const k of ['npm', 'python', 'cargo'] as const) for (const n of id[k] ?? []) if (!identity[k].includes(n)) identity[k].push(n);
-      }
+      const facts = (Date.now() > extraDeadline ? undefined : await this.readFacts(p, f.rel))
+        // not read this time (a slow share): what is known about the file still holds
+        ?? { refs: p.refs.filter((r) => r.file === f.rel), names: p.names[f.rel] };
+      refs.push(...facts.refs);
+      if (facts.names) names[f.rel] = facts.names;
     });
-    refs.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-    p.refs = refs;
-    p.identity = identity;
+    p.refs = refs.sort(byPosition);
+    p.names = names;
+    p.identity = identityOf(names);
+  }
+
+  /** What one file points at, and the names it publishes the project under. undefined: it could not be read. */
+  private async readFacts(p: ProjectState, rel: string): Promise<{ refs: Ref[]; names?: Partial<Identity> } | undefined> {
+    let text: string;
+    try {
+      const r = readFile(join(p.path, rel), 'utf8');
+      text = await (p.remote ? withTimeout(r, REMOTE_LIMITS.opTimeout, `reading ${rel}`) : r);
+    } catch {
+      return undefined;
+    }
+    if (text.slice(0, 2000).includes('\u0000')) return { refs: [] };
+    const names = rel.split('/').length <= 3 ? extractIdentity(rel, text) : {};
+    return { refs: extractRefs(rel, p.path, text), ...(Object.keys(names).length ? { names } : {}) };
   }
 
   /** .atlas/: atlas.json, briefing files (for the start comparison) and sheets. */
-  private async loadAtlas(p: ProjectState, compare: boolean) {
+  private async loadAtlas(p: ProjectState) {
     const t = p.remote ? REMOTE_LIMITS.opTimeout : undefined;
-    p.atlas = await readAtlasFile(p.path, t);
-    try {
-      const s = await (t ? withTimeout(stat(join(p.path, ATLAS_DIR)), t, 'reading .atlas') : stat(join(p.path, ATLAS_DIR)));
-      p.hasAtlasDir = s.isDirectory();
-    } catch {
-      p.hasAtlasDir = false;
-    }
-    if (!p.hasAtlasDir) {
-      p.sheets.clear();
-      return;
-    }
-    const files = await readSheets(p.path, { thing: p.id, templates: this.templateList, timeoutMs: t });
-    p.sheets = new Map(files.map((f) => [this.fileId(f.file), f]));
-    if (!compare) return;
-    for (const f of files) {
+    Object.assign(p, await this.readAtlas(p));
+    if (!p.hasAtlasDir) return;
+    for (const f of p.sheets.values()) {
       const changed = this.recordSeen(f.file, f.sheet?.updatedAt ?? 0);
       if (changed && (this.started || this.seenBefore)) this.announceSheet(p, f);
     }
@@ -512,6 +689,18 @@ export class Engine {
         this.ctx.store.emit('briefing.updated', { thing: p.id, text: `${p.folder}: ${section} updated`, data: { section, author: data.author, chars: data.text.length } });
       }
     }
+  }
+
+  private async readAtlas(p: ProjectState): Promise<Pick<ProjectState, 'atlas' | 'hasAtlasDir' | 'sheets'>> {
+    const t = p.remote ? REMOTE_LIMITS.opTimeout : undefined;
+    const atlas = await readAtlasFile(p.path, t);
+    let hasAtlasDir = false;
+    try {
+      const s = await (t ? withTimeout(stat(join(p.path, ATLAS_DIR)), t, 'reading .atlas') : stat(join(p.path, ATLAS_DIR)));
+      hasAtlasDir = s.isDirectory();
+    } catch { /* none */ }
+    const files = hasAtlasDir ? await readSheets(p.path, { thing: p.id, templates: this.templateList, timeoutMs: t }) : [];
+    return { atlas, hasAtlasDir, sheets: new Map(files.map((f) => [this.fileId(f.file), f])) };
   }
 
   /** true if the file is new or changed since the index last saw it */
@@ -551,7 +740,7 @@ export class Engine {
 
   async refreshAtlas(p: ProjectState) {
     if (!this.projects.has(p.id)) return;
-    await this.loadAtlas(p, true);
+    await this.loadAtlas(p);
     if (p.atlas.problems.length) {
       this.ctx.store.emit('atlas.problem', { thing: p.id, text: `${p.folder}/.atlas/atlas.json: ${p.atlas.problems.join('; ')}` });
     }
@@ -623,10 +812,11 @@ export class Engine {
         path: p.path, slug: p.slug, git: p.git.git, branch: p.git.branch, dirty: p.git.dirty, lastCommit: p.git.lastCommit,
         lastActivity, languages: p.languages, hasAtlas: p.hasAtlasDir, zone: p.place.zone,
         machine: p.machine, place: p.place.id, remote: remote ? (normalizeRemote(remote) ?? remote) : null,
-        files: p.files.length, truncated: p.truncated,
+        files: p.files.length, truncated: p.truncated, aliases: p.atlas.data.aliases ?? [],
       },
     });
     this.publishAreas(p);
+    this.saveSoon(p);
   }
 
   private publishAreas(p: ProjectState) {
@@ -778,19 +968,50 @@ export class Engine {
   }
 
   resolve(ref: string): Thing | undefined {
+    return this.find(ref).thing;
+  }
+
+  /** resolve, saying how the name was matched and which projects came into question */
+  find(ref: string): { thing?: Thing; tier?: MatchTier; candidates: Thing[] } {
     const r = String(ref ?? '').trim();
-    if (!r) return undefined;
+    if (!r) return { candidates: [] };
     const thing = (id: string) => this.ctx.store.things.get(id);
-    if (this.projects.has(r)) return thing(r);
-    if (this.projects.has(`project:${r.toLowerCase()}`)) return thing(`project:${r.toLowerCase()}`);
-    if (/^[A-Za-z]:[\\/]|^\/|^\\\\/.test(r)) return this.forPath(r);
-    const id = matchProject(r, this.list().map((p) => ({ id: p.id, names: [p.key, p.slug, String(thing(p.id)?.name ?? p.folder)], remote: p.remote })));
-    return id ? thing(id) : undefined;
+    const exact = (t: Thing | undefined) => (t ? { thing: t, tier: 'exact' as const, candidates: [t] } : { candidates: [] });
+    if (this.projects.has(r)) return exact(thing(r));
+    if (this.projects.has(`project:${r.toLowerCase()}`)) return exact(thing(`project:${r.toLowerCase()}`));
+    if (/^[A-Za-z]:[\\/]|^\/|^\\\\/.test(r)) return exact(this.forPath(r));
+    const m = findProject(r, this.list().map((p) => ({
+      id: p.id, names: [p.key, p.slug, String(thing(p.id)?.name ?? p.folder), ...(p.atlas.data.aliases ?? [])], remote: p.remote,
+    })));
+    const candidates = m.candidates.map(thing).filter((t): t is Thing => !!t);
+    const hit = m.id ? thing(m.id) : undefined;
+    return hit ? { thing: hit, tier: m.tier, candidates } : { candidates };
+  }
+
+  /** what `.atlas/atlas.json` says about starting agents in a project */
+  agentDefaults(id: string): AtlasAgent | undefined {
+    return this.projects.get(id)?.atlas.data.agent;
   }
 
   forPath(path: string): Thing | undefined {
     const owner = ownerOf(path.startsWith('/') && process.platform === 'win32' ? path : resolvePath(path), this.known());
     return owner ? this.ctx.store.things.get(owner.id) : undefined;
+  }
+
+  /**
+   * Whether a project id names nothing any more. false while that is not known: a place it may lie in has not
+   * been looked at yet or is not reachable.
+   */
+  missing(id: string): boolean {
+    if (this.projects.has(id)) return false;
+    return this.projectPlaces().every((place) => {
+      const st = this.places.get(place.id);
+      const own = place.machine ? [slug(place.machine), slug(place.id)] : [slug(place.id)];
+      if (st?.folders && (st.reachable || !st.folders.size)) {
+        return ![...st.folders].some((f) => id === `project:${slug(f)}` || own.some((pre) => id === `project:${pre}.${slug(f)}`));
+      }
+      return !!place.machine && !own.some((pre) => id.startsWith(`project:${pre}.`));
+    });
   }
 
   stateFor(ref: string): ProjectState | undefined {

@@ -56,7 +56,8 @@ export function messageChars(m: ChatMessage): number {
 }
 
 export function entriesChars(entries: Entry[]): number {
-  return entries.reduce((n, e) => n + messageChars(e.msg), 0);
+  // a picture costs about as much as this many characters
+  return entries.reduce((n, e) => n + messageChars(e.msg) + (e.msg.images?.length ?? 0) * 5000, 0);
 }
 
 export interface Limits {

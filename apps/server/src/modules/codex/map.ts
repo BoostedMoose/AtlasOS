@@ -3,6 +3,8 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { Item, ItemType, Json, LimitGauge } from '@atlas/protocol';
 import type { ToolRequest } from '../../kernel/services.ts';
+import { imagesIn } from '../attachments/seen.ts';
+import type { SeenImage } from '../attachments/seen.ts';
 
 export const OUTPUT_MAX = 4000;
 
@@ -111,6 +113,8 @@ export function mapItem(item: CodexItem, cwd: string, output?: string): Mapped {
       return { type: 'tool', tool: { name: 'view_image', input: { path: item.path ?? '' }, status: 'ok', files: item.path ? [abs(item.path, cwd)] : undefined } };
     case 'collabAgentToolCall':
       return { type: 'tool', tool: { name: `agent.${item.tool}`, input: { prompt: item.prompt ?? null }, status: toolStatus(item.status) } };
+    case 'subAgentActivity':
+      return { type: 'tool', tool: { name: `agent.${item.kind ?? 'activity'}`, input: { agent: item.agentPath ?? null, model: item.model ?? null }, status: 'ok' } };
     case 'contextCompaction':
       return { type: 'system', text: 'Context compacted.' };
     case 'enteredReviewMode':
@@ -121,6 +125,17 @@ export function mapItem(item: CodexItem, cwd: string, output?: string): Mapped {
       return null;
   }
 }
+
+/** Pictures a completed tool item returned: MCP content and dynamic tool output. `view_image` names only its file (see imageViewPath). */
+export function codexImages(item: CodexItem): SeenImage[] {
+  if (item.type === 'mcpToolCall') return imagesIn(item.result?.content);
+  if (item.type === 'dynamicToolCall') return imagesIn(item.contentItems);
+  return [];
+}
+
+/** The file a `view_image` call showed the model, absolute. */
+export const imageViewPath = (item: CodexItem, cwd: string): string | undefined =>
+  item.type === 'imageView' && typeof item.path === 'string' && item.path ? abs(item.path, cwd) : undefined;
 
 // ── approvals ──
 

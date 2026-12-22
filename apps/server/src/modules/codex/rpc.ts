@@ -131,12 +131,17 @@ export class AppServer {
   private events: AppServerEvents;
   private clientVersion: string;
   private log: (...a: unknown[]) => void;
+  private experimental: boolean;
+  private cwd?: () => string;
 
-  constructor(opts: { path: () => string; events: AppServerEvents; version: string; log: (...a: unknown[]) => void }) {
+  /** experimental: opt into the app-server's experimental fields (tool-less threads need them); cwd: working folder of the process */
+  constructor(opts: { path: () => string; events: AppServerEvents; version: string; log: (...a: unknown[]) => void; experimental?: boolean; cwd?: () => string }) {
     this.getPath = opts.path;
     this.events = opts.events;
     this.clientVersion = opts.version;
     this.log = opts.log;
+    this.experimental = !!opts.experimental;
+    this.cwd = opts.cwd;
   }
 
   get running() {
@@ -153,7 +158,7 @@ export class AppServer {
     this.stopping = false;
     this.stderrTail = '';
     const path = this.getPath();
-    const child = spawnCodex(path, ['app-server']);
+    const child = spawnCodex(path, ['app-server'], { cwd: this.cwd?.() });
     this.child = child;
     this.generation += 1;
     const gen = this.generation;
@@ -187,7 +192,7 @@ export class AppServer {
       const info = await Promise.race([
         this.send<InitInfo>('initialize', {
           clientInfo: { name: 'atlasos', title: 'AtlasOS', version: this.clientVersion },
-          capabilities: { experimentalApi: false, requestAttestation: false },
+          capabilities: { experimentalApi: this.experimental, requestAttestation: false },
         }, 30_000),
         exited,
       ]);

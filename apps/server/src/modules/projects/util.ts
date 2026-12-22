@@ -1,5 +1,6 @@
 // Small helpers: timeouts for slow shares, path comparison that respects the platform's case rules.
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 export class TimeoutError extends Error {}
 
@@ -43,6 +44,31 @@ export async function pool<T, R>(items: T[], size: number, fn: (item: T) => Prom
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
   return out;
 }
+
+/** Root of the volume a folder lies on: the drive root, a mount point. Compared by device, so it needs no drive list. */
+export async function mountOf(path: string): Promise<string> {
+  let cur = resolve(path);
+  const dev = (await stat(cur)).dev;
+  for (let up = dirname(cur); up !== cur; up = dirname(cur)) {
+    if ((await stat(up)).dev !== dev) break;
+    cur = up;
+  }
+  return cur;
+}
+
+/** Whether the volume with this root is there now. An empty mount point (nothing mounted) is on its parent's device. */
+export async function isMounted(mount: string): Promise<boolean> {
+  try {
+    const up = dirname(mount);
+    const here = await stat(mount);
+    return up === mount || (await stat(up)).dev !== here.dev;
+  } catch {
+    return false;
+  }
+}
+
+/** The error says that the file or folder does not exist (and not that it could not be reached). */
+export const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '');
 
 /** Plain words for an error from the file system or a child process. */
 export function plain(e: unknown): string {

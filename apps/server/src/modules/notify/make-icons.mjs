@@ -5,39 +5,54 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const OUT = resolve(import.meta.dirname, '../../../../web/public');
-const BG = [0x0e, 0x0e, 0x11];
-const FG = [0x61, 0xd1, 0xc2];
 
-// The mark on a 100x100 canvas: three nodes joined by lines, inside a ring. Calm, map-like.
-const nodes = [[30, 62], [52, 32], [72, 58]];
-const lines = [[0, 1], [1, 2], [0, 2]];
-const ring = { cx: 50, cy: 50, r: 36, w: 3.5 };
+// The mark on a 100x100 canvas, after the logo in the top bar: a tilted map plate with its bedrock below and a
+// node standing above it. No outer frame and no transparency: iOS cuts the corners itself and turns clear pixels black.
+const BG = ['#1b2426', '#0e0e11']; // top, bottom
+const plate = (cy, w, h) => [[50, cy - h], [50 + w, cy], [50, cy + h], [50 - w, cy]];
+const shapes = [
+  { poly: plate(70, 33, 16.5), fill: '#0f3f3a', stroke: '#1f7469', width: 2.4 },
+  { poly: plate(57, 33, 16.5), fill: '#109482', stroke: '#61d1c2', width: 2.8 },
+  { line: [[33.5, 48.75], [66.5, 65.25]], stroke: '#61d1c2', width: 1.6, alpha: 0.55 },
+  { line: [[66.5, 48.75], [33.5, 65.25]], stroke: '#61d1c2', width: 1.6, alpha: 0.55 },
+  { line: [[50, 57], [50, 28]], stroke: '#f2f1f4', width: 3.6 },
+  { circle: [50, 26], r: 9, fill: '#f2f1f4' },
+];
 
+const pts = (p) => p.map((q) => q.join(',')).join(' ');
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <rect width="100" height="100" fill="#0e0e11"/>
-  <circle cx="50" cy="50" r="${ring.r}" fill="none" stroke="#61d1c2" stroke-opacity=".45" stroke-width="${ring.w}"/>
-  <g stroke="#61d1c2" stroke-width="3.5" stroke-linecap="round">
-${lines.map(([a, b]) => `    <line x1="${nodes[a][0]}" y1="${nodes[a][1]}" x2="${nodes[b][0]}" y2="${nodes[b][1]}"/>`).join('\n')}
-  </g>
-  <g fill="#61d1c2">
-${nodes.map(([x, y]) => `    <circle cx="${x}" cy="${y}" r="6"/>`).join('\n')}
-  </g>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${BG[0]}"/><stop offset="1" stop-color="${BG[1]}"/></linearGradient></defs>
+  <rect width="100" height="100" fill="url(#g)"/>
+${shapes.map((s) => (s.poly ? `  <polygon points="${pts(s.poly)}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.width}" stroke-linejoin="round"/>`
+    : s.line ? `  <polyline points="${pts(s.line)}" stroke="${s.stroke}" stroke-width="${s.width}" stroke-linecap="round" opacity="${s.alpha ?? 1}"/>`
+      : `  <circle cx="${s.circle[0]}" cy="${s.circle[1]}" r="${s.r}" fill="${s.fill}"/>`)).join('\n')}
 </svg>
 `;
 
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const distSeg = (px, py, [x1, y1], [x2, y2]) => {
   const dx = x2 - x1, dy = y2 - y1;
   const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 };
+const inside = (x, y, p) => p.every(([x1, y1], i) => {
+  const [x2, y2] = p[(i + 1) % p.length];
+  return (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1) >= 0;
+});
 
-/** coverage 0..1 of the mark at a point of the 100x100 canvas */
-function cover(x, y) {
-  let c = 0;
-  const ringD = Math.abs(Math.hypot(x - ring.cx, y - ring.cy) - ring.r);
-  c = Math.max(c, 0.45 * Math.max(0, Math.min(1, ring.w / 2 + 0.5 - ringD)));
-  for (const [a, b] of lines) c = Math.max(c, Math.max(0, Math.min(1, 1.75 + 0.5 - distSeg(x, y, nodes[a], nodes[b]))));
-  for (const [nx, ny] of nodes) c = Math.max(c, Math.max(0, Math.min(1, 6.5 - Math.hypot(x - nx, y - ny))));
+const [top, bottom] = BG.map(rgb);
+const layers = shapes.map((s) => ({ ...s, f: s.fill && rgb(s.fill), s: s.stroke && rgb(s.stroke) }));
+
+/** colour of one point of the canvas; edges are smoothed by supersampling */
+function colour(x, y) {
+  let c = top.map((v, k) => v + (bottom[k] - v) * (y / 100));
+  const over = (col, a = 1) => { c = c.map((v, k) => v + (col[k] - v) * a); };
+  for (const l of layers) {
+    if (l.circle) { if (Math.hypot(x - l.circle[0], y - l.circle[1]) <= l.r) over(l.f); continue; }
+    if (l.poly && inside(x, y, l.poly)) over(l.f);
+    const p = l.poly ? [...l.poly, l.poly[0]] : l.line;
+    if (p.slice(1).some((q, i) => distSeg(x, y, p[i], q) <= l.width / 2)) over(l.s, l.alpha);
+  }
   return c;
 }
 
@@ -51,16 +66,18 @@ const chunk = (type, data) => {
 };
 
 function png(size) {
-  const SS = 3; // supersampling
+  const SS = 5; // supersampling
   const raw = Buffer.alloc(size * (size * 3 + 1));
   let o = 0;
   for (let py = 0; py < size; py++) {
     raw[o++] = 0;
     for (let px = 0; px < size; px++) {
-      let a = 0;
-      for (let sy = 0; sy < SS; sy++) for (let sx = 0; sx < SS; sx++) a += cover(((px + (sx + 0.5) / SS) / size) * 100, ((py + (sy + 0.5) / SS) / size) * 100);
-      a /= SS * SS;
-      for (let k = 0; k < 3; k++) raw[o++] = Math.round(BG[k] + (FG[k] - BG[k]) * a);
+      const sum = [0, 0, 0];
+      for (let sy = 0; sy < SS; sy++) for (let sx = 0; sx < SS; sx++) {
+        const c = colour(((px + (sx + 0.5) / SS) / size) * 100, ((py + (sy + 0.5) / SS) / size) * 100);
+        for (let k = 0; k < 3; k++) sum[k] += c[k];
+      }
+      for (let k = 0; k < 3; k++) raw[o++] = Math.round(sum[k] / (SS * SS));
     }
   }
   const head = Buffer.alloc(13);
@@ -71,4 +88,6 @@ function png(size) {
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'icon.svg'), svg);
 for (const size of [180, 192, 512]) writeFileSync(join(OUT, `icon-${size}.png`), png(size));
+// iOS also asks for this name by itself, without looking at the page
+writeFileSync(join(OUT, 'apple-touch-icon.png'), png(180));
 console.log('icons written to', OUT);

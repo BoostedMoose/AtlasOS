@@ -34,15 +34,18 @@ export default defineModule({
   name: 'Projects',
   description: 'Projects in the places, their areas and relations, briefings and sheets from .atlas/.',
   order: 20,
-  setup(ctx) {
+  async setup(ctx) {
     const engine = new Engine(ctx);
     const { store } = ctx;
 
     ctx.provide('projects', {
       resolve: (ref) => engine.resolve(ref),
+      find: (ref) => engine.find(ref),
+      agentDefaults: (id) => engine.agentDefaults(id),
       forPath: (path) => engine.forPath(path),
       pathOf: (id) => engine.pathOf(id),
       relationDecision: (from, to, kind) => engine.relationDecision(from, to, kind),
+      missing: (id) => engine.missing(id),
     });
 
     const need = (ref: Json | undefined): ProjectState => {
@@ -77,7 +80,7 @@ export default defineModule({
       handler: () => engine.list().map((p) => {
         const t = store.things.get(p.id);
         return {
-          id: p.id, name: t?.name ?? p.folder, path: p.path, machine: p.machine, place: p.place.id,
+          id: p.id, name: t?.name ?? p.folder, ...(p.atlas.data.aliases?.length ? { aliases: p.atlas.data.aliases } : {}), path: p.path, machine: p.machine, place: p.place.id,
           lastActivity: (t?.attrs.lastActivity as number) ?? null,
           agents: store.byKind('agent').filter((a) => a.parent === p.id).length,
           git: p.git.git, branch: p.git.branch, dirty: p.git.dirty, languages: p.languages,
@@ -451,6 +454,9 @@ export default defineModule({
 
     ctx.onStop(() => engine.stop());
     engines.set(ctx, engine);
+    // during setup, so the map is there before any other module (or browser) looks at it;
+    // without a saved one the first scan builds it, as on the very first start
+    await engine.restore().catch((e) => ctx.log.warn('the map of the last run could not be read:', plain(e)));
   },
 
   async ready(ctx) {
