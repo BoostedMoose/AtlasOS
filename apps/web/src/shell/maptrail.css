@@ -1,13 +1,11 @@
-/* The trail to the selection over the map (MapTrail.tsx). The phone shows it under the layer bar; the desktop has
-   the same trail in its top bar and leaves this one out. */
-.maptrail { position: absolute; z-index: 4; display: flex; align-items: center; gap: 2px; width: max-content; padding: 3px; background: var(--glass); border: 1px solid var(--l1); border-radius: 12px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); overflow-x: auto; scrollbar-width: none; pointer-events: auto; }
+/* The trail to the selection in the phone's top bar (MapTrail.tsx). It scrolls; its end, the selection, is in view. */
+.maptrail { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .maptrail::-webkit-scrollbar { display: none; }
 .maptrail .mtx-st { display: flex; align-items: center; flex: none; }
 .maptrail .mtx-sep { color: var(--mu); padding: 0 1px; font-size: 14px; line-height: 1; }
-.maptrail button { height: 34px; padding: 0 9px; border-radius: 9px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+.maptrail button { height: 40px; padding: 0 9px; border-radius: 9px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
 .maptrail button.mono { font-family: var(--mono); font-size: 12px; }
 .maptrail button:hover { background: var(--c2); color: var(--tx); }
 .maptrail button.cur { color: var(--tx); font-weight: 600; }
 .maptrail button.mtx-files { flex: none; margin-left: 4px; color: var(--tealT); border: 1px solid var(--tealL); }
 .maptrail .mtx-cut { flex: none; margin-left: 4px; padding: 3px 7px; border-radius: 8px; font: 11px var(--mono); color: var(--warn); background: var(--warnS); white-space: nowrap; }
-.atlas-root:not(.phone) .maptrail { display: none; }

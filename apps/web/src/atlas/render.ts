@@ -5,9 +5,12 @@
 // one element of the current level; one wheel notch (or a click) goes into it, one notch back goes up a level.
 // Going in, the selected element stays where it is while its mother layer drops away below it and is veiled.
 // The camera never jumps: every move is a new target for one critically damped spring.
+// Two fingers move the camera directly, level by level (pinch.ts); where they let go, the spring takes over.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Crumb, Layer } from './api.ts';
 import { Labels, pri, PRI, splitName, type Box, type Label } from './labels.ts';
+import { carried, enterAt, leaveAt, paced, PINCH_NEAR } from './pinch.ts';
+import { smallScreen } from '../prefs.ts';
 import { flatten, isVector, Thumbs } from './thumbs.ts';
 import {
   ALT, anchorOf, arcPts, buildScene, drawnAncestor, LayoutMemory, lengths, LM_INSET, locate, PITCH, PLOT_Z0, PS, restOf, trailOf,
@@ -62,6 +65,10 @@ type Pick =
   /** a "+N" tile or cell: of is the project or folder it stands in */
   | { t: 'more'; of: string; path: string | null };
 interface Hov { k: string; q: Q2[]; lvl: number; id: string }
+/** two fingers: their distance and middle, the camera's nearest and farthest since the level began, and the speed */
+interface Pinch { d: number; x: number; y: number; near: number; far: number; speed: number; log: number; t: number; from: string | null; stepped: boolean; done: boolean }
+/** what the owner does with the clock on the wall; T, the time of the drawing, stands still while nothing moves */
+const wall = () => performance.now() / 1000;
 
 export interface RendererHooks {
   select(id: string | null): void;
@@ -151,9 +158,10 @@ export class AtlasRenderer {
 
   // pointer
   private MX = 0; private MY = 0; private FPM = 0; private FPX = -9999; private FPY = -9999;
-  private drag: { x: number; y: number; sx: number; sy: number; moved: boolean; orbit: boolean } | null = null;
+  /** pinched: two fingers were down, so this is no tap any more; mute: the pinch changed the level, the rest of it does nothing */
+  private drag: { x: number; y: number; sx: number; sy: number; moved: boolean; orbit: boolean; pinched?: boolean; mute?: boolean } | null = null;
   private ptrs = new Map<number, { x: number; y: number }>();
-  private pinch0 = 0; private pinchMid: { x: number; y: number } | null = null; private pinchStep = false;
+  private pinch: Pinch | null = null;
   /** the owner moved the camera by hand: data updates leave it where it is until the next navigation */
   private free = false;
   private HOVC: Hov | null = null; private NEARC: { id: string; d: number } | null = null;
@@ -304,7 +312,7 @@ export class AtlasRenderer {
   focus(id: string | null, instant = false) {
     if (!this.loaded && id !== null) { this.pendingFocus = id; return; }
     const sel = id ? this.resolve(id) : null;
-    if (sel?.mode === 'file' && id !== this.S.id) this.fileAt = this.T;
+    if (sel?.mode === 'file' && id !== this.S.id) this.fileAt = wall();
     this.S = sel ?? { ...NOSEL };
     const now = instant || this.RM || !this.shown;
     if (now) this.snap = true;
@@ -326,9 +334,9 @@ export class AtlasRenderer {
   setInsets(i: { top: number; right: number; bottom: number; left: number }) {
     this.insets = { ...i };
     this.fitCache.k = '';
-    if (this.S.mode === 'estate' || this.S.mode === 'folder' || this.S.mode === 'file') {
+    if (this.S.mode === 'estate' || this.S.mode === 'folder' || this.S.mode === 'file' || (this.PHONE && this.S.mode === 'project')) {
       this.LVL = this.goal();
-      if (this.camTo && !this.drag) this.camTo = { ...this.LVL, yaw: this.cam.yaw };
+      if (this.camTo) this.camTo = { ...this.LVL, yaw: this.cam.yaw };
     }
     this.kick();
   }
@@ -500,7 +508,13 @@ export class AtlasRenderer {
         return { tx: (Math.max(...xs) + Math.min(...xs)) / 2, ty: 0, tz: (Math.max(...zs) + Math.min(...zs)) / 2, dist: (PH ? 2.25 : 1.75) * Math.max(w, dp * 1.3) + (PH ? 120 : 220), pitch: 1.08, yaw: 0 };
       }
       case 'place': { const q = S.q!; return this.rectGoal(q.x0, q.x1, q.z0, q.z1, PH ? 2.3 : 2.6, PH ? 160 : 120, 1.0); }
-      case 'project': { const p = S.p!; return { tx: p.x, ty: 6, tz: p.z + 6, dist: 640, pitch: this.navPitch(PH ? 640 : 590), yaw: 0 }; }
+      case 'project': {
+        const p = S.p!;
+        // a phone shows as much of the plot as fits between its bars, a desktop the plot and its neighbours
+        const B = this.sceneBox();
+        const d = PH ? clamp(Math.max((PS * 1.2 * this.V.f) / Math.max(1, B.r - B.l), (PS * 1.3 * this.V.f) / Math.max(1, B.b - B.t)), 280, 900) : 640;
+        return { tx: p.x, ty: 6, tz: p.z + 6, dist: d, pitch: this.navPitch(PH ? 640 : 590), yaw: 0 };
+      }
       case 'folder': case 'file': {
         const F = this.nodeRect();
         if (!F) return this.view0();
@@ -564,7 +578,7 @@ export class AtlasRenderer {
   }
 
   private stepCamera(dt: number) {
-    if (!this.camTo) return;
+    if (!this.camTo || this.pinch) return; // the fingers hold it
     const om = 2 / CAM_ST, x = om * dt, ex = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
     let err = 0;
     for (const k of CAM_KEYS) {
@@ -650,16 +664,19 @@ export class AtlasRenderer {
     const h = Math.round(r.height) || this.cv.parentElement?.clientHeight || innerHeight;
     this.DPR = Math.min(2, window.devicePixelRatio || 1);
     if (w === this.VW && h === this.VH && this.cv.width === Math.round(w * this.DPR)) return;
+    const grown = this.VH ? h / this.VH : 1;
     this.VW = w; this.VH = h;
     this.cv.width = Math.round(w * this.DPR);
     this.cv.height = Math.round(h * this.DPR);
     const was = this.PHONE;
-    this.PHONE = w < 760;
+    this.PHONE = w < 760 || smallScreen();
     this.VCX = null;
     this.fitCache.k = '';
     if (this.loaded) {
       this.LVL = this.goal();
-      if (was !== this.PHONE || this.S.mode === 'estate') this.camGo(this.LVL, true);
+      // the keyboard of a phone makes the page shorter: a place the owner moved to by hand stays, at the same size
+      if (this.free && was === this.PHONE) this.cam.dist *= grown;
+      else if (was !== this.PHONE || this.S.mode === 'estate') this.camGo(this.LVL, true);
       else if (this.camTo) this.camTo = { ...this.LVL, yaw: this.cam.yaw };
     }
   }
@@ -953,6 +970,7 @@ export class AtlasRenderer {
     this.YOFF = 0;
     this.labels.place(this.sceneBox());
     this.runStep();
+    this.pinchLevel();
     if (this.snap) { this.snap = false; this.busy = true; }
     this.shown = true;
   }
@@ -2283,7 +2301,7 @@ export class AtlasRenderer {
     if (this.hlQ) this.brackets(this.hlQ, this.hlA, C.text);
   }
 
-  /** levels where the wheel and the pinch zoom freely instead of stepping: an agent, an app */
+  /** levels where the wheel zooms freely instead of stepping: an agent, an app */
   private freeZoom() { return !this.navMode(); }
 
   private zoomAt(sx: number, sy: number, f: number) {
@@ -2292,19 +2310,19 @@ export class AtlasRenderer {
       this.camStop();
       this.setView();
       this.cam.dist = clamp(this.cam.dist * f, this.goal().dist * 0.8, 6000);
-      if (this.T > this.szLock && this.cam.dist > this.goal().dist * 1.9) { this.szLock = this.T + 1.6; this.back(); }
+      if (wall() > this.szLock && this.cam.dist > this.goal().dist * 1.9) { this.szLock = wall() + 1.6; this.back(); }
       this.kick();
       return;
     }
-    if (this.T - this.ZT > 0.5) this.ZACC = 0;
-    this.ZT = this.T;
+    if (wall() - this.ZT > 0.5) this.ZACC = 0;
+    this.ZT = wall();
     this.ZACC += Math.log(f);
     if (Math.abs(this.ZACC) >= 0.12) { this.queueStep(this.ZACC < 0 ? -1 : 1, sx, sy); this.ZACC = 0; }
   }
   /** a step is carried out after the next frame, when it is known what lies under the pointer */
   private queueStep(dir: number, sx: number, sy: number) {
-    if (this.T - this.ZSTEP < 0.22) return;
-    this.ZSTEP = this.T;
+    if (wall() - this.ZSTEP < 0.22) return;
+    this.ZSTEP = wall();
     this.MX = sx; this.MY = sy; this.FPM = 1;
     this.ZPEND = dir;
     this.kick();
@@ -2319,7 +2337,7 @@ export class AtlasRenderer {
   private stepIn() {
     if (this.S.mode === 'file') {
       // one more step into an opened page is the file itself, large; not with the gesture that brought it here
-      if (this.S.id && this.T - this.fileAt > 0.7) this.hooks.open?.(this.S.id);
+      if (this.S.id && wall() - this.fileAt > 0.7) this.hooks.open?.(this.S.id);
       return;
     }
     const c = this.HOVC ? this.HOVC.id : this.NEARC && this.NEARC.d < 280 ? this.NEARC.id : null;
@@ -2334,6 +2352,116 @@ export class AtlasRenderer {
     }
     if (m === 'project' || m === 'place' || m === 'machine' || m === 'drive') return this.choose(null);
     this.back();
+  }
+
+  // ───────────────────────── two fingers ─────────────────────────
+
+  /** the point of the ground (at the height of the camera's target) that lies under a point of the screen */
+  private under(sx: number, sy: number): { x: number; z: number } | null {
+    const V = this.V, a = (sx - V.cx) / V.f, b = (V.cy - sy) / V.f;
+    const dy = V.fy + V.uy * b;
+    if (dy > -0.05) return null; // the horizon
+    const t = (this.cam.ty - V.ey) / dy;
+    return { x: V.ex + (V.fx + V.rx * a + V.ux * b) * t, z: V.ez + (V.fz + V.rz * a + V.uz * b) * t };
+  }
+
+  /** The first two fingers as they lie now; again whenever one comes or goes, so that nothing jumps. */
+  private pinchStart() {
+    const [a, b] = [...this.ptrs.values()], P = this.pinch;
+    const d = Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)), x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+    if (P) { P.d = d; P.x = x; P.y = y; return; }
+    this.camStop();
+    this.pinch = { d, x, y, near: this.cam.dist, far: this.cam.dist, speed: 0, log: 0, t: wall(), from: this.S.id, stepped: false, done: false };
+  }
+
+  /** The point of the map between the fingers stays between them, however they move. */
+  private pinchMove() {
+    const P = this.pinch;
+    if (!P || P.done) return;
+    const [a, b] = [...this.ptrs.values()];
+    const d = Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)), x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, now = wall();
+    const cam = this.cam, was = cam.dist;
+    this.setView();
+    const p0 = this.under(P.x, P.y);
+    const here = this.LVL?.dist ?? was;
+    const [lo, hi] = !this.navMode() ? [here * 0.3, 6000] : [here * 0.25, this.S.mode === 'estate' ? this.farthest().dist * 1.25 : 9000];
+    cam.dist = clamp((was * P.d) / d, Math.min(lo, was), Math.max(hi, was));
+    // the view tips up on the way in, as it does when it flies there
+    if (this.navMode()) cam.pitch = clamp(cam.pitch + this.navPitch(cam.dist) - this.navPitch(was), 0.6, 1.45);
+    this.setView();
+    const p1 = this.under(x, y);
+    if (p0 && p1) this.moveBy(p0.x - p1.x, p0.z - p1.z);
+    this.free = true;
+    // each finger reports on its own, one right after the other: only both together make a speed
+    P.log += Math.log(P.d / d);
+    if (now - P.t > 0.012) { P.speed = paced(P.speed, P.log, now - P.t); P.log = 0; P.t = now; }
+    P.d = d; P.x = x; P.y = y;
+    P.near = Math.min(P.near, cam.dist);
+    P.far = Math.max(P.far, cam.dist);
+    // the next frame finds out what lies between the fingers
+    this.MX = x; this.MY = y; this.FPM = 1;
+  }
+
+  /** the element of the level the fingers mean */
+  private pinchTarget() { return this.HOVC?.id ?? (this.NEARC && this.NEARC.d < PINCH_NEAR ? this.NEARC.id : null); }
+
+  private distOf(id: string) {
+    const to = this.resolve(id), S = this.S;
+    if (!to) return null;
+    this.S = to;
+    const d = this.goal().dist;
+    this.S = S;
+    return d;
+  }
+
+  /** After a frame: has the camera come close enough to go in, or far enough to go out? at: where it is, or is heading. */
+  private pinchLevel(at = this.cam.dist) {
+    const P = this.pinch, here = this.LVL?.dist;
+    if (!P || P.done || !here || !this.FPM) return;
+    if (this.S.mode === 'file' && at < here * 0.7) {
+      // one more step into an opened page is the file itself, large; not with the gesture that brought it here
+      if (P.from === this.S.id && this.S.id) { P.done = true; this.hooks.open?.(this.S.id); }
+      return;
+    }
+    if (this.S.mode !== 'estate' && at > leaveAt(here, P.near)) return this.pinchStep(() => this.stepOut());
+    const id = this.navMode() && this.S.mode !== 'file' ? this.pinchTarget() : null;
+    const child = id && id !== this.S.id ? this.distOf(id) : null;
+    if (id && child && at < enterAt(here, child, P.far)) this.pinchStep(() => this.choose(id));
+  }
+  private pinchStep(step: () => void) {
+    step();
+    this.pinch!.stepped = true;
+    this.pinch!.near = this.pinch!.far = this.cam.dist;
+  }
+
+  /** The fingers let go: on to the level they led to, back to where the level is seen whole, or stay where it was zoomed in. */
+  private pinchEnd(cancelled = false) {
+    const P = this.pinch;
+    if (!P) return;
+    if (!cancelled && !P.stepped && !P.done && wall() - P.t < 0.08) this.pinchLevel(carried(this.cam.dist, P.speed));
+    this.pinch = null;
+    this.FPM = 0;
+    if (this.drag) this.drag.mute = P.stepped || P.done;
+    const far = this.S.mode === 'estate' ? this.farthest() : null;
+    if (P.stepped || P.done) this.home();
+    else if (far && this.cam.dist > far.dist) { if (far.dist > this.view0().dist * 1.02) this.camGo(far, this.RM); else this.home(); }
+    else if (!far && this.LVL && this.cam.dist > this.LVL.dist * 1.03) this.home();
+  }
+
+  /** to the view of the level */
+  private home() {
+    this.free = false;
+    this.LVL = this.goal();
+    if (this.navMode()) this.LVL.yaw = this.cam.yaw;
+    this.camGo(this.LVL, this.RM);
+  }
+
+  /** the farthest view of the estate: every machine, also on a phone, which starts with the first one */
+  private farthest(): Cam {
+    const ms = this.scene.machines, v = this.view0();
+    if (!this.PHONE || ms.length < 2) return v;
+    const x0 = Math.min(...ms.map((r) => r.x0)), x1 = Math.max(...ms.map((r) => r.x1)), z0 = Math.min(...ms.map((r) => r.z0)), z1 = Math.max(...ms.map((r) => r.z1));
+    return { ...v, tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, dist: Math.max(v.dist, this.fit(ms, v.pitch, 10)) };
   }
 
   // ───────────────────────── picking ─────────────────────────
@@ -2458,11 +2586,12 @@ export class AtlasRenderer {
     this.cv.style.cursor = this.drag ? 'grabbing' : h && h.t !== 'machine' ? 'pointer' : L ? 'pointer' : 'grab';
   }
 
-  private clickPick(x: number, y: number) {
+  /** finger: nothing was framed before it came down, so what counts is what lies under it */
+  private clickPick(x: number, y: number, finger: boolean) {
     const h = this.pickAt(x, y);
     if (h?.t === 'more') { this.hooks.more?.(h.of, h.path); return; }
     if (this.S.mode === 'file' && h?.t === 'cell' && h.id === this.S.id) { this.hooks.open?.(h.id); return; }
-    if (this.navMode() && this.HOVC && h && (h.t === 'cell' || h.t === 'tile' || h.t === 'plot' || h.t === 'place')) return this.choose(this.HOVC.id);
+    if (!finger && this.navMode() && this.HOVC && h && (h.t === 'cell' || h.t === 'tile' || h.t === 'plot' || h.t === 'place')) return this.choose(this.HOVC.id);
     if (!h || h.t === 'place' || h.t === 'machine') {
       const L = this.linkAt(x, y);
       if (L) return this.choose(L.a);
@@ -2484,12 +2613,8 @@ export class AtlasRenderer {
     const p = this.local(e);
     try { this.cv.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
     this.ptrs.set(e.pointerId, p);
-    if (this.ptrs.size === 2) {
-      const [a, b] = [...this.ptrs.values()];
-      this.pinch0 = Math.hypot(a.x - b.x, a.y - b.y);
-      this.pinchMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    }
-    this.drag = { x: p.x, y: p.y, sx: p.x, sy: p.y, moved: this.ptrs.size > 1 || this.drag?.moved === true, orbit: e.button === 2 || e.shiftKey || e.altKey };
+    if (this.ptrs.size >= 2) this.pinchStart();
+    this.drag = { x: p.x, y: p.y, sx: p.x, sy: p.y, moved: false, orbit: e.button === 2 || e.shiftKey || e.altKey, pinched: this.ptrs.size >= 2 || this.drag?.pinched };
   };
 
   private onMove = (e: PointerEvent) => {
@@ -2501,27 +2626,8 @@ export class AtlasRenderer {
       this.kick();
       return;
     }
-    if (this.ptrs.size === 2) {
-      const [a, b] = [...this.ptrs.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      if (this.pinch0 > 0) {
-        if (!this.freeZoom()) {
-          // one level per pinch, like one wheel notch; after the step the camera flies and the fingers no longer pan
-          const r = this.pinch0 / d;
-          if (!this.pinchStep && (r < 0.8 || r > 1.25)) { this.queueStep(r < 1 ? -1 : 1, mid.x, mid.y); this.pinchStep = true; }
-          else if (!this.pinchStep && this.pinchMid) this.panBy(mid.x - this.pinchMid.x, mid.y - this.pinchMid.y);
-        } else {
-          this.zoomAt(mid.x, mid.y, this.pinch0 / d);
-          this.pinch0 = d;
-          if (this.pinchMid) this.panBy(mid.x - this.pinchMid.x, mid.y - this.pinchMid.y);
-        }
-        this.pinchMid = mid;
-        this.drag.moved = true;
-      }
-      this.kick();
-      return;
-    }
+    if (this.pinch) { this.pinchMove(); this.kick(); return; }
+    if (this.drag.mute) return;
     const dx = p.x - this.drag.x, dy = p.y - this.drag.y;
     this.drag.x = p.x; this.drag.y = p.y;
     if (!this.drag.moved && Math.hypot(p.x - this.drag.sx, p.y - this.drag.sy) > (e.pointerType === 'touch' ? 8 : 4)) {
@@ -2540,25 +2646,36 @@ export class AtlasRenderer {
     this.free = true;
     const s = this.cam.dist / this.V.f, yaw = this.cam.yaw;
     const k = 1 / Math.max(0.35, Math.sin(this.cam.pitch));
-    this.cam.tx -= (Math.cos(yaw) * dx + Math.sin(yaw) * dy * k) * s;
-    this.cam.tz -= (-Math.sin(yaw) * dx + Math.cos(yaw) * dy * k) * s;
+    this.moveBy(-(Math.cos(yaw) * dx + Math.sin(yaw) * dy * k) * s, -(-Math.sin(yaw) * dx + Math.cos(yaw) * dy * k) * s);
+  }
+  /** the middle of the view never leaves the machines: the map cannot get lost */
+  private moveBy(dx: number, dz: number) {
+    const ms = this.scene.machines, c = this.cam;
+    c.tx += dx; c.tz += dz;
+    if (!ms.length) return;
+    c.tx = clamp(c.tx, Math.min(...ms.map((m) => m.x0)), Math.max(...ms.map((m) => m.x1)));
+    c.tz = clamp(c.tz, Math.min(...ms.map((m) => m.z0)), Math.max(...ms.map((m) => m.z1)));
   }
 
-  private onUp = (e: PointerEvent) => {
+  private onUp = (e: PointerEvent) => this.lift(e, false);
+  /** the system took the touch (a gesture of its own, a notification): neither a tap nor a step */
+  private onCancel = (e: PointerEvent) => this.lift(e, true);
+  private lift(e: PointerEvent, cancelled: boolean) {
     this.ptrs.delete(e.pointerId);
-    if (this.ptrs.size < 2) { this.pinch0 = 0; this.pinchMid = null; }
-    if (this.ptrs.size === 0) this.pinchStep = false;
-    // the finger that stays on after a pinch drags on from where it is
-    if (this.drag && this.ptrs.size === 1) { const [r] = [...this.ptrs.values()]; this.drag.x = r.x; this.drag.y = r.y; }
+    if (this.pinch) { if (this.ptrs.size >= 2) this.pinchStart(); else this.pinchEnd(cancelled); }
     if (!this.drag) return;
-    if (!this.drag.moved && this.ptrs.size === 0) {
-      const p = this.local(e);
-      if (e.pointerType === 'touch' || this.PHONE) { this.FPX = p.x; this.FPY = p.y; }
-      this.clickPick(p.x, p.y);
+    if (this.ptrs.size === 0) {
+      const { moved, pinched } = this.drag;
+      this.drag = null;
+      this.cv.style.cursor = 'grab';
+      if (!moved && !pinched && !cancelled) { const p = this.local(e); this.clickPick(p.x, p.y, e.pointerType === 'touch'); }
+    } else if (this.ptrs.size === 1) {
+      // the finger that stays on after a pinch drags on from where it is, once it really moves
+      const [r] = [...this.ptrs.values()];
+      Object.assign(this.drag, { x: r.x, y: r.y, sx: r.x, sy: r.y, moved: false });
     }
-    if (this.ptrs.size === 0) { this.drag = null; this.cv.style.cursor = 'grab'; }
     this.kick();
-  };
+  }
   private onWinUp = (e: PointerEvent) => { if (this.drag && !this.ptrs.has(e.pointerId) && this.ptrs.size === 0) this.drag = null; };
   private onLeave = (e: PointerEvent) => { if (e.pointerType === 'touch' || this.drag) return; this.FPM = 0; this.hoverPlot = null; this.kick(); };
   private onWheel = (e: WheelEvent) => {
@@ -2575,7 +2692,7 @@ export class AtlasRenderer {
     c.addEventListener('pointerdown', this.onDown);
     c.addEventListener('pointermove', this.onMove);
     c.addEventListener('pointerup', this.onUp);
-    c.addEventListener('pointercancel', this.onUp);
+    c.addEventListener('pointercancel', this.onCancel);
     c.addEventListener('pointerleave', this.onLeave);
     c.addEventListener('wheel', this.onWheel, { passive: false });
     c.addEventListener('contextmenu', this.onMenu);
@@ -2586,7 +2703,7 @@ export class AtlasRenderer {
     c.removeEventListener('pointerdown', this.onDown);
     c.removeEventListener('pointermove', this.onMove);
     c.removeEventListener('pointerup', this.onUp);
-    c.removeEventListener('pointercancel', this.onUp);
+    c.removeEventListener('pointercancel', this.onCancel);
     c.removeEventListener('pointerleave', this.onLeave);
     c.removeEventListener('wheel', this.onWheel);
     c.removeEventListener('contextmenu', this.onMenu);

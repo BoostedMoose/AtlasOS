@@ -19,6 +19,8 @@ function load(): Prefs {
 
 /** A screen without a mouse or a keyboard of its own: its Enter key cannot be shifted. */
 export const touchOnly = () => matchMedia('(hover: none) and (pointer: coarse)').matches;
+/** a phone, also when it is held sideways: by the screen, not the window, which a keyboard makes smaller */
+export const smallScreen = () => touchOnly() && Math.min(screen.width, screen.height) <= 500;
 
 export const usePrefs = create<Prefs & { setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void }>((set, get) => ({
   ...load(),

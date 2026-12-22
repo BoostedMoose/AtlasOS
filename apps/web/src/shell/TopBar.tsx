@@ -57,8 +57,8 @@ export function goOut() {
   go(parent?.id ?? null);
 }
 
-export const BackButton = () => (
-  <button className="back" onClick={goOut} aria-label="Zoom out one level"><Chevron dir="left" /><span>Out</span></button>
+export const BackButton = ({ onClick = goOut }: { onClick?: () => void }) => (
+  <button className="back" onClick={onClick} aria-label="Zoom out one level"><Chevron dir="left" /><span>Out</span></button>
 );
 
 export function Crumbs() {

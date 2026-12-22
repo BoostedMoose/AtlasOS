@@ -1,5 +1,6 @@
 // The artifact tile: one thing large over the map and the right column. It opens from the map (one more step in on a
-// file), from Files, from a sheet and from Atlas. Esc, Out and Ctrl + wheel lead back.
+// file), from Files, from a sheet and from Atlas. Esc, Out, Ctrl + wheel and two fingers
+// together lead back.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Artifact, Sheet } from '@atlas/protocol';
 import { act, useAtlas } from '../state.ts';
@@ -143,6 +144,7 @@ function ArticleTile({ a }: { a: Extract<Artifact, { kind: 'article' }> }) {
     useTile.setState({ page: { title: (d.title || a.title).trim(), url: w.location.pathname }, selected: '' });
     d.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeArtifact(); });
     d.addEventListener('wheel', leaveByWheel, { passive: false });
+    leaveByPinch(d);
     d.addEventListener('selectionchange', () => useTile.setState({ selected: String(d.getSelection() ?? '') }));
     d.addEventListener('click', (e) => {
       const l = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
@@ -226,6 +228,28 @@ function leaveByWheel(e: WheelEvent) {
   setTimeout(() => removeEventListener('wheel', swallow, { capture: true }), 600);
 }
 
+/** Two fingers together on a touch screen: the same way out, unless there is still something to make smaller. */
+function leaveByPinch(at: HTMLElement | Document) {
+  let from = 0, leave = false;
+  const apart = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const start = (e: TouchEvent) => {
+    const busy = (e.target as Element).closest?.('.pz-close, .sh-canvas') || (visualViewport?.scale ?? 1) > 1.01;
+    from = e.touches.length === 2 && !busy ? apart(e.touches) : 0;
+    leave = false;
+  };
+  const move = (e: TouchEvent) => {
+    if (!from || e.touches.length !== 2) return;
+    const d = apart(e.touches);
+    if (d < from && e.cancelable) e.preventDefault(); // the browser would zoom the page
+    leave = from > 80 && d < from * 0.7;
+  };
+  const end = () => { if (leave) closeArtifact(); from = 0; leave = false; };
+  const cancel = () => { from = 0; leave = false; };
+  const ons = [['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', cancel]] as [string, EventListener][];
+  for (const [ev, fn] of ons) at.addEventListener(ev, fn, { passive: ev !== 'touchmove' });
+  return () => { for (const [ev, fn] of ons) at.removeEventListener(ev, fn); };
+}
+
 function Leaving() {
   const drafts = useTile((s) => s.drafts);
   const names = Object.keys(drafts).map(baseName);
@@ -278,8 +302,9 @@ export function ArtifactTile() {
     };
     addEventListener('keydown', key, true);
     el.addEventListener('wheel', leaveByWheel, { passive: false });
+    const offPinch = leaveByPinch(el);
     document.addEventListener('selectionchange', marked);
-    return () => { removeEventListener('keydown', key, true); el.removeEventListener('wheel', leaveByWheel); document.removeEventListener('selectionchange', marked); };
+    return () => { removeEventListener('keydown', key, true); el.removeEventListener('wheel', leaveByWheel); offPinch(); document.removeEventListener('selectionchange', marked); };
   }, [open]);
 
   if (!a) return null;

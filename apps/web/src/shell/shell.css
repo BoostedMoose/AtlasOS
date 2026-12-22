@@ -6,7 +6,6 @@
 .map { position: fixed; inset: 0; }
 .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 .map .labels { position: absolute; inset: 0; pointer-events: none; }
-.map .labels > * { pointer-events: auto; }
 .map .vig { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 80% 75% at 50% 50%, transparent 60%, var(--veil) 100%); }
 .map .ph0 { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
   background-image: linear-gradient(var(--l1) 1px, transparent 1px), linear-gradient(90deg, var(--l1) 1px, transparent 1px); background-size: 64px 64px; background-position: center; opacity: .35; }
@@ -126,7 +125,8 @@ button.vital:hover .cap { color: var(--tx2); }
 .phone .top { gap: 8px; padding: 0 10px; padding-top: env(safe-area-inset-top); height: calc(var(--top) + env(safe-area-inset-top)); }
 .phone .back { height: 40px; min-width: 40px; padding: 0 12px; }
 .phone .clock { margin-left: auto; font-size: 13px; min-width: 0; }
-.phcrumb { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* two fingers that begin on the bars mean the map: the browser must not zoom the page with them */
+.phone :is(.top, .attnbar, .layers, .machsw, .shh, .tabs) { touch-action: pan-x; }
 .attnbar { display: flex; position: fixed; left: 8px; right: 8px; top: calc(var(--top) + env(safe-area-inset-top)); height: 44px; align-items: center; gap: 8px; padding: 0 6px 0 12px; background: var(--glass); border: 1px solid var(--l1); border-left: 2px solid var(--warn); border-radius: 12px; z-index: 6; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); text-align: left; }
 .attnbar .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
 .attnbar .lm { font: 600 11px var(--mono); color: var(--warn); white-space: nowrap; }
@@ -166,6 +166,8 @@ button.vital:hover .cap { color: var(--tx2); }
 .sheetbody > .panel .pbody { overflow: visible; }
 .sheetbody .card1 { background: var(--c1); border: 1px solid var(--l1); border-radius: 14px; overflow: hidden; }
 .sheetin { flex: none; padding: 4px 10px 10px; }
+/* the list of what needs the owner shows the approval itself */
+.phone.at-needs .sheetin .popwrap { display: none; }
 /* the sheet clips what stands above it, so here the approval takes its own room */
 .sheetin .popwrap { position: static; margin-bottom: 8px; }
 .phone .appr { height: 124px; }
@@ -181,4 +183,13 @@ button.vital:hover .cap { color: var(--tx2); }
 .phone .lst .lr { height: 44px; }
 .phone .inp { min-height: 44px; font-size: 16px; }
 .phone .seg button { min-height: 40px; }
+/* a phone held sideways: the sheet stands on the right, as tall as the screen once it is open; the map has the rest */
+.sideways { --beside: min(400px, 48vw); }
+.sideways .bsheet:not(.full) { left: auto; width: var(--beside); max-height: var(--vvh, 100dvh); padding-right: env(safe-area-inset-right); border-left: 1px solid var(--l2); border-radius: 16px 0 0 0; }
+.sideways .bsheet.open:not(.full) { top: var(--vvt, 0px); border-radius: 0; }
+.sideways :is(.top, .attnbar, .toasts) { right: calc(var(--beside) + 8px); }
+.sideways .top { right: var(--beside); padding-left: max(10px, env(safe-area-inset-left)); }
+.sideways .attnbar { left: max(8px, env(safe-area-inset-left)); }
+.sideways .machsw { left: calc((100% - var(--beside)) / 2); }
+.sideways .tile { right: var(--beside); bottom: 0; padding-left: env(safe-area-inset-left); }
 @media (prefers-reduced-motion: reduce) { .atlas-root *, .atlas-root *::before, .atlas-root *::after { animation: none !important; transition: none !important; } }

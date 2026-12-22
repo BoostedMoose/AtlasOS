@@ -7,7 +7,6 @@ import type { AtlasView, CreateAtlas } from '../atlas/api.ts';
 import { onEvent, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
 import { attach, useMapView } from './mapview.ts';
-import { MapTrail } from './MapTrail.tsx';
 import { listFolder, overlay, previewFile, refresh, showInFiles, thingOf, thumbFile, useOverlay } from './overlay.ts';
 import { openArtifact } from '../artifact/store.ts';
 import { useSheetViewer } from '../sheets/store.ts';
@@ -107,10 +106,9 @@ export function AtlasMap() {
           <div className="ph0msg">{status === 'loading' ? '' : status === 'failed' ? 'The map could not start. The panels work without it.' : 'The map renderer is not built yet.'}</div>
         </>
       )}
-      <canvas ref={canvas} aria-label="Map: projects, agents, apps and links. Drag to orbit, wheel to zoom, click to select, Esc to go back." />
+      <canvas ref={canvas} aria-label="Map: projects, agents, apps and links. Drag to move, wheel or two fingers to zoom, click or tap to select, Esc to go back." />
       <div ref={labels} className="labels" />
       <div className="vig" />
-      {status === 'ready' && <MapTrail />}
     </div>
   );
 }

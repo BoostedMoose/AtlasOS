@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Layer } from '../atlas/api.ts';
 import type { PanelDef } from '../panels.ts';
 import { needsYou, rankAttention } from '@atlas/protocol';
+import { smallScreen } from '../prefs.ts';
 import { useAtlas } from '../state.ts';
 import { Badge, Chevron, CloseIcon, cx, Dot, go, Icon, openPanel, sessionName, SlotContext } from '../ui/index.tsx';
 import type { Slot } from '../ui/index.tsx';
@@ -11,7 +12,9 @@ import { Guard } from '../ui/Guard.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
 import { setInsets, setLayers } from './mapview.ts';
 import { byId, contextFor, dockPanels, overlayPanels, railPanels } from './registry.ts';
-import { BackButton, Brand, Clock, goOut, TopBar, useTrail, useVitals } from './TopBar.tsx';
+import { MapTrail } from './MapTrail.tsx';
+import { useThing } from './overlay.ts';
+import { BackButton, Brand, Clock, goOut, TopBar, useVitals } from './TopBar.tsx';
 import { useUncovered } from '../ui/approval.tsx';
 import { Toasts } from './Toasts.tsx';
 import { ArtifactTile } from '../artifact/Tile.tsx';
@@ -23,17 +26,23 @@ import './shell.css';
 
 // ── layout helpers ──
 
-export function usePhoneLayout() {
-  const q = '(max-width: 760px)';
-  const [phone, setPhone] = useState(() => matchMedia(q).matches);
+function useMedia(q: string) {
+  const [hit, setHit] = useState(() => matchMedia(q).matches);
   useEffect(() => {
     const m = matchMedia(q);
-    const on = () => setPhone(m.matches);
+    const on = () => setHit(m.matches);
+    on();
     m.addEventListener('change', on);
     return () => m.removeEventListener('change', on);
-  }, []);
-  return phone;
+  }, [q]);
+  return hit;
 }
+
+export function usePhoneLayout() {
+  return useMedia('(max-width: 760px)') || smallScreen();
+}
+/** a phone held sideways: the sheet stands beside the map. The width tells it from an upright one with its keyboard up. */
+const SIDEWAYS = '(min-width: 561px) and (max-height: 500px) and (orientation: landscape)';
 
 /** Tell the map how much of the screen the panels cover: every element marked data-inset counts. */
 function useInsets(root: React.RefObject<HTMLDivElement | null>, deps: unknown[]) {
@@ -291,9 +300,13 @@ function Phone() {
   const selected = useAtlas((s) => s.selected);
   const panel = useAtlas((s) => s.panel);
   const attention = useAtlas((s) => s.attention.filter((a) => needsYou(a)).length);
-  const bar = useUncovered().length > 0;
-  const thing = useAtlas((s) => (s.selected ? s.things[s.selected] : undefined));
-  const trail = useTrail();
+  // the list of what needs the owner is open: no bar and no pop-up say the same again
+  const needs = open && tab === 'attention';
+  const bar = useUncovered().length > 0 && !needs;
+  const thing = useThing(selected);
+  // deeper than a place the other machine is not what the owner is after; the map can use the room
+  const sideways = useMedia(SIDEWAYS);
+  const machines = (!open || sideways) && (!thing || ['machine', 'drive', 'place'].includes(thing.kind));
   const v = useVitals();
   const ctx = useContextTabs();
 
@@ -324,7 +337,8 @@ function Phone() {
   const conversation = useTalk((s) => s.open);
   // the workspace has a text field of its own in every conversation but Atlas's
   const ownField = full && !!conversation && conversation.kind !== 'core';
-  useInsets(root, [open, full, bar]);
+  const tile = useTile((s) => s.current);
+  useInsets(root, [open, full, bar, machines, !!tile, sideways]);
   useVisualViewport(root);
 
   /** open or close the sheet; the panel in the store follows, so that asking for the same panel again opens it again */
@@ -342,28 +356,26 @@ function Phone() {
 
   // one-finger drag on the handle opens and closes the sheet
   const y0 = useRef<number | null>(null);
-  const crumb = trail.length > 1 ? trail.slice(-2).map((t) => t.name).join(' / ') : trail[0]?.name ?? 'Map';
   const current = tabs.find((t) => t.id === tab) ?? tabs[0];
   // what is opened large is to be seen: the details fold away under it
-  const tile = useTile((s) => s.current);
   useEffect(() => { if (tile) setOpen(false); }, [tile]);
 
   return (
-    <div ref={root} className={cx('atlas-root phone', tile && 'tiled')} style={{ '--sheet': `${Math.round(sheetH)}px` } as React.CSSProperties}>
+    <div ref={root} className={cx('atlas-root phone', tile && 'tiled', needs && 'at-needs', sideways && 'sideways')} style={{ '--sheet': `${Math.round(sheetH)}px` } as React.CSSProperties}>
       <AtlasMap />
       <header className="top" data-inset="top">
-        <Brand />
-        {(selected || panel || tile) && <BackButton />}
-        <div className="phcrumb">{crumb}</div>
-        <Clock />
+        {/* out of an open panel: its sheet closes */}
+        {(selected || panel || tile) && <BackButton onClick={() => (panel && open && !tile ? reveal(false) : goOut())} />}
+        {selected ? <MapTrail /> : <><Brand /><Clock /></>}
       </header>
-      <AttnBar />
-      <LayersBar layer={layer} setLayer={setLayer} className={cx(!bar && 'noattn')} />
-      {!open && !tile && <MachineSwitch bottom={sheetH} />}
+      {bar && <AttnBar />}
+      {/* with the details open what is left of the screen belongs to the map */}
+      {!open && !sideways && <LayersBar layer={layer} setLayer={setLayer} className={cx(!bar && 'noattn')} />}
+      {machines && !tile && <MachineSwitch bottom={sideways ? 0 : sheetH} />}
       <ArtifactTile />
       <Toasts events={false} />
       {overlayPanels().filter((p) => p.id !== 'core').map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
-      <section ref={sheet} className={cx('bsheet', open && 'open', full && 'full')} style={{ height: full ? undefined : open ? 'min(62dvh, calc(var(--vvh, 100dvh) - var(--top) - env(safe-area-inset-top)))' : undefined }} aria-label="Details" data-inset={full ? undefined : 'bottom'}>
+      <section ref={sheet} className={cx('bsheet', open && 'open', full && 'full')} style={{ height: full || sideways ? undefined : open ? 'min(62dvh, calc(var(--vvh, 100dvh) - var(--top) - env(safe-area-inset-top)))' : undefined }} aria-label="Details" data-inset={full ? undefined : sideways ? 'right' : 'bottom'}>
         <button
           className="grab"
           aria-label={open ? 'Close details' : 'Open details'}
