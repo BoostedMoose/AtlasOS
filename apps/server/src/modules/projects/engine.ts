@@ -23,7 +23,7 @@ import { languages, skipDir, walk } from './walk.ts';
 import { findProject } from './match.ts';
 import type { MatchTier } from './match.ts';
 import type { WalkFile } from './walk.ts';
-import { isMissing, isMounted, mountOf, pathKey, plain, pool, posix, withTimeout } from './util.ts';
+import { isInside, isMissing, isMounted, mountOf, pathKey, plain, pool, posix, withTimeout } from './util.ts';
 
 const SOURCE = 'projects';
 /** limits for reading file contents during relation detection, per project */
@@ -93,6 +93,8 @@ export class Engine {
   private selfWrites = new Map<string, number>();
   private foundIds = new Set<string>();
   private started = false;
+  /** told after every look at a place, also during the first scan, which reports no single project */
+  readonly scanned = new Set<() => void>();
   private stopped = false;
   private seenBefore: boolean;
   private templateList: string[] = [];
@@ -415,6 +417,24 @@ export class Engine {
     }
   }
 
+  /** Run a move with the watchers of the places around the path closed, then watch again and see what is there now. */
+  async unwatched<T>(path: string, move: () => Promise<T>): Promise<T> {
+    const places = this.projectPlaces().filter((p) => !p.machine && isInside(resolvePath(p.path), resolvePath(path)));
+    for (const p of places) {
+      const w = this.watchers.get(p.id);
+      this.watchers.delete(p.id);
+      await w?.close().catch(() => {});
+    }
+    try {
+      return await move();
+    } finally {
+      if (!this.stopped && places.length) {
+        this.setupWatchers();
+        for (const p of places) this.debounce(`place:${p.id}`, 500, () => this.scanPlace(p, 'light'));
+      }
+    }
+  }
+
   private onWatch(place: PlaceConfig, root: string, event: string, path: string) {
     const parts = relative(root, path).split(sep);
     if (!parts[0]) return;
@@ -500,6 +520,7 @@ export class Engine {
     }
     st.scanning = this.scanPlaceNow(place, depth, st).finally(() => {
       st.scanning = undefined;
+      for (const fn of this.scanned) fn();
       if (st.again) {
         st.again = false;
         this.scanPlace(place, 'light').catch(() => {});

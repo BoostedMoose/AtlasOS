@@ -2,14 +2,14 @@ import type { Caller } from '../../kernel/actions.ts';
 // Files and places: drives and places on the map, the file index, and the file actions.
 // Everything except fs.browse works only inside registered places.
 import { spawn } from 'node:child_process';
-import { cp, lstat, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, readdir, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, parse, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import type { Json } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
-import type { Handler } from '../../kernel/actions.ts';
+import type { Handler, Params } from '../../kernel/actions.ts';
 import { DATA_DIR, ROOT } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { sendFile } from './content.ts';
@@ -17,6 +17,7 @@ import { FileEngine, MIGRATIONS } from './engine.ts';
 import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
 import { peek, PEEK_CHARS, PEEK_MAX } from './peek.ts';
+import { BIN, deleteForGood, NoBinError, recycle, RecycleError } from './recycle.ts';
 
 /** Who a file action counts as for "on request" places: an owner action handed to Atlas stays Atlas there. */
 const who = (caller: Caller): string => caller.via ?? caller.kind;
@@ -30,9 +31,9 @@ const guarded = (fn: Handler): Handler => async (params, caller) => {
   try {
     return await fn(params, caller);
   } catch (e) {
-    if (e instanceof GuardError) throw new ActionError(e.message);
+    if (e instanceof GuardError || e instanceof RecycleError) throw new ActionError(e.message);
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new ActionError('That file or folder does not exist.');
-    if ((e as NodeJS.ErrnoException).code === 'EACCES' || (e as NodeJS.ErrnoException).code === 'EPERM') throw new ActionError('The operating system does not allow that.');
+    if (['EACCES', 'EPERM', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw new ActionError('The operating system does not allow that. Perhaps a program still uses the file or folder: an editor, a terminal or an agent session.');
     throw e;
   }
 };
@@ -52,10 +53,15 @@ export function editorCommand(template: string, path: string): string {
   return template.replace(/\{path\}/g, safe);
 }
 
-async function moveAcross(from: string, to: string) {
+async function moveAcross(from: string, to: string, tries = 4) {
   try {
     await rename(from, to);
   } catch (e) {
+    // a git status or a virus scan that is just looking is gone a moment later
+    if (tries > 1 && ['EPERM', 'EBUSY', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) {
+      await new Promise((r) => setTimeout(r, 250));
+      return moveAcross(from, to, tries - 1);
+    }
     if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
     await cp(from, to, { recursive: true, errorOnExist: true, force: false });
     await rm(from, { recursive: true, force: true });
@@ -279,22 +285,63 @@ export default defineModule({
       }),
     });
 
-    // ── changing: owner only, never in a read zone, delete goes to the trash ──
+    // ── changing: owner only, never in a read zone, delete goes to the recycle bin ──
+
+    /** Atlas often says "/demo" for a folder right in a place. Where nothing has that path and exactly one place holds that
+     *  name, this is meant; the owner sees the full path before saying yes. */
+    async function meant(input: Json | undefined, caller: Caller): Promise<Json | undefined> {
+      const text = str(input).trim();
+      const name = text.replace(/^[\\/]+|[\\/]+$/g, '');
+      if (who(caller) !== 'core' || !name || /^\.{1,2}([\\/]|$)|:/.test(name)) return input;
+      const there = (p: string) => lstat(p).then(() => true, () => false);
+      if (isAbsolute(text) && (await there(text))) return input;
+      const found: string[] = [];
+      for (const p of ctx.config.value.places) if (!p.machine && (await there(join(resolve(p.path), name)))) found.push(join(resolve(p.path), name));
+      if (found.length === 1) return found[0];
+      const folders = ctx.config.value.places.filter((p) => !p.machine).map((p) => resolve(p.path)).join(', ');
+      if (found.length) throw new ActionError(`"${text}" could be any of: ${found.join(', ')}. Give the full path.`);
+      throw new ActionError(`There is no "${text}". Give the full path; the places are: ${folders}.`);
+    }
+    /** For the owner's yes to Atlas: the full path, what is in the folder, and who still works there. */
+    async function describe(path: string, then: string): Promise<string> {
+      const dir = (await lstat(path)).isDirectory();
+      let files = 0;
+      if (dir) {
+        const left = [path];
+        while (left.length && files < 10_000) {
+          const at = left.pop()!;
+          for (const e of await readdir(at, { withFileTypes: true }).catch(() => [])) if (e.isDirectory()) left.push(join(at, e.name)); else files++;
+        }
+      }
+      const busy = [...ctx.store.sessions.values()].filter((s) => ['starting', 'running', 'waiting', 'idle'].includes(s.state) && s.cwd && isInside(path, resolve(s.cwd)));
+      return [
+        `${dir ? 'Folder' : 'File'}: ${path}${dir ? ` (${files >= 10_000 ? 'more than 10,000' : files} file${files === 1 ? '' : 's'}, hidden ones included)` : ''}`, then,
+        ...(busy.length ? [`Still open there: ${busy.slice(0, 3).map((s) => `"${s.title}"`).join(', ')}${busy.length > 3 ? ` and ${busy.length - 3} more` : ''}.`] : []),
+      ].join('\n');
+    }
+    /** Take something away from where it is, while AtlasOS itself does not hold it open. */
+    const away = <T>(from: string, take: () => Promise<T>): Promise<T> => {
+      const projects = ctx.use('projects');
+      return projects?.unwatched ? projects.unwatched(from, take) : take();
+    };
+    const move = (from: string, to: string) => away(from, () => moveAcross(from, to));
+    const previewed = (fn: (p: Params, caller: Caller) => Promise<string>) => async (p: Params, caller: Caller) => (await guarded(fn)(p, caller)) as string;
 
     ctx.action({
       name: 'file.rename',
       description: 'Rename a file or folder inside a place (new name only, same folder). Refused in read-only places.',
       audience: 'owner',
-      params: { type: 'object', properties: { path: { type: 'string' }, name: { type: 'string', description: 'new name without folder' } }, required: ['path', 'name'] },
+      params: { type: 'object', properties: { path: { type: 'string', description: 'full path' }, name: { type: 'string', description: 'new name without folder' } }, required: ['path', 'name'] },
+      preview: previewed(async (p, caller) => describe((await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) })).path, `New name: ${str(p.name)}`)),
       handler: guarded(async (p, caller) => {
         const name = str(p.name).trim();
         if (!name || name === '.' || name === '..' || /[\\/:*?"<>|\0]/.test(name)) throw new ActionError('The new name must be a plain file name without folders or special characters.');
-        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
+        const src = await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) });
         const target = join(dirname(src.path), name);
         await guard.resolve(target, { follow: false, write: true, caller: who(caller) });
         if (!same(target, src.path) && (await lstat(target).then(() => true, () => false))) throw new ActionError(`"${name}" already exists in that folder.`);
         const wasDir = (await lstat(src.path)).isDirectory();
-        await rename(src.path, target);
+        await move(src.path, target);
         engine.forget(src.path, src.place.id);
         if (wasDir) await engine.addTree(target, src.place.id); else await engine.touch(target, src.place.id);
         return { path: target };
@@ -305,9 +352,10 @@ export default defineModule({
       name: 'file.move',
       description: 'Move a file or folder to another folder of a place (or to a new full path). Nothing is overwritten.',
       audience: 'owner',
-      params: { type: 'object', properties: { path: { type: 'string' }, to: { type: 'string', description: 'destination folder, or the new full path' } }, required: ['path', 'to'] },
+      params: { type: 'object', properties: { path: { type: 'string', description: 'full path' }, to: { type: 'string', description: 'destination folder, or the new full path' } }, required: ['path', 'to'] },
+      preview: previewed(async (p, caller) => describe((await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) })).path, `Moves to: ${str(p.to)}`)),
       handler: guarded(async (p, caller) => {
-        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
+        const src = await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) });
         const dest = await guard.resolve(p.to, { follow: true, write: true, caller: who(caller) }).catch(async (e) => {
           if (e instanceof GuardError && /itself/.test(e.message)) return guard.resolve(p.to, { follow: true });
           throw e;
@@ -319,7 +367,7 @@ export default defineModule({
         if (isInside(src.real, placed.real)) throw new ActionError('A folder cannot be moved into itself.');
         if (await lstat(placed.path).then(() => true, () => false)) throw new ActionError(`${placed.path} already exists. Nothing was overwritten.`);
         const wasDir = (await lstat(src.path)).isDirectory();
-        await moveAcross(src.path, placed.path);
+        await move(src.path, placed.path);
         engine.forget(src.path, src.place.id);
         if (wasDir) await engine.addTree(placed.path, placed.place.id); else await engine.touch(placed.path, placed.place.id);
         return { path: placed.path };
@@ -328,20 +376,28 @@ export default defineModule({
 
     ctx.action({
       name: 'file.delete',
-      description: 'Delete a file or folder of a place: it is moved to AtlasOS\'s trash folder, which the answer names.',
+      description: 'Delete a file or folder of a place: it goes to the recycle bin of the system. Where that is not possible, the owner is asked once more before it is deleted for good.',
       audience: 'owner',
-      params: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      params: { type: 'object', properties: { path: { type: 'string', description: 'full path' } }, required: ['path'] },
+      preview: previewed(async (p, caller) => describe((await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) })).path, `It goes to ${BIN} and can be restored from there. If that is not possible, you are asked again.`)),
       handler: guarded(async (p, caller) => {
-        const src = await guard.resolve(p.path, { follow: false, write: true, caller: who(caller) });
+        const src = await guard.resolve(await meant(p.path, caller), { follow: false, write: true, caller: who(caller) });
         await lstat(src.path);
-        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-        const folder = join(ctx.dataDir(), 'trash', `${stamp}-${Math.random().toString(36).slice(2, 6)}`);
-        await mkdir(folder, { recursive: true });
-        const trashed = join(folder, basename(src.path));
-        await moveAcross(src.path, trashed);
-        await writeFile(join(folder, 'origin.json'), JSON.stringify({ path: src.path, place: src.place.id, deletedAt: new Date().toISOString() }, null, 2));
+        let kept: string | undefined;
+        try {
+          kept = await away(src.path, () => recycle(src.path));
+        } catch (e) {
+          if (!(e instanceof NoBinError)) throw e;
+          // whoever asked for it, also the owner in Files: gone for good takes a second yes
+          const text = await describe(src.path, `${e.message} It would be deleted for good and could NOT be restored.`);
+          await ctx.actions.confirm('file.delete', 'Delete a file or folder for good', { path: src.path, forever: true }, undefined, { preview: text, yes: 'Delete for good', no: 'Keep it' })
+            .catch((no: Error) => { throw new ActionError(`Nothing was deleted. ${e.message} ${no.message}`); });
+          const again = await guard.resolve(src.path, { follow: false, write: true, caller: who(caller) });
+          if (again.real !== src.real) throw new ActionError('Nothing was deleted: something else is at that path now.');
+          await away(src.path, () => deleteForGood(src.path));
+        }
         engine.forget(src.path, src.place.id);
-        return { trashed, original: src.path, note: `Moved to ${folder}. Move it back to restore it.` };
+        return { deleted: src.path, note: kept ? `It is in ${BIN} now and can be restored from there.` : 'Deleted for good, as the owner confirmed. It cannot be restored.' };
       }),
     });
 

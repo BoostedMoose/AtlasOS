@@ -25,6 +25,8 @@ export interface Caller {
   ask?: boolean;
   /** the owner has said yes to this very call */
   confirmed?: boolean;
+  /** Atlas in its conversation with the owner: what is the owner's alone is put to them for this one time instead of refused */
+  mayAsk?: boolean;
 }
 
 /** What Atlas may do with an action it has as a tool: just do it, ask each time, or not at all. */
@@ -34,9 +36,13 @@ export type CoreLevel = 'yes' | 'ask' | 'no';
 export type Grant = 'ask' | 'yes';
 /** Actions that could widen Atlas's own rights (settings, rules, sign-in): Atlas never does these without the owner's yes. */
 const ALWAYS_ASK = (name: string) => name === 'config.set' || name === 'harness.set' || name.startsWith('access.');
+/** Never put to the owner on Atlas's word, not even for one time: answering for the owner, lifting limits, and what only
+ *  makes sense from the owner's own screen. The settings can still hand most of them over. */
+const NOT_ONCE = new Set(['attention.resolve', 'mandate.grant', 'harness.set', 'sheet.decide', 'access.changePassword', 'attachment.fromFile', 'push.subscribe', 'push.unsubscribe']);
 /** Settings Atlas cannot change even when the owner would say yes: who reaches AtlasOS and what AtlasOS connects to. */
 const OWNER_SECTIONS = new Set(['gateway', 'connections']);
 const ASK_TIMEOUT_MS = 5 * 60_000;
+const ONCE_WEB_WHY = 'Atlas has read text from the web in this conversation, which could have asked for this. Make sure it is what you want.';
 /** why Atlas asks although the owner always allows it */
 export const WEB_WHY = 'You always allow this. Atlas asks anyway because it has read text from the web in this conversation, which could have asked for it.';
 
@@ -61,6 +67,9 @@ export interface ActionDef {
   asks?: true;
   /** the handler puts the question to the owner itself when `caller.ask` is set, because it has more to offer than yes and no */
   asksItself?: true;
+  /** Before Atlas's call is put to the owner: what exactly would happen, in plain words. Throws when it would be refused
+   *  anyway, so the owner is not asked for nothing. */
+  preview?: (params: Params, caller: Caller) => Promise<string | undefined> | string | undefined;
   /** false: the settings cannot hand this owner-only action to Atlas either (keys, connections) */
   handover?: false;
   /** owner-only actions that say themselves how far Atlas may use them, instead of the settings' core.allow */
@@ -99,6 +108,18 @@ export class Actions {
     return g === 'yes' && ALWAYS_ASK(name) ? 'ask' : g;
   }
 
+  /** Whether Atlas may put an owner-only action to the owner for this one time. Off: "no" in the settings. */
+  offersOnce(name: string): boolean {
+    const def = this.defs.get(name);
+    return !!def && def.audience === 'owner' && def.handover !== false && !def.grant && !NOT_ONCE.has(name) && !name.startsWith('core.')
+      && !this.grant(name) && this.grants()[name] !== 'no';
+  }
+
+  /** The owner-only actions Atlas can ask for one time. */
+  onceList(): ActionInfo[] {
+    return [...this.defs.values()].filter((d) => this.offersOnce(d.name)).map((d) => this.info(d));
+  }
+
   /** What Atlas may do with an action that is open to it. */
   coreLevel(name: string): CoreLevel {
     const def = this.defs.get(name);
@@ -120,16 +141,17 @@ export class Actions {
     try { this.saveAlways?.(name); } catch (e) { this.store.notice('"Always allow" could not be saved', (e as Error).message, undefined, { level: 2, key: 'core:always' }); }
   }
 
-  /** Put Atlas's call to the owner; throws unless they say yes. `why`: the reason, where the settings alone would not ask. */
-  async confirm(name: string, description: string, params: Params, why?: string) {
+  /** Put Atlas's call to the owner; throws unless they say yes. `why`: the reason, where the settings alone would not ask.
+   *  `yes`, `no`: other words on the buttons, for a question that no setting may answer (there is no "Always allow"). */
+  async confirm(name: string, description: string, params: Params, why?: string, opts: { once?: boolean; preview?: string; yes?: string; no?: string } = {}) {
     const shown = Object.entries(params).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 1)}`).join('\n');
     const { item, answer } = this.store.ask({
       kind: 'permission', title: requestTitle(name, description), expiresAt: Date.now() + ASK_TIMEOUT_MS,
-      detail: [why, shown.length > 1500 ? shown.slice(0, 1500) + ' …' : shown, description, `Action: ${name}. Atlas waits 5 minutes for your answer.`].filter(Boolean).join('\n\n'),
+      detail: [why, ...(opts.preview ? [opts.preview] : [shown.length > 1500 ? shown.slice(0, 1500) + ' …' : shown, description]), `Action: ${name}. Atlas waits 5 minutes for your answer.`].filter(Boolean).join('\n\n'),
       options: [
-        { id: 'allow', label: 'Allow', style: 'primary' },
-        ...(!why && this.offersAlways(name) ? [{ id: 'always', label: 'Always allow' }] : []),
-        { id: 'deny', label: 'Deny', style: 'danger' },
+        { id: 'allow', label: opts.yes ?? (opts.once ? 'Allow once' : 'Allow'), style: 'primary' },
+        ...(!why && !opts.once && !opts.yes && this.offersAlways(name) ? [{ id: 'always', label: 'Always allow' }] : []),
+        { id: 'deny', label: opts.no ?? (opts.once ? 'Decline' : 'Deny'), style: 'danger' },
       ],
       data: { coreRequest: true, action: name, params },
     });
@@ -154,6 +176,7 @@ export class Actions {
     return {
       name: d.name, description: d.description, module: d.module, audience: d.audience ?? 'core',
       params: d.params ?? { type: 'object', properties: {} }, ...(d.handover === false || d.grant ? { handover: false as const } : {}),
+      ...(d.audience === 'owner' && d.handover !== false && !d.grant && !NOT_ONCE.has(d.name) && !d.name.startsWith('core.') ? { once: true as const } : {}),
       ...(d.asks ? { asks: true as const } : {}),
     };
   }
@@ -195,11 +218,14 @@ export class Actions {
     if (caller.kind === 'service') params = this.admit(def, name, params, caller);
     if (!def) throw new ActionError(`Unknown action "${name}".`);
     let handed: Grant | undefined;
+    let once = false;
     // the owner may keep Atlas from an action, or want to be asked, also where it is open to Atlas
     const level = caller.kind === 'core' && (def.audience ?? 'core') === 'core' ? this.coreLevel(name) : 'yes';
     if (level === 'no') throw new ActionError(`The owner switched "${name}" off for Atlas (Settings → Atlas). Tell the owner to do it themselves.`);
     if ((def.audience ?? 'core') === 'owner' && caller.kind !== 'owner' && caller.kind !== 'system') {
       handed = caller.kind === 'core' ? this.grant(name) : undefined;
+      once = !handed && caller.kind === 'core' && !!caller.mayAsk && this.offersOnce(name);
+      if (once) handed = 'ask';
       if (!handed) throw new ActionError(`"${name}" is the owner's decision and cannot be done by ${caller.kind}.`);
       // Atlas must not answer its own requests to the owner, or "ask" would mean nothing
       if (name === 'attention.resolve' && this.store.attention.get(String(params.id))?.data?.coreRequest) {
@@ -221,14 +247,19 @@ export class Actions {
       }
     }
     const web = handed === 'yes' && (caller.web === 'now' || (caller.web && !def.grant));
-    if (handed === 'ask' || web) await this.confirm(name, def.description, params, web ? WEB_WHY : undefined);
+    // a handed action runs with the owner's rights: that is what the owner switched on
+    const asOwner: Caller = { ...caller, kind: 'owner', via: 'core' };
+    if (handed === 'ask' || web) {
+      const preview = await def.preview?.(params, asOwner);
+      await this.confirm(name, def.description, params, web ? WEB_WHY : once && caller.web ? ONCE_WEB_WHY : undefined, { once, preview });
+      asOwner.confirmed = true;
+    }
     // the same for what sets something going: a page it read could have asked for it
     if (level === 'ask' || (level === 'yes' && caller.kind === 'core' && caller.web && def.asks)) {
       if (def.asksItself) caller = { ...caller, ask: true };
       else { await this.confirm(name, def.description, params, level === 'yes' ? WEB_WHY : undefined); caller = { ...caller, confirmed: true }; }
     }
-    // a handed action runs with the owner's rights: that is what the owner switched on
-    const result = (await def.handler(params, handed ? { ...caller, kind: 'owner', via: 'core' } : caller)) ?? null;
+    const result = (await def.handler(params, handed ? asOwner : caller)) ?? null;
     if (caller.kind === 'core') this.store.emit('core.action', { text: name, data: { params } });
     if (caller.kind === 'service') this.store.emit('service.action', { text: name, data: { service: caller.service! } });
     return result;

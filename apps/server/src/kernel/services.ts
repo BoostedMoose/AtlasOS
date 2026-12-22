@@ -180,8 +180,13 @@ export interface Projects {
   pathOf(id: string): string | undefined;
   /** the owner's recorded decision on a relation (from `.atlas/atlas.json`), so suggesters skip what is declared or dismissed */
   relationDecision(from: string, to: string, kind: string): 'declared' | 'dismissed' | undefined;
+  /** Move or rename something inside a place: Windows refuses that for a project folder while its .git folder is watched,
+   *  so watching pauses until `move` is done. */
+  unwatched?<T>(path: string, move: () => Promise<T>): Promise<T>;
   /** true when this project id is known to name nothing any more (deleted, moved, its place left the settings); false also while unknown */
   missing?(id: string): boolean;
+  /** `fn` runs after every look at a place: what `missing` says may have changed */
+  onScanned?(fn: () => void): void;
 }
 
 // ── local model ──

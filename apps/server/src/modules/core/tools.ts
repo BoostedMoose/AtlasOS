@@ -68,6 +68,44 @@ export function toolFor(info: Pick<ActionInfo, 'name' | 'description' | 'params'
   return { type: 'function', function: { name, description: tighten(info.description, 220), parameters } };
 }
 
+export const REQUEST_TOOL = 'owner_request';
+
+/** One tool for everything that is the owner's alone, so that dozens of rare actions do not fill the context. */
+export function requestTool(once: Pick<ActionInfo, 'name' | 'description' | 'params'>[]): ChatTool {
+  const line = (a: (typeof once)[number]) => {
+    const need = new Set(a.params?.required ?? []);
+    return `${a.name}(${Object.keys(a.params?.properties ?? {}).map((k) => (need.has(k) ? k : `${k}?`)).join(', ')}): ${tighten(a.description, 70)}`;
+  };
+  const sorted = [...once].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    type: 'function',
+    function: {
+      name: REQUEST_TOOL,
+      description: `Do something that needs the owner's yes: the owner sees it with "Allow once" and "Decline", the call waits and returns the result. Actions:\n${sorted.map(line).join('\n')}`,
+      parameters: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: sorted.map((a) => a.name), description: 'which action' }, params: { type: 'object', description: 'its parameters by name, e.g. {"path": "C:\\\\dir\\\\old"}' } },
+        required: ['action'],
+      },
+    },
+  };
+}
+
+/** The owner-only action a call means: through the request tool, or called by its own name. */
+export function ownerWish(tool: string, args: Record<string, Json>, once: Pick<ActionInfo, 'name'>[]): { action: string; params: Record<string, Json> } | undefined {
+  const key = (s: unknown) => String(s ?? '').trim().toLowerCase().replace(/^functions[._]/, '').replace(/[^a-z0-9]/g, '');
+  const through = key(tool) === key(REQUEST_TOOL);
+  const found = once.find((a) => key(a.name) === key(through ? args.action : tool));
+  if (!found) return undefined;
+  if (!through) return { action: found.name, params: args };
+  let params = args.params;
+  if (typeof params === 'string') try { params = JSON.parse(params) as Json; } catch { /* said below: what is needed is missing */ }
+  if (params && typeof params === 'object' && !Array.isArray(params)) return { action: found.name, params };
+  // a small model sometimes puts the parameters beside the action
+  const { action: _a, params: _p, ...rest } = args;
+  return { action: found.name, params: rest };
+}
+
 function shrink(v: Json, strMax: number, arrMax: number): Json {
   if (typeof v === 'string') return v.length > strMax ? v.slice(0, strMax) + `… (${v.length - strMax} more characters)` : v;
   if (Array.isArray(v)) {

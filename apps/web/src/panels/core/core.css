@@ -1,12 +1,26 @@
 /* Atlas: the conversation dock at the bottom centre (desktop), the input row and thread tab (phone). */
 .coredock { position: fixed; bottom: 16px; left: calc(16px + var(--colL) + 16px); right: calc(16px + var(--colR) + 16px); z-index: 6; pointer-events: none; display: flex; flex-direction: column; align-items: center; transition: right .3s ease; }
 .coredock > * { pointer-events: auto; width: min(640px, 100%); }
-.coredrop { display: flex; flex-direction: column; }
+.coredock > .coreroom { position: absolute; bottom: 0; height: 92px; pointer-events: none; }
+.coredock > .coredrop { display: flex; flex-direction: column; pointer-events: none; }
+.coredrop > * { pointer-events: auto; }
 .corefield { position: relative; }
 .corefield > .popwrap { left: 8px; right: 8px; }
 .coredrop:has(.popwrap) .msgs, .wide:has(.coredock .popwrap) :is(.corethread-tab, .popspace) { padding-bottom: 150px; }
-.thread { display: flex; flex-direction: column; background: color-mix(in srgb, var(--color-card) 92%, transparent); border: 1px solid var(--l2); border-bottom: 0; border-radius: 14px 14px 0 0; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); max-height: min(440px, 52vh); }
-.th { display: flex; align-items: center; gap: 8px; padding: 9px 12px 8px 14px; border-bottom: 1px solid var(--l1); flex: none; }
+/* The conversation lies over the map and fades out towards the top: --solid px from below are fully there, above --seen
+   nothing is, and there the clip leaves the mouse to the map. Reading (scrolled up) shows the whole height. */
+@property --solid { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --seen { syntax: '<length>'; inherits: true; initial-value: 0px; }
+.thread { --full: min(600px, 62vh); --pop: 0px; --solid: calc(min(190px, 20vh) + var(--pop)); --seen: calc(min(340px, 36vh) + var(--pop));
+  display: flex; flex-direction: column; max-height: var(--full); background: color-mix(in srgb, var(--color-card) 95%, transparent); border: solid var(--l2); border-width: 0 1px;
+  --fade: linear-gradient(to top, #000 min(var(--solid), 100% - 40px), transparent min(var(--seen), 100%)); -webkit-mask-image: var(--fade); mask-image: var(--fade);
+  clip-path: inset(max(0px, 100% - var(--seen)) 0 0 0); transition: --solid .25s ease, --seen .25s ease; }
+.thread.reading, .thread:has(:focus-visible), .wide .thread { --solid: calc(var(--full) - 40px); --seen: var(--full); }
+.coredrop:has(.popwrap) .thread { --pop: 142px; }
+.thread .msgs { padding-top: 40px; }
+.corebar { background: color-mix(in srgb, var(--color-card) 95%, transparent); border: solid var(--l2); border-width: 0 1px; }
+.corebar .napline { border-top: 1px solid var(--l1); border-bottom: 0; }
+.th { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-top: 1px solid var(--l1); }
 .th .r { margin-left: auto; display: flex; gap: 4px; }
 .th .r button:not(.rtog, .btn) { width: 30px; height: 28px; border-radius: 8px; color: var(--mu); display: grid; place-items: center; }
 .th .r button:hover { background: var(--c2); color: var(--tx); }

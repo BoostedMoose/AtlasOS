@@ -800,5 +800,11 @@ export default defineModule({
     });
   },
   // only now is it known which projects still exist
-  ready: (ctx) => refresh.get(ctx)?.(),
+  ready(ctx) {
+    const showAll = refresh.get(ctx);
+    if (!showAll) return;
+    showAll();
+    // a finished run does not keep a deleted project on the map
+    ctx.use('projects')?.onScanned?.(showAll);
+  },
 });

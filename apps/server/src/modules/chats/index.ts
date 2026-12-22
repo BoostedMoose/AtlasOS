@@ -65,6 +65,7 @@ export default defineModule({
       name: 'chat.delete', audience: 'owner',
       description: 'Delete a chat with everything in it.',
       params: params({ chat }, 'chat'),
+      preview: (p, c) => `${chats.title(p.chat, c)}\nIt cannot be brought back.`,
       handler: (p, c) => chats.delete(p.chat!, c),
     });
     ctx.action({

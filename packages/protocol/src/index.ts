@@ -246,6 +246,8 @@ export interface ActionInfo {
   module: string;
   /** false: the settings cannot hand it to Atlas (core.allow has no effect on it) */
   handover?: false;
+  /** audience owner: when Atlas is asked for it, the owner gets "Allow once" and "Decline" instead of a refusal */
+  once?: true;
   /** audience core: Atlas asks the owner before each call unless the settings say otherwise (core.allow) */
   asks?: true;
 }

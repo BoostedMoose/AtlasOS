@@ -29,6 +29,11 @@ export function whatOf(item: Pick<AttentionItem, 'title' | 'data'>): string {
   const wish = upper(item.title.replace(/^Atlas wants to /, ''));
   if (!d.coreRequest) return oneLine(wish);
   const params = obj(d.params);
+  // the end of a path says which file it is: "Delete Development/demo"
+  if (str(params.path)) {
+    const to = str(params.to) ?? str(params.name);
+    return oneLine(`${wish.split(' ')[0]}${params.forever === true ? ' for good:' : ''} ${str(params.path)!.split(/[\\/]+/).filter(Boolean).slice(-2).join('/')}${to ? ` → ${to}` : ''}`);
+  }
   const more = str(params.task) ?? Object.values(params).filter((v) => typeof v !== 'object').join(', ');
   return oneLine(more ? `${wish}: ${more}` : wish);
 }

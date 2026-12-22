@@ -157,7 +157,7 @@ export function FileBody({ file, line, onChanged }: { file: Entry; line?: number
       </div>
       {confirm && (
         <Confirm
-          text={confirm === 'delete' ? <>Delete <code>{file.name}</code>? It goes to the recycle bin where the system has one.</> : confirm === 'rename' ? <>Rename <code>{file.name}</code> to:</> : <>Move <code>{file.name}</code> into the folder:</>}
+          text={confirm === 'delete' ? <>Delete <code>{file.name}</code>? It goes to the recycle bin. If that is not possible, you are asked again.</> : confirm === 'rename' ? <>Rename <code>{file.name}</code> to:</> : <>Move <code>{file.name}</code> into the folder:</>}
           label={confirm === 'delete' ? 'Delete' : confirm === 'rename' ? 'Rename' : 'Move'}
           onCancel={() => setConfirm(null)}
           onGo={() => go().catch(() => undefined)}

@@ -1,11 +1,14 @@
 // AtlasOS server. Start with: node apps/server/src/index.ts  (or start.cmd / start.sh in the AtlasOS folder)
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_FILE, ConfigStore, ROOT, detect } from './kernel/config.ts';
 import { Db } from './kernel/db.ts';
 import { Store } from './kernel/store.ts';
 import { ActionError, Actions } from './kernel/actions.ts';
+import type { Caller, Params } from './kernel/actions.ts';
 import { Http } from './kernel/http.ts';
 import { ModuleHost } from './kernel/module.ts';
+import { changes, sectionsWith, withChanges } from './kernel/changes.ts';
 import type { Json } from '@atlas/protocol';
 
 const config = new ConfigStore();
@@ -21,6 +24,21 @@ actions.saveAlways = (name) => {
   config.set('core', { ...core, allow: { ...core.allow, [name]: 'yes' } } as Json);
 };
 
+/** what a call of config.set would write: the whole section from the owner, only the changes from Atlas */
+function newSection({ section, value }: Params, caller: Caller): Json {
+  if (caller.via !== 'core') return value;
+  const schema = JSON.parse(readFileSync(join(ROOT, 'harness', 'config.schema.json'), 'utf8')) as Parameters<typeof withChanges>[0];
+  const name = String(section);
+  if (!schema?.properties?.[name]) throw new ActionError(`There is no section "${name}". Sections: ${Object.keys(schema?.properties ?? {}).filter((k) => !k.startsWith('$')).join(', ')}.`);
+  try {
+    return withChanges(schema.properties[name], name, (config.file as Record<string, Json>)[name], value);
+  } catch (e) {
+    const key = /has no setting "([^"]+)"/.exec((e as Error).message)?.[1];
+    const other = key ? sectionsWith(schema, key) : [];
+    throw new ActionError(`${(e as Error).message}${other.length ? ` "${key}" is in: ${other.join(', ')}.` : ''}`);
+  }
+}
+
 // Settings are plain actions, so the Settings panel and a hand-edited file are the same thing.
 actions.register('kernel', {
   name: 'config.get',
@@ -34,11 +52,16 @@ actions.register('kernel', {
   audience: 'owner',
   params: {
     type: 'object',
-    properties: { section: { type: 'string', description: 'top-level section name' }, value: { type: 'object', description: 'new content of the section' } },
+    properties: { section: { type: 'string', description: 'top-level section name' }, value: { type: 'object', description: 'new content of the section; from Atlas only the settings to change, by name' } },
     required: ['section', 'value'],
   },
-  handler: ({ section, value }) => {
-    config.set(String(section), value);
+  preview: (p, caller) => {
+    const now = changes((config.file as Record<string, Json>)[String(p.section)], newSection(p, caller));
+    if (now === 'Nothing would change.') throw new ActionError('The settings are like that already.');
+    return `Section "${String(p.section)}" of the settings:\n${now}`;
+  },
+  handler: (p, caller) => {
+    config.set(String(p.section), newSection(p, caller));
     return { problems: config.problems };
   },
 });

@@ -45,7 +45,9 @@ export default defineModule({
       forPath: (path) => engine.forPath(path),
       pathOf: (id) => engine.pathOf(id),
       relationDecision: (from, to, kind) => engine.relationDecision(from, to, kind),
+      unwatched: (path, move) => engine.unwatched(path, move),
       missing: (id) => engine.missing(id),
+      onScanned: (fn) => { engine.scanned.add(fn); },
     });
 
     const need = (ref: Json | undefined): ProjectState => {

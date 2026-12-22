@@ -62,7 +62,8 @@ export interface ChatDeps {
   coreWaitMs?: number;
 }
 
-const isCore = (c: Caller) => c.kind === 'core' || c.via === 'core';
+/** Atlas acting for itself; what the owner has just said yes to is the owner's own doing */
+const isCore = (c: Caller) => c.kind === 'core' || (c.via === 'core' && !c.confirmed);
 const oneLine = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more characters)` : s);
 
@@ -120,6 +121,12 @@ export class Chats {
     const row = this.rows.get(String(id ?? ''));
     if (!row) throw new ActionError(`Chat "${id ?? ''}" does not exist.`);
     return row.chat;
+  }
+
+  /** For the owner's yes to Atlas: which chat an id means. */
+  title(id: Json | undefined, caller: Caller): string {
+    const chat = this.read(id, caller);
+    return `Chat: "${chat.title}"`;
   }
 
   private onlyOwnerAndCore(caller: Caller) {

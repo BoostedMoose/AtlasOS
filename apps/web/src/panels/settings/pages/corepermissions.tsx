@@ -10,7 +10,7 @@ import { saveSection, useSaving, useSettings } from '../model.ts';
 import type { Obj } from '../model.ts';
 import { Button, Card, cx, Note, SaveText, Select, Tag, TextInput } from '../ui.tsx';
 
-type Level = 'none' | 'ask' | 'yes';
+type Level = 'none' | 'ask' | 'yes' | 'no';
 
 const pill = (on: boolean) => cx(
   'h-7 cursor-pointer rounded-lg border px-2.5 text-[11.5px] font-semibold disabled:cursor-default disabled:opacity-60 pointer-coarse:h-10',
@@ -23,6 +23,12 @@ const ASK_ONLY = (name: string) => name === 'config.set' || name === 'harness.se
 const OPTIONS: { value: Level; label: string }[] = [
   { value: 'none', label: 'Owner only' },
   { value: 'ask', label: 'Atlas asks first' },
+  { value: 'yes', label: 'Atlas may do it' },
+];
+/** what Atlas can bring to the owner for one time: without an entry it does, "no" ends that */
+const ONCE_OPTIONS: { value: Level; label: string }[] = [
+  { value: 'no', label: 'Owner only' },
+  { value: 'none', label: 'Ask each time' },
   { value: 'yes', label: 'Atlas may do it' },
 ];
 
@@ -134,7 +140,8 @@ export function CorePermissions() {
   const allow = useMemo(() => allowOf(data?.file.core), [data]);
 
   const owner = useMemo(() => actions.filter((a) => a.audience === 'owner' && a.handover !== false && !a.name.includes(':')).sort((a, b) => a.name.localeCompare(b.name)), [actions]);
-  const handed = owner.filter((a) => allow[a.name] === 'ask' || allow[a.name] === 'yes');
+  // an entry "ask" means the same as none where Atlas asks each time anyway
+  const handed = owner.filter((a) => allow[a.name] === 'yes' || (allow[a.name] === 'ask' && !a.once) || (allow[a.name] === 'no' && a.once));
   const unknown = Object.keys(allow).filter((k) => !actions.some((a) => a.name === k));
 
   const q = query.trim().toLowerCase();
@@ -160,11 +167,11 @@ export function CorePermissions() {
   return (
     <Card title="What you hand over to Atlas" anchor="core.permissions" right={<SaveText saving={saving} />}>
       <p className="m-0 text-[12.5px] leading-snug text-muted">
-        Some actions belong to you alone, like answering approvals or deleting files. You can hand single ones to Atlas. A handed action runs with your rights.
-        Atlas can be talked into using it by text it reads, such as files or agent reports, so hand over as little as you can. Changes here apply at once.
+        Some actions belong to you alone, like deleting files or changing settings. When you ask Atlas for one, it shows you “Allow once” and “Decline”.
+        Here you can let it do single ones without asking, or keep them to yourself. Atlas can be talked into using it by text it reads, such as files or agent reports, so hand over as little as you can. Changes here apply at once.
       </p>
       <span className="text-[13px] font-semibold text-text">
-        {handed.length === 0 ? 'No actions are handed to Atlas.' : `${handed.length} of ${owner.length} actions are handed to Atlas.`}
+        {handed.length === 0 ? 'Atlas asks you each time.' : `You changed ${handed.length} of ${owner.length} actions.`}
       </span>
       {unknown.length > 0 && <Note level="warn">The settings file also lists {unknown.join(', ')}, which this server does not have. {unknown.length === 1 ? 'It is' : 'They are'} kept as they are.</Note>}
       <TextInput value={query} onChange={setQuery} placeholder="Search actions by name, description or module" aria-label="Search actions" />
@@ -177,15 +184,15 @@ export function CorePermissions() {
           <span className="label">{module}</span>
             {list.map((a) => {
               const given = allow[a.name];
-              const level: Level = given === 'ask' || given === 'yes' ? given : 'none';
+              const level: Level = a.once && given === 'ask' ? 'none' : given === 'no' && !a.once ? 'none' : given ?? 'none';
               const askOnly = ASK_ONLY(a.name);
-              const shownLevel: Level = askOnly && level === 'yes' ? 'ask' : level;
-              const options = askOnly ? OPTIONS.filter((o) => o.value !== 'yes') : OPTIONS;
+              const shownLevel: Level = askOnly && level === 'yes' ? (a.once ? 'none' : 'ask') : level;
+              const options = (a.once ? ONCE_OPTIONS : OPTIONS).filter((o) => !askOnly || o.value !== 'yes');
               return (
                 <div key={a.name} className="flex flex-col gap-1.5 rounded-[10px] border border-line bg-ground px-3 py-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[12.5px] font-semibold text-text">{a.name}</span>
-                    {shownLevel !== 'none' && <Tag tone={shownLevel === 'yes' ? 'warn' : 'teal'}>{shownLevel === 'yes' ? 'Atlas may do it' : 'Atlas asks first'}</Tag>}
+                    {shownLevel !== 'none' && <Tag tone={shownLevel === 'yes' ? 'warn' : 'teal'}>{shownLevel === 'yes' ? 'Atlas may do it' : shownLevel === 'no' ? 'Owner only' : 'Atlas asks first'}</Tag>}
                   </div>
                   <div className="text-[12px] leading-snug text-muted">{a.description}</div>
                   <div role="radiogroup" aria-label={`Who may run ${a.name}`} className="flex flex-wrap gap-1.5">
@@ -224,7 +231,7 @@ export function CorePermissions() {
 
       {!q && owner.length > 0 && (
         <div>
-          <Button kind="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show only what is handed over' : `Show all ${owner.length} actions`}</Button>
+          <Button kind="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show only what you changed' : `Show all ${owner.length} actions`}</Button>
         </div>
       )}
     </Card>

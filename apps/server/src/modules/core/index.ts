@@ -13,7 +13,7 @@ import { claudeRefuses } from '../attachments/image.ts';
 import { IMAGE_TOKENS } from '../attachments/render.ts';
 import { createGuests } from './guests.ts';
 import { digest, guessLanguage, languageName, systemPrompt, wantsWeb } from './prompt.ts';
-import { estimateTokens, toolFor, ToolNames, trimResult } from './tools.ts';
+import { estimateTokens, ownerWish, requestTool, toolFor, ToolNames, trimResult } from './tools.ts';
 
 /** model calls per owner message */
 const MAX_STEPS = 8;
@@ -217,7 +217,7 @@ function createCore(ctx: ModuleContext) {
       .filter((a) => !a.name.startsWith('core.'))
       .filter((a) => !(knowledgeService && !knowledgeUp && a.name.startsWith('knowledge.')));
     const own = knowledgeUp ? ['knowledge.search', 'knowledge.read'].filter((n) => !ctx.actions.has(n)) : [];
-    const key = JSON.stringify([infos.map((a) => (a.audience === 'owner' ? [a, ctx.actions.grant(a.name)] : [a.name, ctx.actions.coreLevel(a.name)])), own, ctx.config.value.core.language]);
+    const key = JSON.stringify([infos.map((a) => (a.audience === 'owner' ? [a, ctx.actions.grant(a.name)] : [a.name, ctx.actions.coreLevel(a.name)])), own, ctx.actions.onceList().map((a) => a.name), ctx.config.value.core.language]);
     if (toolset?.key === key) return toolset;
     const names = new ToolNames([...infos.map((a) => a.name), ...own]);
     const list: ChatTool[] = infos.map((a) => toolFor(a, names.tool(a.name)!));
@@ -237,9 +237,11 @@ function createCore(ctx: ModuleContext) {
     const knowledge = list.some((t) => names.action(t.function.name) === 'knowledge.search');
     const handed = infos.filter((a) => a.audience === 'owner').map((a) => ({ name: a.name, grant: ctx.actions.grant(a.name) ?? 'ask' }));
     const asked = infos.filter((a) => a.audience !== 'owner' && ctx.actions.coreLevel(a.name) === 'ask').map((a) => a.name);
+    const once = ctx.actions.onceList();
+    if (once.length) list.push(requestTool(once));
     const web = infos.some((a) => a.name === 'web.search');
-    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, handed, asked });
-    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, engine: 'claude', handed, asked });
+    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, handed, asked, once: once.length > 0 });
+    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, engine: 'claude', handed, asked, once: once.length > 0 });
     const fixedTokens = estimateTokens(system + JSON.stringify(list));
     toolset = { key, tools: list, names, knowledge, system, systemClaude, fixedTokens };
     ctx.log.info(`${list.length} tools, about ${estimateTokens(JSON.stringify(list))} tokens for the tool list, ${estimateTokens(system)} for the system prompt`);
@@ -261,7 +263,7 @@ function createCore(ctx: ModuleContext) {
 
   async function execute(action: string, args: Record<string, Json>, web = false): Promise<{ ok: boolean; result?: Json; error?: string }> {
     try {
-      if (ctx.actions.has(action)) return { ok: true, result: await ctx.actions.call(action, args, { kind: 'core', web: web ? 'now' : readsWeb() }) };
+      if (ctx.actions.has(action)) return { ok: true, result: await ctx.actions.call(action, args, { kind: 'core', mayAsk: true, web: web ? 'now' : readsWeb() }) };
       const k = ctx.use('knowledge');
       if (k && action === 'knowledge.search') return { ok: true, result: await k.search(String(args.query ?? ''), Number(args.limit) || 5) };
       if (k && action === 'knowledge.read') return { ok: true, result: await k.read(String(args.ref ?? ''), Number(args.maxChars) || 4000) };
@@ -531,7 +533,10 @@ function createCore(ctx: ModuleContext) {
               results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'Stopped by the owner before it ran.' }) });
               continue;
             }
-            const action = ts.names.action(call.name);
+            // what is the owner's alone comes through one tool, or by its own name; from here on it is the action itself
+            const wish = ts.names.action(call.name) ? undefined : ownerWish(call.name, call.arguments, ctx.actions.onceList());
+            if (wish) call.arguments = wish.params;
+            const action = wish?.action ?? ts.names.action(call.name);
             const key = `${action ?? call.name}:${JSON.stringify(call.arguments)}`;
             let content: string;
             if (call.error) {

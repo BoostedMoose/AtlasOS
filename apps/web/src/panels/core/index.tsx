@@ -249,10 +249,42 @@ export function ClearCore() {
   return <button className="ib" onClick={() => setAsk(true)} aria-label="Delete conversation" title="Delete this conversation and start a new one"><Icon size={15} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></button>;
 }
 
+/**
+ * The conversation lies over the map and fades out towards the top. Scrolling up shows all of it (`reading`), until the
+ * reader is back at the end and has moved away with the mouse.
+ */
+function useReading() {
+  const [reading, setReading] = useState(false);
+  const inside = useRef(false);
+  const box = useRef<HTMLDivElement>(null);
+  const atEnd = () => {
+    const el = box.current?.querySelector('.msgs');
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  };
+  return {
+    reading,
+    on: {
+      ref: box,
+      onPointerEnter: () => { inside.current = true; },
+      onPointerLeave: (e: React.PointerEvent) => { inside.current = false; if (e.pointerType !== 'touch' && atEnd()) setReading(false); },
+      onWheel: (e: React.WheelEvent) => { if (e.deltaY < 0) setReading(true); },
+      onTouchMove: () => setReading(true),
+      onScrollCapture: (e: React.UIEvent) => {
+        if (!(e.target as HTMLElement).classList.contains('msgs')) return; // a code block inside
+        if (!atEnd()) setReading(true);
+        else if (!inside.current) setReading(false);
+      },
+    },
+  };
+}
+
 function Dock() {
   const c = useCore();
   const chips = useChips();
-  const [open, setOpen] = useState(false);
+  // over the map: shown whenever there is something to show, until the owner folds it (a reload shows it again)
+  const [overMap, setOverMap] = useState<boolean | null>(null);
+  const [overPanel, setOverPanel] = useState(false);
+  const { reading, on } = useReading();
   const [fresh, setFresh] = useState(false);
   const count = useAtlas((s) => s.core.length);
   // the workspace covers the map: the thread then opens only when asked for, and not at all where Atlas is shown there already
@@ -260,8 +292,10 @@ function Dock() {
   const covered = useAtlas((s) => !!byId(s.panel)?.wide);
   const wide = useTalk((s) => s.wide) && covered;
   const shown = useTalk((s) => s.open?.kind === 'core' || (s.wide && !s.open)) && workspace;
+  const open = wide ? overPanel : overMap ?? (count > 0 || c.answering);
+  const setOpen = wide ? setOverPanel : setOverMap;
   const thread = open && !shown;
-  useEffect(() => { if (wide) setOpen(false); }, [wide]);
+  useEffect(() => { if (wide) setOverPanel(false); }, [wide]);
   useEffect(() => { if (thread || shown) setFresh(false); }, [thread, shown, count]);
   const reveal = () => { if (shown) useTalk.getState().show({ kind: 'core' }); else setOpen(true); };
   const prev = useRef(count);
@@ -282,21 +316,12 @@ function Dock() {
   // another conversation fills the workspace and has its own text field: a second one invites writing into the wrong one
   if (wide && workspace && !shown) return null;
   return (
-    <section className={cx('coredock', thread && 'open')} aria-label="Atlas conversation" data-inset="bottom">
+    <section className={cx('coredock', thread && 'open')} aria-label="Atlas conversation">
+      {/* what the map leaves free: the text field and one row, however much of the conversation shows */}
+      <div className="coreroom" data-inset="bottom" aria-hidden="true" />
       <DropZone draft="core" className="coredrop">
       {thread && (
-        <div className="thread">
-          <div className="th">
-            <span className="corebadge"><CoreMark />Atlas</span>
-            <span className="r">
-              <NapButton />
-              <CoreThinkToggle />
-              <button onClick={() => { setOpen(false); openConversation({ kind: 'core' }); }} aria-label="Open in Chats" title="Open in Chats"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={13} /></button>
-              <button onClick={() => setOpen(false)} aria-label="Collapse conversation" title="Collapse"><Chevron /></button>
-              <ClearCore />
-            </span>
-          </div>
-          <NapLine />
+        <div className={cx('thread', reading && 'reading')} {...on}>
           <Thread waitingDots={c.waitingDots} />
         </div>
       )}
@@ -308,7 +333,21 @@ function Dock() {
       )}
       <div className="corefield">
         <ApprovalPop />
-        <Form onSent={() => { reveal(); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} fresh={fresh} onBadge={() => (shown ? reveal() : setOpen(!open))} />
+        {thread && (
+          <div className="corebar">
+            <NapLine />
+            <div className="th">
+              <span className="r">
+                <NapButton />
+                <CoreThinkToggle />
+                <button onClick={() => { if (wide) setOpen(false); openConversation({ kind: 'core' }); }} aria-label="Open in Chats" title="Open in Chats"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={13} /></button>
+                <button onClick={() => setOpen(false)} aria-label="Collapse conversation" title="Collapse"><Chevron /></button>
+                <ClearCore />
+              </span>
+            </div>
+          </div>
+        )}
+        <Form onSent={() => { reveal(); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} fresh={fresh} onBadge={() => (shown ? reveal() : setOpen(!thread))} />
       </div>
       </DropZone>
     </section>

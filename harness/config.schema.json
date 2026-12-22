@@ -138,7 +138,7 @@
         "think": { "type": "boolean", "default": false, "description": "Let Atlas reason before it answers and show the reasoning in the conversation. Slower, and it counts against the output." },
         "allow": {
           "type": "object",
-          "description": "How far Atlas may go with single actions: yes (always), ask (you are asked each time) or no (off). Without an entry it asks before it sets something going, and what belongs to you alone stays yours. Set in Settings > Atlas or with \"Always allow\" on a request.",
+          "description": "How far Atlas may go with single actions: yes (always), ask (you are asked each time) or no (off). Without an entry it asks before it sets something going, and what belongs to you alone it shows you each time with \"Allow once\" and \"Decline\" (no: not even that). Set in Settings > Atlas or with \"Always allow\" on a request.",
           "additionalProperties": { "enum": ["yes", "ask", "no"] }
         }
       },

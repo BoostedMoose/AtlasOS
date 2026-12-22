@@ -93,8 +93,8 @@ button.vital:hover .cap { color: var(--tx2); }
 
 /* legend */
 .legend { position: fixed; left: calc(16px + var(--colL) + 20px); bottom: 22px; z-index: 3; font-size: 11px; color: var(--tx2); display: grid; gap: 4px; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; }
-/* beside Atlas's field only where both have room */
-@media (max-width: 1640px) { .legend { bottom: 100px; } }
+/* beside Atlas's conversation only where both have room, else above the map */
+@media (max-width: 1640px) { .legend { bottom: auto; top: calc(var(--top) + 80px); } }
 .legend div { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .legend:not(:hover) > *:not(:first-child) { display: none; }
 .legend:hover { background: var(--glassHi); border-color: var(--l1); z-index: 8; }
