@@ -36,6 +36,7 @@
 .msg.act .ic.bad { color: var(--bad); }
 .msg.act .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg.act .tx b { color: var(--tealT); font-weight: 600; margin-right: 6px; }
+.msg.act.report .tx { font-weight: 600; }
 .msg.act button { font: 11px var(--mono); color: var(--tealT); }
 .msg.act button:hover { text-decoration: underline; }
 .typing { display: flex; align-items: center; gap: 6px; min-height: 22px; }

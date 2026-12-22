@@ -78,11 +78,26 @@ export function ActionRow({ m }: { m: CoreMessage }) {
   );
 }
 
+/** An agent Atlas sent has ended its turn. The line is AtlasOS's own; Atlas's summary follows it. */
+function ReportRow({ m }: { m: CoreMessage }) {
+  const { session, outcome } = m.report!;
+  const known = useAtlas((s) => !!s.sessions[session]);
+  const bad = outcome === 'failed' || outcome === 'stuck';
+  return (
+    <div className="msg act report" role="status" title={new Date(m.ts).toLocaleString()}>
+      <span className={cx('ic', bad && 'bad')}>{bad ? '✕' : outcome === 'question' ? '?' : '✓'}</span>
+      <span className="tx">{m.text}</span>
+      {known && <button onClick={() => openConversation({ kind: 'run', id: session })} title="Open what this agent did">open</button>}
+    </div>
+  );
+}
+
 const AVATAR = <svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg>;
 
 function Message({ m, think }: { m: CoreMessage; think: boolean }) {
   if (m.role === 'owner') return <div className="turn"><Attachments list={m.attachments} />{m.text && <><div className="msg me" title={new Date(m.ts).toLocaleString()}>{m.text}</div><div className="macts"><CopyAction text={m.text} /></div></>}</div>;
   if (m.role === 'action') return <ActionRow m={m} />;
+  if (m.report) return <ReportRow m={m} />;
   if (m.notice) return <div className="msg note" role="status">{m.text}</div>;
   return (
     <Answer name="Atlas" avatar={AVATAR} text={m.text} reasoning={m.reasoning} done={m.done} since={m.ts} thinking={wasThinking(m.id, m.done, think)}
@@ -221,7 +236,7 @@ function useCore() {
   const state = useAtlas((s) => s.coreState);
   const last = lastSaid(core);
   const waitingDots = state
-    ? answering && !writing(core) && (!!sentAt || state.queued > 0 || last?.role !== 'core')
+    ? answering && !writing(core) && (!!sentAt || state.queued > 0 || last?.role !== 'core' || !!last.report)
     : answering && !!sentAt && (!last || last.role === 'owner' || last.role === 'action' || last.ts < sentAt);
   useEffect(() => {
     if (sentAt && !answering) setSentAt(null);

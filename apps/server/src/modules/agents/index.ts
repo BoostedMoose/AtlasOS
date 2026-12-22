@@ -106,7 +106,7 @@ function create(ctx: ModuleContext) {
     if (!end) return;
     const ms = Date.now() - r.since;
     const said = { done: 'finished', failed: 'failed', stuck: 'cannot go on', question: 'asks you something' }[end.outcome];
-    store.emit('agent.turn', { thing: thingId(s), to: s.project, text: `${s.title}: ${said}`, data: { session: s.id, outcome: end.outcome, ms } });
+    store.emit('agent.turn', { thing: thingId(s), to: s.project, text: `${s.title}: ${said}`, data: { session: s.id, outcome: end.outcome, ms, turn: r.turn, ...(end.outcome === 'done' ? {} : { note: end.outcome === 'question' ? end.text : end.reason }) } });
     // whoever granted a quiet mandate presents the result
     if (ctx.use('policy')?.mandateOf(s.id)?.quiet) return;
     if (end.outcome === 'done') {

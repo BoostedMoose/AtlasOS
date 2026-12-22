@@ -1,7 +1,7 @@
 // Atlas: the resident agent. A standing conversation with the owner on the local model (or on Claude while
 // the local model cannot answer, when the settings allow it); its tools are the server's actions (audience
 // core), every call is shown as a CoreMessage and the map follows.
-import type { Attachment, AttentionItem, CoreMessage, Json } from '@atlas/protocol';
+import type { AtlasEvent, Attachment, AttentionItem, CoreMessage, Json } from '@atlas/protocol';
 import { compareAttention, isQuiet, needsYou } from '@atlas/protocol';
 import { ActionError } from '../../kernel/actions.ts';
 import { defineModule } from '../../kernel/module.ts';
@@ -13,6 +13,8 @@ import { claudeRefuses } from '../attachments/image.ts';
 import { IMAGE_TOKENS } from '../attachments/render.ts';
 import { createGuests } from './guests.ts';
 import { digest, guessLanguage, languageName, systemPrompt, viewLine, wantsWeb } from './prompt.ts';
+import { agentReport, REPORT_HEAD } from './report.ts';
+import type { AgentReport, Outcome } from './report.ts';
 import { estimateTokens, ownerWish, requestTool, toolFor, ToolNames, trimResult } from './tools.ts';
 
 /** model calls per owner message */
@@ -37,6 +39,8 @@ const FILE_CHARS: Record<Via, number> = { local: 13_000, claude: 40_000 };
 
 type Via = 'local' | 'claude';
 interface Turn { seq: number; msg: ChatMessage }
+/** what Atlas answers: the owner, or the report about an agent it sent */
+type Job = { owner: CoreMessage } | { report: AgentReport };
 interface Toolset { key: string; tools: ChatTool[]; names: ToolNames; knowledge: boolean; system: string; systemClaude: string; fixedTokens: number }
 /** why the local model cannot answer now */
 type LocalDown = { kind: 'missing' } | { kind: 'asleep'; by?: string } | { kind: 'gpu'; app: string } | { kind: 'off' } | { kind: 'down'; where: string; detail: string };
@@ -167,7 +171,7 @@ function createCore(ctx: ModuleContext) {
 
   function render(turns: Turn[]): string {
     return turns.map(({ msg }) => {
-      if (msg.role === 'user') return `Owner: ${msg.content}`;
+      if (msg.role === 'user') return msg.content.startsWith(REPORT_HEAD) ? msg.content.slice(0, 3000) : `Owner: ${msg.content}`;
       if (msg.role === 'tool') return `  result: ${msg.content.slice(0, 300)}`;
       const calls = (msg.tool_calls ?? []).map((c) => `  Atlas called ${c.function.name} ${c.function.arguments.slice(0, 200)}`);
       return [msg.content ? `Atlas: ${msg.content}` : '', ...calls].filter(Boolean).join('\n');
@@ -444,16 +448,30 @@ function createCore(ctx: ModuleContext) {
   /** what lay in front of the owner when they wrote a message, by message id, until it is answered */
   const views = new Map<string, string>();
 
-  async function run(owner: CoreMessage, gen: number) {
-    const text = owner.text;
+  /** the language the owner wrote in last, for a message they did not ask for in words */
+  function ownerLanguage() {
+    const r = db.get<{ json: string }>("SELECT json FROM core_messages WHERE json_extract(json, '$.role') = 'owner' ORDER BY ts DESC, rowid DESC LIMIT 1");
+    return r ? guessLanguage((JSON.parse(r.json) as CoreMessage).text) : undefined;
+  }
+
+  async function run(job: Job, gen: number) {
+    const report = 'report' in job ? job.report : undefined;
+    const owner = 'owner' in job ? job.owner : undefined;
+    const text = owner?.text ?? '';
     if (gen !== generation) return;
+    // from AtlasOS itself, whatever the model says or whether there is one
+    if (report) coreLine(report.line, { report: { session: report.session, outcome: report.outcome } });
     const lm = ctx.use('localModel');
     const abort = new AbortController();
     current = abort;
     const r = await route(lm);
     if (r.via === 'none' || !lm) {
       if (current === abort) current = undefined;
-      coreLine(r.via === 'none' ? r.text : unavailable(lm));
+      if (report) {
+        addTurn({ role: 'user', content: report.prompt });
+        addTurn({ role: 'assistant', content: report.plain });
+      }
+      coreLine(report ? report.plain : r.via === 'none' ? r.text : unavailable(lm));
       return;
     }
     if (gen !== generation || abort.signal.aborted) { if (current === abort) current = undefined; return; }
@@ -463,38 +481,41 @@ function createCore(ctx: ModuleContext) {
     const chat = onClaude ? lm.claudeChat!.bind(lm) : lm.chat.bind(lm);
     const started = Date.now();
     const out = writer(via);
+    let wrote = false;
     try {
       const ts = tools();
       const contextTokens = onClaude ? CLAUDE_CONTEXT_TOKENS : lm.info?.().contextTokens ?? ctx.config.value.providers.local.contextTokens;
-      let think = !!ctx.config.value.core.think;
+      let think = !report && !!ctx.config.value.core.think;
       // on Claude the room for reasoning is added by claudeChat
       const thinkRoom = think && !onClaude ? THINK_ROOM : 0;
       const budget = historyBudget(contextTokens, ts.fixedTokens, thinkRoom);
       // what is being read ahead is needed now: waiting for it is faster than reading it a second time beside it
       if (!onClaude && reading) await Promise.race([reading, new Promise<void>((r) => abort.signal.addEventListener('abort', () => r(), { once: true }))]);
       await compact(lm, budget, false, onClaude);
-      await refreshLists();
+      if (!report) await refreshLists();
       const sees = onClaude || localSees(lm);
-      const files = owner.attachments?.length
+      const files = owner?.attachments?.length
         ? ctx.use('attachments')?.render(owner.attachments, { maxChars: FILE_CHARS[via], images: sees, model: via === 'claude' ? 'Claude' : 'the local model' }) : undefined;
-      if (files && JSON.stringify(files.attachments) !== JSON.stringify(owner.attachments)) post({ ...owner, attachments: files.attachments });
+      if (owner && files && JSON.stringify(files.attachments) !== JSON.stringify(owner.attachments)) post({ ...owner, attachments: files.attachments });
       const said = [text || '(no text, only the attached files)', files?.text].filter(Boolean).join('\n\n');
       const pictures = files?.images.length ? { images: files.images } : {};
-      const userSeq = addTurn({ role: 'user', content: files ? said : text, ...pictures });
-      const view = views.get(owner.id);
-      const live = [buildDigest(), news()].filter(Boolean).join('\n\n');
-      const lang = guessLanguage(text);
+      const userSeq = addTurn({ role: 'user', content: report ? report.prompt : files ? said : text, ...pictures });
+      const view = owner && views.get(owner.id);
+      const live = report ? '' : [buildDigest(), news()].filter(Boolean).join('\n\n');
+      const lang = report ? ownerLanguage() : guessLanguage(text);
       // said again right at the question: far above, in the system prompt, a local model overlooks it
       const hint = ts.names.tool('web.search') && wantsWeb(text) ? '\n(If this is about the world outside this computer, call web_search before you answer. Do not answer from memory.)' : '';
       const replyIn = lang ? ` — reply in ${languageName(lang)}` : '';
       const done = new Map<string, string>();
       let retried = false;
 
-      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${view ? `\n(${view})` : ''}${hint}`, ...pictures } });
+      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: report ? `${report.prompt}${lang ? ` Reply in ${languageName(lang)}.` : ''}` : `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${view ? `\n(${view})` : ''}${hint}`, ...pictures } });
 
       for (let step = 0; ; step++) {
         if (abort.signal.aborted) break;
-        const last = step >= MAX_STEPS;
+        // a report is told, not acted on: the agent's words must not set anything going. The tools stay in the request
+        // only because the model has them read already; one call too many is answered with a no.
+        const last = step >= (report ? 1 : MAX_STEPS);
         let res: ChatResult;
         try {
           const msgs = messages();
@@ -527,6 +548,7 @@ function createCore(ctx: ModuleContext) {
         const calls = last ? [] : res.toolCalls;
         const content = res.content + (res.finishReason === 'length' && !calls.length ? ' …' : '');
         out.finish(content);
+        if (content.trim()) wrote = true;
         const assistant: ChatMessage = { role: 'assistant', content: res.content };
         if (calls.length) {
           assistant.tool_calls = calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: JSON.stringify(c.arguments) } }));
@@ -536,6 +558,10 @@ function createCore(ctx: ModuleContext) {
           for (const call of calls) {
             if (abort.signal.aborted) {
               results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'Stopped by the owner before it ran.' }) });
+              continue;
+            }
+            if (report) {
+              results.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'No tools while you report on an agent. Write the report to the owner now.' }) });
               continue;
             }
             // what is the owner's alone comes through one tool, or by its own name; from here on it is the action itself
@@ -558,7 +584,7 @@ function createCore(ctx: ModuleContext) {
               store.core(early ? { ...msg, action: { ...msg.action!, opened: early } } : msg);
               const halt = () => { void ctx.actions.call('chat.stop', { chat: call.arguments.chat ?? '' }, { kind: 'core' }).catch(() => {}); };
               if (action === 'chat.send') abort.signal.addEventListener('abort', halt, { once: true });
-              const r = await execute(action, call.arguments, calls.some((c) => /^web[_.]/.test(c.name)));
+              const r = await sending(action, call.arguments, () => execute(action, call.arguments, calls.some((c) => /^web[_.]/.test(c.name))));
               abort.signal.removeEventListener('abort', halt);
               const opened = r.ok ? openedBy(action, call.arguments, r.result) : undefined;
               post({ ...msg, done: true, action: { ...msg.action!, ok: r.ok, ...(opened ? { opened } : {}) }, text: r.ok ? msg.text : `${msg.text} — ${r.error}` });
@@ -576,12 +602,17 @@ function createCore(ctx: ModuleContext) {
         }
         if (!calls.length) break;
       }
-      ctx.log.info(`answered in ${((Date.now() - started) / 1000).toFixed(1)} s (${via})`);
+      if (report && !wrote && !abort.signal.aborted) coreLine(report.plain, { via });
+      ctx.log.info(`${report ? `reported on ${report.session}` : 'answered'} in ${((Date.now() - started) / 1000).toFixed(1)} s (${via})`);
     } catch (e) {
       const err = e as Error & { code?: string };
       if (err.code === 'aborted' || abort.signal.aborted) {
         out.finish();
         coreLine(say('Angehalten.', 'Stopped.'), { via });
+      } else if (report) {
+        out.finish();
+        ctx.log.warn('report not summed up:', err.message);
+        coreLine(report.plain, { via });
       } else if (onClaude && err.code === 'offline' && !lm.available()) {
         out.finish();
         coreLine(unavailable(lm, { offline: true }), { via });
@@ -608,7 +639,7 @@ function createCore(ctx: ModuleContext) {
   const busy = () => running || queued > 0;
   const tell = () => store.setCoreState({ busy: busy(), queued });
 
-  function enqueue(owner: CoreMessage) {
+  function enqueue(job: Job) {
     const gen = generation;
     queued++;
     tell();
@@ -617,9 +648,10 @@ function createCore(ctx: ModuleContext) {
       running = true;
       tell();
       try {
-        await run(owner, gen);
+        // stopping an answer does not take back that an agent is done
+        await run(job, 'report' in job ? generation : gen);
       } finally {
-        views.delete(owner.id);
+        if ('owner' in job) views.delete(job.owner.id);
         running = false;
         tell();
         if (!busy()) { release(); readAhead(timing.aheadMs); }
@@ -631,6 +663,55 @@ function createCore(ctx: ModuleContext) {
     generation++;
     current?.abort();
   }
+
+  // ── agents Atlas sent: when one ends its turn, Atlas reports to the owner ──
+
+  /** runs Atlas gave a task in this conversation; true until the end of the first turn was reported */
+  const sent = new Map<string, boolean>();
+  /** runs whose last turn Atlas reports, so their question or failure is not announced a second time */
+  const reported = new Set<string>();
+  /** ends of turns while Atlas's call is still on its way back: the agent may be faster */
+  let calling = 0;
+  const early = new Map<string, AtlasEvent>();
+
+  function tellOf(ev: AtlasEvent) {
+    const id = String(ev.data?.session ?? '');
+    const s = store.sessions.get(id);
+    if (!s) return;
+    const items = store.items(id);
+    const turn = Number(ev.data?.turn) || items.reduce((m, i) => Math.max(m, i.turn), 0);
+    const own = items.filter((i) => i.turn === turn);
+    const first = sent.get(id) === true;
+    // the owner went on with the agent themselves: they are there to read it
+    if (!first && !own.some((i) => i.type === 'user' && i.from === 'core')) { reported.delete(id); return; }
+    sent.set(id, false);
+    reported.add(id);
+    const copy = !!ctx.use('policy')?.mandateOf(id)?.quiet;
+    enqueue({ report: agentReport(s, own, { outcome: String(ev.data?.outcome) as Outcome, ms: Number(ev.data?.ms) || 0, note: typeof ev.data?.note === 'string' ? ev.data.note : undefined }, { de: german(), project: s.project ? store.things.get(s.project)?.name : undefined, copy }) });
+  }
+  store.on('agent.turn', (ev) => {
+    const id = String(ev.data?.session ?? '');
+    if (sent.has(id)) tellOf(ev);
+    else if (calling) early.set(id, ev);
+  });
+  /** A call of Atlas that gives an agent a task: its end is reported. */
+  async function sending<T extends { ok: boolean; result?: Json }>(action: string, args: Record<string, Json>, call: () => Promise<T>): Promise<T> {
+    if (action !== 'agent.dispatch' && action !== 'agent.send') return call();
+    calling++;
+    try {
+      const r = await call();
+      const id = r.ok ? openedBy(action, args, r.result)?.session : undefined;
+      if (id) {
+        if (!sent.has(id)) sent.set(id, action === 'agent.dispatch');
+        const ev = early.get(id);
+        if (ev) tellOf(ev);
+      }
+      return r;
+    } finally {
+      if (!--calling) early.clear();
+    }
+  }
+  store.onSessionGone((id: string) => { sent.delete(id); reported.delete(id); });
 
   // ── proactive: one quiet notice when something new needs the owner, never in the middle of an answer ──
 
@@ -649,6 +730,8 @@ function createCore(ctx: ModuleContext) {
     const id = ev.data?.id;
     const kind = String(ev.data?.kind ?? '');
     if (typeof id !== 'string' || announced.has(id) || !ATTENTION_LABEL[kind] || (kind === 'notice' && ev.data?.level !== 1)) return;
+    const item = store.attention.get(id);
+    if (item?.session && reported.has(item.session) && item.key === `agent-turn:${item.session}`) return;
     announced.add(id);
     if (announced.size > 500) announced.delete(announced.values().next().value!);
     pending.push(id);
@@ -737,7 +820,7 @@ function createCore(ctx: ModuleContext) {
       const owner: CoreMessage = { id: newId('cm'), role: 'owner', text, ...(files.length ? { attachments: files } : {}), ts: Date.now(), done: true };
       if (view) views.set(owner.id, view);
       post(owner);
-      enqueue(owner);
+      enqueue({ owner });
       return owner.id;
     },
     stop,

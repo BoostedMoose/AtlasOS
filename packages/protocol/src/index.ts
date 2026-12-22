@@ -522,6 +522,8 @@ export interface CoreMessage {
   via?: 'local' | 'claude';
   /** a quiet status line from Atlas (e.g. that it now runs on Claude, or what is new for the owner), not an answer */
   notice?: boolean;
+  /** an agent Atlas sent has ended its turn: a line from AtlasOS itself, before Atlas sums it up */
+  report?: { session: string; outcome: 'done' | 'question' | 'failed' | 'stuck' };
 }
 
 /** Whether Atlas is answering: a turn runs, or messages wait for one. */
