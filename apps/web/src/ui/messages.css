@@ -1,4 +1,4 @@
-/* Conversations: reasoning, answers and their actions, the text field, the model picker. Used by Core, chats and runs. */
+/* Conversations: reasoning, answers and their actions, the text field, the model picker. Used by Atlas, chats and runs. */
 .reason, .subag { border-left: 2px solid var(--l2); margin: 0 0 6px; min-width: 0; }
 .reason.live { border-left-color: var(--tealL); }
 .rh { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 26px; padding: 0 8px; border-radius: 0 8px 8px 0; color: var(--mu); font-size: 12px; }

@@ -29,10 +29,10 @@ export const GROUPS: { title?: string; pages: PageDef[] }[] = [
   {
     title: 'AI',
     pages: [
-      { id: 'core', title: 'Core', hint: 'Where it runs, language, what it may do', component: CorePage },
+      { id: 'core', title: 'Atlas', hint: 'Where it runs, language, what it may do', component: CorePage },
       { id: 'models', title: 'Models', hint: 'Claude, Codex and the local model', component: ModelsPage },
       { id: 'agents', title: 'Agents & chats', hint: 'What opens and unfolds on its own', component: AgentsPage },
-      { id: 'connections', title: 'Connections', hint: 'Services that use Core, and services Core uses', component: ConnectionsPage },
+      { id: 'connections', title: 'Connections', hint: 'Services that use Atlas, and services Atlas uses', component: ConnectionsPage },
       { id: 'rules', title: 'Rules', hint: 'What agents may and may not do', component: RulesPage },
     ],
   },
@@ -59,7 +59,7 @@ export const PAGES: PageDef[] = GROUPS.flatMap((g) => g.pages);
 
 const titleOf = (id: PageId) => PAGES.find((p) => p.id === id)?.title ?? '';
 const groupOf = (id: PageId) => GROUPS.find((g) => g.pages.some((p) => p.id === id))?.title;
-/** "AI › Core", for a search result */
+/** "AI › Atlas", for a search result */
 const trail = (id: PageId) => [groupOf(id), titleOf(id)].filter(Boolean).join(' › ');
 
 /** Scroll to the card the search asked for and mark it for a moment. Cards may arrive after their data. */
@@ -218,7 +218,7 @@ export function Settings() {
               </div>
             ))}
           </nav>
-          <div ref={scroller} className={cx('min-h-0 flex-1 overflow-y-auto px-4 pt-3 @3xl:block @3xl:px-6 @3xl:pt-5', page ? 'block' : 'hidden')}>
+          <div ref={scroller} className={cx('popspace min-h-0 flex-1 overflow-y-auto px-4 pt-3 @3xl:block @3xl:px-6 @3xl:pt-5', page ? 'block' : 'hidden')}>
             <div className="max-w-[760px]">
               <Body key={current.id} />
             </div>

@@ -1,5 +1,5 @@
-// A new agent, or a chat Core started, is shown as soon as it appears (preference "followNewAgents"), unless the owner
-// is writing somewhere the switch would take the text away from, or Core is still answering. Then, and with the preference
+// A new agent, or a chat Atlas started, is shown as soon as it appears (preference "followNewAgents"), unless the owner
+// is writing somewhere the switch would take the text away from, or Atlas is still answering. Then, and with the preference
 // off, a note offers it.
 import { useEffect } from 'react';
 import { usePrefs } from '../prefs.ts';
@@ -21,7 +21,7 @@ function ownerIsWriting(): boolean {
   return [...document.querySelectorAll<HTMLTextAreaElement>('.side textarea, .sheetbody textarea')].some((t) => !t.closest('.composer') && t.value.trim() !== '');
 }
 
-/** Core is still answering: switching now would take its thread away mid-answer */
+/** Atlas is still answering: switching now would take its thread away mid-answer */
 function coreAnswering(): boolean {
   const s = useAtlas.getState();
   return s.coreState ? s.coreState.busy : s.core.some((m) => m.role === 'core' && !m.done);
@@ -37,10 +37,10 @@ export function useFollow() {
     const offs = [
       onNewSession(async (s) => {
         if (!s.controllable || !isLive(s) || (await startedHere(s.id))) return;
-        show({ kind: 'run', id: s.id }, s.startedBy === 'core' ? 'Core started an agent' : 'Agent started', s.title || sessionName(s));
+        show({ kind: 'run', id: s.id }, s.startedBy === 'core' ? 'Atlas started an agent' : 'Agent started', s.title || sessionName(s));
       }),
       onNewChat((c) => {
-        if (c.startedBy === 'core') show({ kind: 'chat', id: c.id }, 'Core started a chat', c.title);
+        if (c.startedBy === 'core') show({ kind: 'chat', id: c.id }, 'Atlas started a chat', c.title);
       }),
     ];
     return () => { for (const off of offs) off(); };

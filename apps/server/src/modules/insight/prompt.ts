@@ -19,7 +19,7 @@ export interface ProjectInput {
   inside: Record<string, string[]>;
   readme: string;
   briefing: string;
-  /** relations Atlas already knows, as "depends on x" */
+  /** relations AtlasOS already knows, as "depends on x" */
   known: string[];
   /** the owner already declared areas in .atlas/atlas.json */
   declaredAreas: boolean;

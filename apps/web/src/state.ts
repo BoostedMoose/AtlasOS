@@ -1,5 +1,5 @@
 // Client state and the connection to the server. Everything the UI does goes through act(name, params):
-// the same actions Core uses. Live data arrives over one WebSocket and lands in this store.
+// the same actions Atlas uses. Live data arrives over one WebSocket and lands in this store.
 import { create } from 'zustand';
 import type {
   ActionInfo, AtlasEvent, AttentionItem, Chat, ChatEntry, ClientMessage, CoreMessage, CoreState, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, ServiceEntry, ServiceTalk, Session, Thing, UiCommand,
@@ -26,9 +26,9 @@ export interface AtlasState {
   events: AtlasEvent[];
   actions: ActionInfo[];
   core: CoreMessage[];
-  /** whether Core is answering, as the server says; null: an older server that does not say */
+  /** whether Atlas is answering, as the server says; null: an older server that does not say */
   coreState: CoreState | null;
-  /** conversations with single models, the owner's and Core's */
+  /** conversations with single models, the owner's and Atlas's */
   chats: Record<string, Chat>;
   /** entries per chat; a chat is absent until its history was asked for or something arrived */
   chatEntries: Record<string, ChatEntry[]>;
@@ -102,11 +102,11 @@ const upsert = <T extends { id: string }>(list: T[], x: T): T[] => {
   return i >= 0 ? list.map((y, n) => (n === i ? x : y)) : [...list, x];
 };
 
-// ── UI commands from the server (Core focusing the map, opening an app) ──
+// ── UI commands from the server (Atlas focusing the map, opening an app) ──
 
 type UiListener = (command: UiCommand) => void;
 const uiListeners = new Set<UiListener>();
-/** The map and the shell subscribe here to follow what Core does. */
+/** The map and the shell subscribe here to follow what Atlas does. */
 export function onUi(fn: UiListener) {
   uiListeners.add(fn);
   return () => { uiListeners.delete(fn); };

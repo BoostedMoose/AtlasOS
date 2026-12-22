@@ -1,5 +1,5 @@
-// What connected services said and got, for the owner to read. Apart from the owner's conversation with Core in every
-// way: own tables, and nothing here is ever given to Core as history, summary or memory.
+// What connected services said and got, for the owner to read. Apart from the owner's conversation with Atlas in every
+// way: own tables, and nothing here is ever given to Atlas as history, summary or memory.
 import { createHash } from 'node:crypto';
 import type { Json, ServerMessage, ServiceEntry, ServiceLevel, ServiceTalk } from '@atlas/protocol';
 import type { Db } from '../../kernel/db.ts';

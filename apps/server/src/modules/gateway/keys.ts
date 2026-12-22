@@ -20,7 +20,7 @@ export interface KeySettings {
   actions: string[];
   /** project ids; empty: all */
   projects: string[];
-  /** the plain local model, without Core and its rules; off unless the owner allows it for this key */
+  /** the plain local model, without Atlas and its rules; off unless the owner allows it for this key */
   local: boolean;
   /** models that count against a subscription; off unless the owner allows them for this key */
   claude: boolean;

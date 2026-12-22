@@ -134,6 +134,7 @@ export default defineModule({
 
     ctx.action({
       name: 'briefing.set',
+      asks: true,
       description: 'Write one briefing section of a project (Markdown). An empty text removes the section. Sections have a size limit.',
       params: {
         type: 'object',
@@ -195,6 +196,7 @@ export default defineModule({
 
     ctx.action({
       name: 'sheet.put',
+      asks: true,
       description: 'Publish or replace a sheet in a project: { id?, template, title, thing?, content }. Content follows the template schema in harness/sheets/.',
       params: {
         type: 'object',

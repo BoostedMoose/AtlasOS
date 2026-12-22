@@ -1,4 +1,4 @@
-// Apps: hosted apps Atlas starts, stops and opens. Detect finds the usual ones; Test checks the address.
+// Apps: hosted apps AtlasOS starts, stops and opens. Detect finds the usual ones; Test checks the address.
 import { useMemo, useState } from 'react';
 import { useAtlas } from '../../../state.ts';
 import { NONE, saveSection, slugFor, useAction, useSaving, useSettings } from '../model.ts';
@@ -47,7 +47,7 @@ export function AppsPage() {
   return (
     <Page
       title="Apps"
-      intro="Self-hosted apps you start, stop and open from Atlas. An app without a start command is only opened."
+      intro="Self-hosted apps you start, stop and open from AtlasOS. An app without a start command is only opened."
       right={editing !== 'new' && <Button kind="pri" onClick={() => { setSeed(null); setEditing('new'); }}>Add app</Button>}
     >
       {editing === 'new' && (
@@ -151,16 +151,16 @@ function AppEditor({ initial, seed, apps, onSave, onCancel, onRemove, saving }: 
           )}
           <Button kind="ghost" onClick={onCancel}>Cancel</Button>
           <SaveText saving={saving} />
-          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove this app from Atlas?" onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
+          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove this app from AtlasOS?" onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
         </>
       )}
     >
       <Field label="Name"><TextInput value={a.name} onChange={(v) => set('name', v)} placeholder="e.g. ComfyUI" /></Field>
-      <Field label="Address" help="Where it opens. Atlas also checks here whether it is up.">
+      <Field label="Address" help="Where it opens. AtlasOS also checks here whether it is up.">
         <TextInput value={a.url} onChange={(v) => set('url', v)} mono placeholder="http://127.0.0.1:8188" inputMode="url" />
       </Field>
       {(test.result || test.error) && <Outcome ok={test.error ? false : test.result?.ok}>{testText(test.result, test.error)}</Outcome>}
-      <Field label="Start command" help="Leave empty for an app that is only opened, not started by Atlas.">
+      <Field label="Start command" help="Leave empty for an app that is only opened, not started by AtlasOS.">
         <TextInput value={a.start} onChange={(v) => set('start', v)} mono placeholder="e.g. run_nvidia_gpu.bat" />
       </Field>
       {a.start?.trim() && (
@@ -169,10 +169,10 @@ function AppEditor({ initial, seed, apps, onSave, onCancel, onRemove, saving }: 
         </Field>
       )}
       <Switch checked={!!a.gpu} onChange={(v) => set('gpu', v)} label="Uses the GPU exclusively"
-        help="Atlas does not run it together with the local model: starting one asks to stop the other." />
+        help="AtlasOS does not run it together with the local model: starting one asks to stop the other." />
       {a.start?.trim() && (
         <Switch checked={a.keepRunning !== false} onChange={(v) => set('keepRunning', v)} label="Keeps running when AtlasOS stops"
-          help="Off: Atlas ends the app when AtlasOS itself is stopped." />
+          help="Off: AtlasOS ends the app when AtlasOS itself is stopped." />
       )}
       {machines.length > 0 && (
         <Field label="Machine">
@@ -183,7 +183,7 @@ function AppEditor({ initial, seed, apps, onSave, onCancel, onRemove, saving }: 
         <button type="button" onClick={() => setMore(true)} className="cursor-pointer self-start text-[12px] font-semibold text-teal hover:underline">More: stop command, health check, project</button>
       ) : (
         <>
-          <Field label="Stop command" help="Leave empty to end the process Atlas started.">
+          <Field label="Stop command" help="Leave empty to end the process AtlasOS started.">
             <TextInput value={a.stop} onChange={(v) => set('stop', v)} mono />
           </Field>
           <Field label="Health path" help="Added to the address to check that the app is up. Empty means the address itself.">

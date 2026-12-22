@@ -57,7 +57,7 @@ export const openRun = (session: string) => openConversation({ kind: 'run', id: 
 export const isLive = (s: Pick<Session, 'state'>) => s.state === 'starting' || s.state === 'running' || s.state === 'waiting';
 
 /** Who started or wrote something, as the owner reads it. Undefined on older records: say nothing rather than guess. */
-export const authorName = (by: Author | undefined): string | undefined => (by === 'owner' ? 'You' : by === 'core' ? 'Core' : by === 'system' ? 'AtlasOS' : undefined);
+export const authorName = (by: Author | undefined): string | undefined => (by === 'owner' ? 'You' : by === 'core' ? 'Atlas' : by === 'system' ? 'AtlasOS' : undefined);
 
 /** What the key of a connected service allows, in the words of the settings. */
 export const LEVEL_NAMES: Record<ServiceLevel, string> = { talk: 'Only talk', read: 'Also look things up', act: 'Also do things' };
@@ -68,7 +68,7 @@ export const modelFileName = (m: string) => (/[\\/]/.test(m) ? m.split(/[\\/]/).
 /** "claude-opus-5-5" is said as "opus-5-5" next to the provider's name. */
 export const shortModel = (m: string | undefined) => (m ? modelFileName(m).replace(/^claude-/, '') : m);
 
-/** The run or chat an action of Core's opened or was about. Only what the message itself names: a wrong link is worse than none. */
+/** The run or chat an action of Atlas's opened or was about. Only what the message itself names: a wrong link is worse than none. */
 export function actionTarget(m: CoreMessage, sessions: Record<string, Session>, chats: Record<string, Chat>): Conversation | null {
   const { opened, params } = m.action ?? {};
   if (opened?.session) return { kind: 'run', id: opened.session };

@@ -98,14 +98,14 @@ export function AtlasMap() {
   }, []);
 
   return (
-    <div className="map" aria-label="Atlas map">
+    <div className="map" aria-label="Map">
       {status !== 'ready' && (
         <>
           <div className="ph0" />
           <div className="ph0msg">{status === 'loading' ? '' : status === 'failed' ? 'The map could not start. The panels work without it.' : 'The map renderer is not built yet.'}</div>
         </>
       )}
-      <canvas ref={canvas} aria-label="Atlas: projects, agents, apps and links. Drag to orbit, wheel to zoom, click to select, Esc to go back." />
+      <canvas ref={canvas} aria-label="Map: projects, agents, apps and links. Drag to orbit, wheel to zoom, click to select, Esc to go back." />
       <div ref={labels} className="labels" />
       <div className="vig" />
       {status === 'ready' && <MapTrail />}

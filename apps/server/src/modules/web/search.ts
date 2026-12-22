@@ -30,7 +30,7 @@ export async function duckduckgo(query: string, language: string, when?: When): 
   const page = await getPage(`https://html.duckduckgo.com/html/?${q}`, { 'Accept-Language': `${language},en;q=0.7` });
   const hits = parseDuck(page.body);
   if (hits.length) return hits;
-  if (page.status !== 200 || /anomaly|challenge-form/i.test(page.body)) throw new ActionError('DuckDuckGo refuses automatic searches at the moment. Try again in a few minutes; a SearXNG of your own (Settings → Core) has no such limit.');
+  if (page.status !== 200 || /anomaly|challenge-form/i.test(page.body)) throw new ActionError('DuckDuckGo refuses automatic searches at the moment. Try again in a few minutes; a SearXNG of your own (Settings → Atlas) has no such limit.');
   if (!/no-results|No results|result--no-result/i.test(page.body)) throw new ActionError('DuckDuckGo answered with a page AtlasOS does not understand.');
   return [];
 }
@@ -38,7 +38,7 @@ export async function duckduckgo(query: string, language: string, when?: When): 
 /** The owner entered this address, so it may lie in the home network; it is not followed anywhere else. */
 export async function searxng(base: string, query: string, language: string, when?: When): Promise<Hit[]> {
   let u: URL;
-  try { u = new URL(`${base.replace(/\/+$/, '')}/search`); } catch { throw new ActionError('The address of SearXNG in Settings → Core is not valid.'); }
+  try { u = new URL(`${base.replace(/\/+$/, '')}/search`); } catch { throw new ActionError('The address of SearXNG in Settings → Atlas is not valid.'); }
   u.search = String(new URLSearchParams({ q: query, format: 'json', language, ...(when ? { time_range: when } : {}) }));
   let res: Response;
   try { res = await fetch(u, { redirect: 'error', signal: AbortSignal.timeout(15_000) }); } catch { throw new ActionError(`SearXNG at ${u.host} does not answer.`); }

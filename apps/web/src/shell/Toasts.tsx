@@ -4,6 +4,7 @@ import type { AtlasEvent, UiCommand } from '@atlas/protocol';
 import { isQuiet, levelOf } from '@atlas/protocol';
 import { onEvent, onUi, TOAST_MS, useAtlas } from '../state.ts';
 import { Btn, CloseIcon, Dot, go, openPanel, reachable } from '../ui/index.tsx';
+import { isCovered } from '../ui/approval.tsx';
 import { KIND_LABEL, openAttention } from '../ui/attention.ts';
 import { openRun } from '../ui/talk.ts';
 
@@ -33,7 +34,7 @@ function fromEvent(e: AtlasEvent): Parameters<typeof notify>[0] | null {
         : { t1: 'Needs you', t2: e.text, tone: 'warn', action };
     }
     case 'agent.started': {
-      // agents started from here or by Core are announced by follow.ts, which may open them right away
+      // agents started from here or by Atlas are announced by follow.ts, which may open them right away
       if (session && useAtlas.getState().sessions[session]?.controllable) return null;
       return { t1: 'Agent started', t2: e.text ?? name(e.thing), tone: 'ok', action: session ? { label: 'Watch', run: () => openRun(session) } : undefined };
     }
@@ -76,12 +77,18 @@ export function Toasts({ events = true }: { events?: boolean }) {
       if (n.ttl) setTimeout(() => setNotes((list) => list.filter((x) => x.id !== n.id)), n.ttl);
     };
     listeners.add(add);
-    const offEvent = events ? onEvent((e) => { const n = fromEvent(e); if (n) notify(n); }) : () => {};
+    const offEvent = events ? onEvent((e) => {
+      const n = fromEvent(e);
+      if (!n) return;
+      if (e.type !== 'attention.added') return notify(n);
+      // an approval that pops up above a text field needs no toast; give it the moment to do so
+      setTimeout(() => { if (!isCovered(String(e.data?.id))) notify(n); }, 300);
+    }) : () => {};
     const offUi = onUi((c: UiCommand) => {
       if (c.c !== 'open') return;
       const url = reachable(c.url);
       const win = window.open(url, '_blank');
-      if (!win) notify({ t1: 'Core wants to open a page', t2: url, tone: 'teal', ttl: 15000, action: { label: 'Open', run: () => window.open(url, '_blank') } });
+      if (!win) notify({ t1: 'Atlas wants to open a page', t2: url, tone: 'teal', ttl: 15000, action: { label: 'Open', run: () => window.open(url, '_blank') } });
     });
     return () => { listeners.delete(add); offEvent(); offUi(); };
   }, [events]);

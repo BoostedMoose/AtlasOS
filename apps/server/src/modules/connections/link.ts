@@ -63,7 +63,7 @@ export class Link {
     if (conn.kind === 'http') this.state = 'on';
   }
 
-  /** An error in words for the owner and for Core. */
+  /** An error in words for the owner and for Atlas. */
   private words(e: unknown): string {
     const err = e as Error & { cause?: { code?: string; message?: string }; code?: unknown };
     if (e instanceof ActionError) return e.message;
@@ -120,7 +120,7 @@ export class Link {
         this.client = undefined;
         if (this.closed) return;
         this.state = this.conn.kind === 'command' ? 'failed' : 'idle';
-        this.reason = this.conn.kind === 'command' ? `The program ended${this.lastWords()}. It is started again when Core needs it.` : undefined;
+        this.reason = this.conn.kind === 'command' ? `The program ended${this.lastWords()}. It is started again when Atlas needs it.` : undefined;
         this.changed();
       };
       client.setNotificationHandler(ToolListChangedNotificationSchema, () => { void this.relist(client); });

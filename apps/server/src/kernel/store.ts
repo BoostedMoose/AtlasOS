@@ -1,5 +1,5 @@
 // The one model: things, relations, events, sessions, attention, limits, stats.
-// Modules write into it; the browser, the panels and Core read it. Every change is broadcast.
+// Modules write into it; the browser, the panels and Atlas read it. Every change is broadcast.
 import { randomUUID } from 'node:crypto';
 import type {
   AtlasEvent, AttentionItem, Chat, ChatEntry, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, Session, Thing, UiCommand, CoreMessage, CoreState,
@@ -20,7 +20,7 @@ export class Store {
   attention = new Map<string, AttentionItem>();
   limits: LimitGauge[] = [];
   stats = new Map<string, MachineStats>();
-  /** whether Core is answering; in the snapshot, so a browser that connects mid-answer knows */
+  /** whether Atlas is answering; in the snapshot, so a browser that connects mid-answer knows */
   coreState: CoreState = { busy: false, queued: 0 };
   private db: Db;
   private out: Broadcast = () => {};
@@ -318,7 +318,7 @@ export class Store {
     this.out({ t: 'core', message });
   }
 
-  /** Core started or ended a turn, or its queue changed; sent only on a change */
+  /** Atlas started or ended a turn, or its queue changed; sent only on a change */
   setCoreState(state: CoreState) {
     if (state.busy === this.coreState.busy && state.queued === this.coreState.queued) return;
     this.coreState = { ...state };

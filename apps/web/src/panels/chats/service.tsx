@@ -1,4 +1,4 @@
-// What a connected service and Core (or a model) said to each other. The owner reads along and can stop an answer;
+// What a connected service and Atlas (or a model) said to each other. The owner reads along and can stop an answer;
 // writing is between the service and the model.
 import { useEffect, useState } from 'react';
 import type { CoreMessage, ServiceEntry } from '@atlas/protocol';
@@ -56,7 +56,7 @@ export function ServiceView({ id }: { id: string }) {
   const { end, away, jump } = useStickToEnd(entries);
   if (!t) return <><Head title="Service" /><div className="convscroll"><div className="convcol"><Empty>This conversation is not kept (any more).</Empty></div></div></>;
   const core = t.model === 'core';
-  const who = core ? 'Core' : PROVIDER_NAMES[t.model ?? ''] ?? t.model ?? 'The model';
+  const who = core ? 'Atlas' : PROVIDER_NAMES[t.model ?? ''] ?? t.model ?? 'The model';
   const mark = core ? <CoreMark /> : t.via === 'mcp' ? undefined : <ProviderMark provider={t.model ?? 'local'} />;
   const last = entries.at(-1);
   return (
@@ -92,7 +92,7 @@ export function ServiceView({ id }: { id: string }) {
           </div>
           <div className="runbar">
             {away && <JumpToEnd onClick={jump} writing={!!t.running} />}
-            <div className="chint">Between {t.name} and {who}, for you to read. {core ? 'Core does not know about it when it talks to you.' : ''}</div>
+            <div className="chint">Between {t.name} and {who}, for you to read. {core ? 'Atlas does not know about it when it talks to you.' : ''}</div>
           </div>
         </div>
       </div>

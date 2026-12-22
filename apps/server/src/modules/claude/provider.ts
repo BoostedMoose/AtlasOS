@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { CanUseTool, EffortLevel, HookCallback, ModelUsage, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Item, Json, Session } from '@atlas/protocol';
 import type { ConfigStore } from '../../kernel/config.ts';
+import { withNode } from '../../kernel/nodepath.ts';
 import type { Log } from '../../kernel/module.ts';
 import type { Attachments, ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
 import { imagesIn, showImages } from '../attachments/seen.ts';
@@ -38,7 +39,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): Record<string, 
   }
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'atlasos/0.1';
   env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS = '1';
-  return env;
+  return withNode(env);
 }
 
 /** Reasoning with a readable summary: current models send empty thinking blocks unless one is asked for, and the

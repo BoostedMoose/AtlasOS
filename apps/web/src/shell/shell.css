@@ -77,7 +77,7 @@ button.vital:hover .cap { color: var(--tx2); }
 .toast .acts { flex-wrap: nowrap; }
 @keyframes tin { from { opacity: 0; transform: translateY(-10px); } }
 
-/* a workspace over the map (Chats): from the rail to the right edge; Core's field stays below it, under the conversation */
+/* a workspace over the map (Chats): from the rail to the right edge; Atlas's field stays below it, under the conversation */
 .pbody.fill { overflow: hidden; }
 .wide .side { left: calc(16px + var(--colL) + 10px); right: 16px; width: auto; bottom: 78px; }
 .wide:not(:has(.coredock)) .side { bottom: 16px; }
@@ -93,7 +93,7 @@ button.vital:hover .cap { color: var(--tx2); }
 
 /* legend */
 .legend { position: fixed; left: calc(16px + var(--colL) + 20px); bottom: 22px; z-index: 3; font-size: 11px; color: var(--tx2); display: grid; gap: 4px; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; }
-/* beside Core's field only where both have room */
+/* beside Atlas's field only where both have room */
 @media (max-width: 1640px) { .legend { bottom: 100px; } }
 .legend div { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .legend:not(:hover) > *:not(:first-child) { display: none; }
@@ -166,6 +166,12 @@ button.vital:hover .cap { color: var(--tx2); }
 .sheetbody > .panel .pbody { overflow: visible; }
 .sheetbody .card1 { background: var(--c1); border: 1px solid var(--l1); border-radius: 14px; overflow: hidden; }
 .sheetin { flex: none; padding: 4px 10px 10px; }
+/* the sheet clips what stands above it, so here the approval takes its own room */
+.sheetin .popwrap { position: static; margin-bottom: 8px; }
+.phone .appr { height: 124px; }
+.phone .appr.pop { height: 146px; }
+.phone .appr.open, .phone .appr.pop.open { height: auto; }
+.phone .cx:has(> .runbar .popwrap) > .steps { padding-bottom: 154px; }
 .phone .btn, .phone .btn.sm { height: 44px; padding: 0 14px; }
 .phone .ib { width: 44px; height: 44px; }
 .phone .row, .phone .prow, .phone .plrow, .phone .drow, .phone .sr, .phone .logrow { min-height: 44px; }

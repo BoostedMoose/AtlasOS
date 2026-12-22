@@ -1,4 +1,4 @@
-// The Atlas renderer: the approved mock's hand-rolled perspective on a 2D canvas, painter-sorted, drawing the
+// The map renderer: the approved mock's hand-rolled perspective on a 2D canvas, painter-sorted, drawing the
 // laid-out scene (scene.ts) instead of a hard-coded one. Labels go to the HTML layer (labels.ts).
 //
 // Navigation by levels, as in the mock: estate → place / project → area → folder → file. The pointer frames

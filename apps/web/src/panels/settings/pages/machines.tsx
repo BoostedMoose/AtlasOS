@@ -1,4 +1,4 @@
-// Machines: this computer's name, and the other machines whose places and apps Atlas shows.
+// Machines: this computer's name, and the other machines whose places and apps AtlasOS shows.
 import { useState } from 'react';
 import { saveSection, slugFor, useAction, useSaving, useSectionDraft, useSettings } from '../model.ts';
 import type { MachineCfg } from '../model.ts';
@@ -18,7 +18,7 @@ export function MachinesPage() {
   return (
     <Page
       title="Machines"
-      intro="Other computers in your network whose folders and apps appear in Atlas. Their folders are reached through a mapped drive or a mount; add those under Folders."
+      intro="Other computers in your network whose folders and apps appear in AtlasOS. Their folders are reached through a mapped drive or a mount; add those under Folders."
       right={editing !== 'new' && <Button kind="pri" onClick={() => setEditing('new')}>Add machine</Button>}
     >
       {editing === 'new' && (

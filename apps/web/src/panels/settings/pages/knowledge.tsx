@@ -1,4 +1,4 @@
-// Knowledge: offline archives (Kiwix .zim) Core can look things up in without the internet.
+// Knowledge: offline archives (Kiwix .zim) Atlas can look things up in without the internet.
 import { useEffect, useState } from 'react';
 import { saveSection, slugFor, useAction, useSaving, useSectionDraft, useSettings } from '../model.ts';
 import type { FieldState, SourceCfg } from '../model.ts';
@@ -58,7 +58,7 @@ export function KnowledgePage() {
   return (
     <Page
       title="Knowledge"
-      intro="Offline archives Core can look things up in, such as all of Wikipedia. They come as Kiwix .zim files."
+      intro="Offline archives Atlas can look things up in, such as all of Wikipedia. They come as Kiwix .zim files."
       right={editing !== 'new' && <Button kind="pri" onClick={() => setEditing('new')}>Add archive</Button>}
     >
       <Card title="Status" anchor="knowledge.status" right={<ActionButton run={status} label="Check" small />}>
@@ -167,7 +167,7 @@ function SourceEditor({ initial, sources, onSave, onCancel, onRemove, saving }: 
           </Button>
           <Button kind="ghost" onClick={onCancel}>Cancel</Button>
           <SaveText saving={saving} />
-          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove from Atlas? The file stays on disk." onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
+          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove from AtlasOS? The file stays on disk." onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
         </>
       )}
     >
@@ -176,7 +176,7 @@ function SourceEditor({ initial, sources, onSave, onCancel, onRemove, saving }: 
           onChange={(p) => { setPath(p); if (!named) setName(nameFromFile(p)); }} />
       </Field>
       {twin && <Note level="warn">This archive is already added as “{twin.name}”.</Note>}
-      <Field label="Name" help="How Core and the map call it.">
+      <Field label="Name" help="How Atlas and the map call it.">
         <TextInput value={name} onChange={(v) => { setName(v); setNamed(true); }} placeholder="e.g. Wikipedia (English)" />
       </Field>
     </Editor>

@@ -21,7 +21,7 @@ const KIND_ICON: Record<string, React.ReactNode> = {
   service: <svg width="13" height="13" viewBox="0 0 24 24" aria-label="Service"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /></svg>,
 };
 
-const byWords = (by: Author | undefined) => (by === 'owner' ? 'by you' : by === 'core' ? 'by Core' : by === 'system' ? 'by AtlasOS' : '');
+const byWords = (by: Author | undefined) => (by === 'owner' ? 'by you' : by === 'core' ? 'by Atlas' : by === 'system' ? 'by AtlasOS' : '');
 
 function day(ts: number, now: number): string {
   const start = new Date(now);
@@ -80,7 +80,7 @@ function useRows(now: number): Row[] {
     });
     const service = (t: ServiceTalk): Row => ({
       key: `s${t.id}`, to: { kind: 'service', id: t.id }, title: t.title, about: t.name, by: '',
-      model: t.via === 'mcp' ? 'used actions' : t.model === 'core' ? 'asked Core' : `asked ${PROVIDER_NAMES[t.model ?? ''] ?? t.model}`,
+      model: t.via === 'mcp' ? 'used actions' : t.model === 'core' ? 'asked Atlas' : `asked ${PROVIDER_NAMES[t.model ?? ''] ?? t.model}`,
       state: t.running ? 'answering' : '', tone: t.running ? 'ok' : 'idle', group: t.running ? 'Working now' : day(t.updatedAt, now), at: t.updatedAt, pinned: false,
     });
     return [...Object.values(sessions).map(run), ...Object.values(chats).map(chat), ...Object.values(services).map(service)].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || (b.since ?? b.at) - (a.since ?? a.at)); // what is running keeps its place while it writes
@@ -162,11 +162,11 @@ export function ConversationList() {
           <>
             {!q && (filter === 'all' || filter === 'chats') && (
               <button type="button" className={cx('crow core', (open?.kind === 'core' || (!open && wide)) && 'on')} onClick={() => show({ kind: 'core' })}>
-                <span className="k tt"><CoreMark /></span><span className="n">Core</span>{coreWriting && <span className="e tt">writing</span>}
+                <span className="k tt"><CoreMark /></span><span className="n">Atlas</span>{coreWriting && <span className="e tt">writing</span>}
                 <span className="d">Your point of contact</span>
               </button>
             )}
-            {filter === 'services' && <div className="chint">What other programs asked Core or a model with a key of yours. It never opens by itself.</div>}
+            {filter === 'services' && <div className="chint">What other programs asked Atlas or a model with a key of yours. It never opens by itself.</div>}
             {shown.map((r, i) => (
               <div key={r.key} style={{ display: 'contents' }}>
                 {r.group !== shown[i - 1]?.group && <div className={cx('cap cgroup', r.group === 'Needs you' && 'warn')}>{r.group}</div>}
@@ -174,7 +174,7 @@ export function ConversationList() {
               </div>
             ))}
             {kept.length > max && <button className="more" onClick={() => setMax(max + STEP)}>Show more ({kept.length - max})</button>}
-            {!kept.length && <Empty>{q ? 'Nothing found.' : filter === 'agents' ? 'No agent has run yet. Start one above, or ask Core.' : filter === 'services' ? 'Nothing yet. Services get their keys under Settings → Connections.' : filter === 'chats' ? 'No direct chats yet. A chat talks with one model, without tools on your files: start one with New chat. Claude Code and Codex sessions are under Agents.' : 'No chats yet. Start one above, or ask Core.'}</Empty>}
+            {!kept.length && <Empty>{q ? 'Nothing found.' : filter === 'agents' ? 'No agent has run yet. Start one above, or ask Atlas.' : filter === 'services' ? 'Nothing yet. Services get their keys under Settings → Connections.' : filter === 'chats' ? 'No direct chats yet. A chat talks with one model, without tools on your files: start one with New chat. Claude Code and Codex sessions are under Agents.' : 'No chats yet. Start one above, or ask Atlas.'}</Empty>}
           </>
         )}
       </div>

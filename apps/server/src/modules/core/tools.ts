@@ -1,4 +1,4 @@
-// Core's tools are the server's actions. Action names have dots, tool names may not: this maps them
+// Atlas's tools are the server's actions. Action names have dots, tool names may not: this maps them
 // both ways, builds compact tool schemas, and trims tool results to a budget.
 import type { ActionInfo, Json } from '@atlas/protocol';
 import type { ChatTool } from '../../kernel/services.ts';
@@ -56,7 +56,7 @@ export function tighten(text: string, max: number): string {
 export function toolFor(info: Pick<ActionInfo, 'name' | 'description' | 'params'>, name: string): ChatTool {
   const properties: Record<string, Json> = {};
   for (const [key, spec] of Object.entries(info.params?.properties ?? {})) {
-    if (spec.description?.includes('(owner only)')) continue; // refused for Core anyway
+    if (spec.description?.includes('(owner only)')) continue; // refused for Atlas anyway
     const p: Record<string, Json> = { type: spec.type };
     if (spec.description) p.description = tighten(spec.description, 110);
     if (spec.enum) p.enum = spec.enum;

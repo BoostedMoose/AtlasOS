@@ -34,7 +34,7 @@ function transcript(msgs: ChatMessage[], resultChars: number, name: string, aske
  *  Earlier turns become a transcript; the last owner message is the prompt; what was already done for it
  *  in this run (tool calls and results after it) is listed so Claude continues instead of repeating.
  *  `name`: what the assistant is called in the transcript; `asker`: who writes to it. */
-export function renderPrompt(messages: ChatMessage[], name = 'Core', asker = 'Owner'): { system: string; prompt: string; images: ImagePart[] } {
+export function renderPrompt(messages: ChatMessage[], name = 'Atlas', asker = 'Owner'): { system: string; prompt: string; images: ImagePart[] } {
   const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const rest = messages.filter((m) => m.role !== 'system');
   let last = -1;

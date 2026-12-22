@@ -23,7 +23,7 @@ export class ClaudeChatError extends Error {
   }
 }
 
-/** the default small model: Core's work on Claude is routing, not coding */
+/** the default small model: Atlas's work on Claude is routing, not coding */
 export const DEFAULT_FALLBACK_MODEL = 'haiku';
 /** a step may wait this long for Claude's first event, and this long between two events */
 const FIRST_EVENT_MS = 120_000;
@@ -226,7 +226,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
   }
 
   function open(req: ClaudeChatRequest): Live {
-    const { system, prompt, images } = renderPrompt(req.messages, req.purpose === 'chat' ? 'Assistant' : 'Core', req.purpose === 'service' ? 'Service' : 'Owner');
+    const { system, prompt, images } = renderPrompt(req.messages, req.purpose === 'chat' ? 'Assistant' : 'Atlas', req.purpose === 'service' ? 'Service' : 'Owner');
     const model = modelOf(req);
     const thinks = !!req.think || !canStopThinking(model);
     const L = {} as Live;

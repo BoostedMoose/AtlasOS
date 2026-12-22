@@ -24,7 +24,7 @@ interface Deps {
   log: Pick<Log, 'info' | 'warn'>;
   /** AtlasOS runs the model, and it runs or loads now */
   running(): boolean;
-  /** somebody is being answered: Core, an agent, a chat */
+  /** somebody is being answered: Atlas, an agent, a chat */
   busy(): boolean;
   start(): Promise<void>;
   stop(): Promise<void>;

@@ -44,7 +44,7 @@ export default defineModule({
     store.on('attention.resolved', (e) => { suggester.resolved(e).catch((err) => ctx.log.warn('suggestion decision failed:', (err as Error).message)); });
     store.on('relation.confirmed', (e) => suggester.relationDecided(e, 'accepted'));
     store.on('relation.dismissed', (e) => suggester.relationDecided(e, 'dismissed'));
-    // the local model is in use: Core acts through it, local agents run on it (Claude and Codex runs do not touch it)
+    // the local model is in use: Atlas acts through it, local agents run on it (Claude and Codex runs do not touch it)
     store.on('core.', (e) => suggester.noteActivity(e.ts));
     store.on('agent.', (e) => {
       const session = typeof e.data?.session === 'string' ? store.sessions.get(e.data.session) : undefined;

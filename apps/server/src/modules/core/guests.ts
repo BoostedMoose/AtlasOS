@@ -1,4 +1,4 @@
-// Core answering connected services (modules/gateway). Nothing of the owner's conversation with Core goes in: no
+// Atlas answering connected services (modules/gateway). Nothing of the owner's conversation with Atlas goes in: no
 // history, summary or live digest, and nothing of these answers goes there. The tools are the actions the key of the
 // service allows, and every call is made as the service, so the action registry has the last word whatever a model
 // or a text says. Tools the service brings along are never run here: a call of one is handed back to it.
@@ -27,7 +27,7 @@ const CLAUDE_CONTEXT_TOKENS = 200_000;
 /** what the owner's own requests to the local model are called */
 export const OWNER_WORK: ReadonlySet<string> = new Set(['core', 'chat', 'agent']);
 
-/** `tools`: the actions Core may use. `theirs`: names of the tools the service brought. `named`: what an action is called
+/** `tools`: the actions Atlas may use. `theirs`: names of the tools the service brought. `named`: what an action is called
  *  as a tool, when a tool of the service has its name. */
 export function guestPrompt(opts: {
   service: string; language: string; timeZone: string; tools: string[]; engine: 'local' | 'claude'; instructions?: string; theirs?: string[]; named?: (action: string) => string | undefined;
@@ -37,7 +37,7 @@ export function guestPrompt(opts: {
   const theirs = opts.theirs ?? [];
   const named = (action: string) => opts.named?.(action) ?? action.replace('.', '_');
   return [
-    `You are Core, the assistant of AtlasOS, a self-hosted control center on its owner's computer. You run on ${opts.engine === 'claude' ? 'Claude' : 'a local model'}.`,
+    `You are Atlas, the assistant of AtlasOS, a self-hosted control center on its owner's computer. You run on ${opts.engine === 'claude' ? 'Claude' : 'a local model'}.`,
     `You are talking to a connected service named "${opts.service.replace(/["\r\n]/g, ' ')}", not to the owner. The owner has allowed this service to ask you.`,
     ``,
     `Rules:`,
@@ -159,7 +159,7 @@ export function createGuests(ctx: ModuleContext, opts: { pollMs?: number; maxWai
   async function respond(req: CoreServiceRequest): ReturnType<CoreService['respond']> {
     const state = await ready(req);
     const lm = ctx.use('localModel');
-    if (!state.ok || !state.via || !lm) throw Object.assign(new Error(state.reason ?? 'Core cannot answer now.'), { code: 'unavailable' });
+    if (!state.ok || !state.via || !lm) throw Object.assign(new Error(state.reason ?? 'Atlas cannot answer now.'), { code: 'unavailable' });
     const via = state.via;
     const chat = via === 'claude' ? lm.claudeChat!.bind(lm) : (r: Parameters<typeof local>[1]) => local(lm, r);
 
@@ -205,7 +205,7 @@ export function createGuests(ctx: ModuleContext, opts: { pollMs?: number; maxWai
       let began = false;
       const show = (t: string) => {
         if (!t) return;
-        // what Core said before it used a tool, and what it says after, are two paragraphs
+        // what Atlas said before it used a tool, and what it says after, are two paragraphs
         const piece = !began && text ? `\n\n${t}` : t;
         began = true;
         text += piece;
@@ -224,7 +224,7 @@ export function createGuests(ctx: ModuleContext, opts: { pollMs?: number; maxWai
       // the service and the memory of its calls go by the id, so a local server that counts from 0 must not decide it
       const calls = last ? [] : res.toolCalls.map((c) => ({ ...c, id: via === 'claude' ? c.id : `call_${randomUUID().replaceAll('-', '')}`, theirs: theirName(c.name) }));
       if (!calls.length) {
-        return { ...res, content: text.trim() || 'Core has no answer to this.', toolCalls: [], usage, reasoning: reasoning.join('\n\n') || undefined, via };
+        return { ...res, content: text.trim() || 'Atlas has no answer to this.', toolCalls: [], usage, reasoning: reasoning.join('\n\n') || undefined, via };
       }
       if (calls.every((c) => c.theirs && !c.error)) {
         const given = req.parallelCalls === false ? calls.slice(0, 1) : calls;

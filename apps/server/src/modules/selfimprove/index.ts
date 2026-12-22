@@ -355,7 +355,7 @@ function setup(ctx: ModuleContext) {
     return `node "${tsc.replace(/\\/g, '/')}" -p apps/server --noEmit\` and \`node --test <your test files>`;
   }
 
-  async function build(p: Proposal, provider: string, minutes: number) {
+  async function build(p: Proposal, provider: string, minutes: number, more: { model?: string; effort?: string; turns?: number } = {}) {
     const agents = ctx.use('agents');
     if (!agents) throw new ActionError('The agent runtime is not loaded, so nothing can be built.');
     if (!ctx.actions.has('mandate.grant')) throw new ActionError('The harness module is not loaded. Builds need its mandates (own worktree and branch, no push); start AtlasOS with the harness.');
@@ -376,8 +376,8 @@ function setup(ctx: ModuleContext) {
     dispatching.add(p.id);
     try {
       session = await agents.dispatch({
-        project: SELF, provider, task,
-        mandate: { quiet: true, scope: { project: SELF, branch, milestone: p.title.slice(0, 60) }, minutes, budget: provider === 'local' ? { kind: 'local-only' } : { kind: 'turns', amount: 80 } },
+        project: SELF, provider, task, model: more.model, effort: more.effort,
+        mandate: { quiet: true, scope: { project: SELF, branch, milestone: p.title.slice(0, 60) }, minutes, budget: provider === 'local' ? { kind: 'local-only' } : { kind: 'turns', amount: more.turns ?? 80 } },
       }, 'owner');
     } catch (e) {
       const fresh = scan().find((x) => x.id === p.id) ?? p;
@@ -558,6 +558,9 @@ function setup(ctx: ModuleContext) {
         ...idParam,
         provider: { type: 'string', description: 'agent provider: local (default), claude or codex' },
         minutes: { type: 'number', description: 'time limit of the mandate (default 90)' },
+        model: { type: 'string', description: 'optional model name' },
+        effort: { type: 'string', description: 'claude, codex: how hard it works' },
+        turns: { type: 'number', description: 'claude, codex: how many turns it may take (default 80)' },
       },
       required: ['id'],
     },
@@ -565,7 +568,10 @@ function setup(ctx: ModuleContext) {
       const prop = need(p.id);
       if (prop.status !== 'suggested' && prop.status !== 'failed') throw new ActionError(`"${prop.title}" is ${STATUS_LABEL[prop.status]}; only a suggested or failed proposal can be built.`);
       const minutes = Math.max(5, Math.min(480, Number(p.minutes) || 90));
-      return withSession(await build(prop, String(p.provider ?? 'local') || 'local', minutes));
+      return withSession(await build(prop, String(p.provider ?? 'local') || 'local', minutes, {
+        model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined,
+        turns: Number(p.turns) > 0 ? Math.min(1000, Math.round(Number(p.turns))) : undefined,
+      }));
     },
   });
   ctx.action({
@@ -638,7 +644,7 @@ let state: ReturnType<typeof setup> | undefined;
 export default defineModule({
   id: 'selfimprove',
   name: 'Self-improvement',
-  description: 'Proposals for new modules, panels and fixes of AtlasOS itself: suggested by the owner, Core or the local model, built by an agent on a branch, checked by the server, merged only on the owner\'s accept.',
+  description: 'Proposals for new modules, panels and fixes of AtlasOS itself: suggested by the owner, Atlas or the local model, built by an agent on a branch, checked by the server, merged only on the owner\'s accept.',
   order: 60,
   setup(ctx) {
     state = setup(ctx);

@@ -52,7 +52,7 @@ export function foreign(service: string, text: string): Json {
   };
 }
 
-/** How far Core may use a tool now. A new or changed tool is closed; a request the owner wrote asks first. */
+/** How far Atlas may use a tool now. A new or changed tool is closed; a request the owner wrote asks first. */
 export function levelOf(kind: ConnectionConfig['kind'], choice: ConnectionTool | undefined, print: string): ConnectionTool['level'] {
   if (choice?.seen === print && ['off', 'ask', 'yes'].includes(choice.level)) return choice.level;
   return kind === 'http' && choice?.level !== 'off' ? 'ask' : 'off';
@@ -68,7 +68,7 @@ const hint = (s: Record<string, unknown>): string => {
   return props.length ? ` { ${props.slice(0, 8).map(([k, v]) => `${clean(k, 30)}: ${clean(v?.type ?? 'any', 20)}`).join(', ')} }` : '';
 };
 
-/** The parameters of a foreign JSON schema in the small form Core gets. The service checks the values itself. */
+/** The parameters of a foreign JSON schema in the small form Atlas gets. The service checks the values itself. */
 export function toParams(schema: Json): ParamSchema {
   const s = (schema && typeof schema === 'object' && !Array.isArray(schema) ? schema : {}) as { properties?: Record<string, unknown>; required?: unknown };
   const properties: ParamSchema['properties'] = {};
@@ -90,7 +90,7 @@ export function toParams(schema: Json): ParamSchema {
   return { type: 'object', properties, ...(required.length ? { required } : {}) };
 }
 
-/** What Core, and the owner when asked, reads about a tool: whose words these are comes first. */
+/** What Atlas, and the owner when asked, reads about a tool: whose words these are comes first. */
 export const describe = (service: string, tool: Pick<FoundTool, 'description' | 'title' | 'name'>) => `The service ${clean(service, 40)}: ${clean(tool.description || tool.title || tool.name, 200)}`;
 
 export function requestTool(r: ConnectionRequest): FoundTool {
@@ -178,7 +178,7 @@ function checkRequest(raw: unknown): ConnectionRequest {
   const name = line(r.name, 60);
   if (!/^[A-Za-z][\w-]{0,47}$/.test(name)) fail(`"${name || 'Unnamed'}" is not a name for an action. Use letters, digits, - and _, e.g. turn_on.`);
   const description = line(r.description, 300);
-  if (!description) fail(`Say in a sentence what "${name}" does; Core chooses by it.`);
+  if (!description) fail(`Say in a sentence what "${name}" does; Atlas chooses by it.`);
   const method = String(r.method ?? 'GET').toUpperCase() as ConnectionRequest['method'];
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) fail(`"${method}" is not a method.`);
   const path = line(r.path, 500);

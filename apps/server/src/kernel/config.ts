@@ -58,7 +58,7 @@ export interface KnowledgeSource {
   enabled: boolean;
 }
 
-/** One tool of a connection: off = Core does not see it, ask = every use waits for the owner, yes = Core just uses it. */
+/** One tool of a connection: off = Atlas does not see it, ask = every use waits for the owner, yes = Atlas just uses it. */
 export interface ConnectionTool {
   level: 'off' | 'ask' | 'yes';
   /** fingerprint of the tool as the owner saw it; when the service changes the tool, the choice no longer counts */
@@ -75,7 +75,7 @@ export interface ConnectionRequest {
   params: { name: string; type: 'string' | 'number' | 'boolean'; description?: string; required?: boolean }[];
 }
 
-/** A service Core can use. Its secret is not here but in data/connections. */
+/** A service Atlas can use. Its secret is not here but in data/connections. */
 export interface ConnectionConfig {
   id: string;
   name: string;
@@ -125,24 +125,25 @@ export interface Config {
       contextTokens: number;
     };
   };
-  /** fallbackModel: the Claude model (alias or id) Core and opted-in utility jobs use on Claude */
+  /** fallbackModel: the Claude model (alias or id) Atlas and opted-in utility jobs use on Claude */
   core: {
     provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string;
     /** let the model reason before it answers, and show the reasoning in the conversation (slower) */
     think: boolean;
-    /** owner-only actions handed to Core, by action name: 'ask' = each call waits for the owner's yes, 'yes' = Core just does it */
-    allow?: Record<string, 'ask' | 'yes'>;
+    /** what Atlas may do, by action name: 'ask' = each call waits for the owner's yes, 'yes' = Atlas just does it, 'no' = not at all.
+     *  Without an entry an owner-only action is closed to Atlas, and one open to Atlas follows its own default (ActionDef.asks). */
+    allow?: Record<string, 'ask' | 'yes' | 'no'>;
   };
   knowledge: {
     port: number; sources: KnowledgeSource[];
     /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */
     contentScripts?: boolean;
   };
-  /** Core searches the internet and reads pages; searxngUrl: a SearXNG of the owner's own, for engine 'searxng' */
+  /** Atlas searches the internet and reads pages; searxngUrl: a SearXNG of the owner's own, for engine 'searxng' */
   web: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
-  /** other services may use Core and the models, each with a key the owner made (Settings → Connections) */
+  /** other services may use Atlas and the models, each with a key the owner made (Settings → Connections) */
   gateway: { enabled: boolean };
-  /** services Core can use; change them under Settings → Connections, which also confirms them */
+  /** services Atlas can use; change them under Settings → Connections, which also confirms them */
   connections: ConnectionConfig[];
   /** command that opens a path in the editor; {path} is replaced */
   editor: string;

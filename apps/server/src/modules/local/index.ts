@@ -317,7 +317,7 @@ const instances = new WeakMap<ModuleContext, Own>();
 export default defineModule({
   id: 'local',
   name: 'Local model',
-  description: 'The model on this machine: Core, utility jobs and local agents run on it. AtlasOS runs it with its own llama.cpp, or uses another model server.',
+  description: 'The model on this machine: Atlas, utility jobs and local agents run on it. AtlasOS runs it with its own llama.cpp, or uses another model server.',
   order: 5,
   setup(ctx) {
     const m = create(ctx);
@@ -349,14 +349,14 @@ export default defineModule({
 
     ctx.action({
       name: 'model.sleep',
-      description: 'Put the local model to sleep so the GPU and memory are free, for some minutes or until it is woken. Core then answers on the Claude fallback, if one is set. Only on the owner\'s wish.',
+      description: 'Put the local model to sleep so the GPU and memory are free, for some minutes or until it is woken. Atlas then answers on the Claude fallback, if one is set. Only on the owner\'s wish.',
       params: { type: 'object', properties: { minutes: { type: 'number', description: 'wake up by itself after this long; omitted: sleeps until woken' } } },
       handler: (p) => {
         const minutes = p.minutes === undefined || p.minutes === null ? undefined : Number(p.minutes);
         if (minutes !== undefined && !(minutes >= 1 && minutes <= 7 * 24 * 60)) throw new ActionError('"minutes" must be between 1 and 10080.');
         if (!m.own.status().managed) throw new ActionError('Only a model AtlasOS runs itself can sleep. Stop the other model server where it was started.');
         if (!m.nap.state() && m.own.status().state === 'stopped') throw new ActionError('The local model is stopped already.');
-        // not waited for: Core may be the one who asks, and it finishes its answer first
+        // not waited for: Atlas may be the one who asks, and it finishes its answer first
         m.nap.sleep({ why: 'owner', ...(minutes ? { until: Date.now() + minutes * 60_000 } : {}) })
           .catch((e) => ctx.store.notice('The local model could not be put to sleep', (e as Error).message, THING_ID, { level: 2, key: 'local-model:sleep' }));
         return { asleep: true, message: m.whyNot() ?? '' };

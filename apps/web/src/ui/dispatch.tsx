@@ -5,6 +5,7 @@ import type { MandateGrant } from '@atlas/protocol';
 import { act, useAtlas } from '../state.ts';
 import { usePrefs } from '../prefs.ts';
 import { Btn, call, cx, message, sessionName } from './index.tsx';
+import { FreeOfferText, useFreeOffer } from './freehand.tsx';
 import { ModelField } from './models.tsx';
 import { openRun, startingHere } from './talk.ts';
 import { AttachButton, DraftFiles, DropZone, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
@@ -45,7 +46,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [think, setThink] = useState<boolean | null>(null);
-  const [mandate, setMandate] = useState(false);
+  /** how far the agent goes on its own */
+  const [how, setHow] = useState<'steps' | 'free' | 'mandate'>('steps');
+  const mandate = how === 'mandate';
   const [branch, setBranch] = useState('');
   const [milestone, setMilestone] = useState('');
   const [minutes, setMinutes] = useState(60);
@@ -55,6 +58,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const draft = `dispatch:${project ?? ''}`;
   const files = useDraftFiles(draft);
 
+  const target = proj || project;
+  const { offer, error: offerError } = useFreeOffer(open && how === 'free' && target ? { project: target, provider, ...(model.trim() ? { model: model.trim() } : {}) } : null);
+
   useEffect(() => { if (project) setProj(project); }, [project]);
   useEffect(() => { if (context) setTask((t) => (t.includes(context) ? t : `Context: \`${context}\`\n\n${t}`)); }, [context]);
   useEffect(() => { if (provider === 'local') setBudget('local-only'); }, [provider]);
@@ -62,8 +68,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   if (!open) {
     return <Btn kind="pri" onClick={() => setOpen(true)}>Dispatch work</Btn>;
   }
-  const target = proj || project;
-  const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files);
+  const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files) && (how !== 'free' || !!offer?.ok);
   const options = list?.find((p) => p.id === provider)?.options;
   const pick = (id: string) => { setProvider(id); setModel(''); setEffort(''); setThink(null); };
   const submit = async () => {
@@ -74,7 +79,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     const taken = takeFiles(draft);
     const params = {
       project: target, provider, task: task.trim(), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}),
-      ...(think !== null ? { think } : {}), ...(grant ? { mandate: grant } : {}),
+      ...(think !== null ? { think } : {}), ...(grant ? { mandate: grant } : {}), ...(how === 'free' ? { free: true } : {}),
       ...(taken.ids.length ? { attachments: taken.ids } : {}),
     };
     const started = call<{ session: string } | null>('agent.dispatch', params);
@@ -82,7 +87,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     const r = await started.catch((e) => { taken.keep(); throw e; });
     taken.drop();
     setTask('');
-    setMandate(false);
+    setHow('steps');
     if (compact) setOpen(false);
     onDone?.();
     if (r?.session) {
@@ -110,7 +115,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
       <div className="field">
         <span className="cap">Provider</span>
         <div className="seg" role="radiogroup">
-          <button type="button" className={cx(provider === 'auto' && 'on')} onClick={() => pick('auto')} title="Core picks by task size, limits and what is loaded">Auto</button>
+          <button type="button" className={cx(provider === 'auto' && 'on')} onClick={() => pick('auto')} title="Atlas picks by task size, limits and what is loaded">Auto</button>
           {(list ?? []).map((p) => (
             <button type="button" key={p.id} className={cx(provider === p.id && 'on')} disabled={!p.ok} onClick={() => pick(p.id)} title={p.ok ? p.name : p.reason}>{p.name}</button>
           ))}
@@ -141,10 +146,17 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit().catch(() => undefined); }} />
       </label>
       <DraftFiles draft={draft} />
-      <label className="check" style={{ marginTop: 6 }}>
-        <input type="checkbox" checked={mandate} onChange={(e) => setMandate(e.target.checked)} />
-        Grant a mandate: work without asking inside the project
-      </label>
+      <div className="field">
+        <span className="cap">On its own</span>
+        <div className="seg" role="radiogroup" aria-label="How far the agent goes on its own">
+          {([['steps', 'Ask each step'], ['free', 'Autonomous Loop'], ['mandate', 'Mandate']] as const).map(([v, name]) => (
+            <button type="button" key={v} role="radio" aria-checked={how === v} className={cx(how === v && 'on')} onClick={() => setHow(v)}>{name}</button>
+          ))}
+        </div>
+        {how === 'steps' && <span className="why">It asks before it changes files or runs commands that change something.</span>}
+        {how === 'free' && (target ? <FreeOfferText offer={offer} error={offerError} /> : <span className="why">Choose a project first.</span>)}
+        {how === 'mandate' && <span className="why">It works without asking in a copy on its own branch, for a limited time.</span>}
+      </div>
       {mandate && (
         <>
           <div className="row2">

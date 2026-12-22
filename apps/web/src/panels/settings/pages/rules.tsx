@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { act, useAtlas } from '../../../state.ts';
+import { changePolicy, changeProject, FreeHandCard, projectKeys } from './freehand.tsx';
 import { NONE, stable, useAction, useHas, useSaving, useSettings } from '../model.ts';
 import type { Zone } from '../model.ts';
 import { Button, Card, Field, Link, Note, Page, SaveText, Select, Tag, TextArea, Unavailable } from '../ui.tsx';
@@ -54,11 +55,12 @@ export function RulesPage() {
   const h = get.result;
 
   return (
-    <Page title="Rules" intro="The harness: the rules every agent works under, whoever started it. Only you change them here; Core and agents cannot.">
+    <Page title="Rules" intro="The harness: the rules every agent works under, whoever started it. Only you change them here; Atlas and agents cannot.">
       {!get.available && <Note>The rules are not available on this server yet.</Note>}
       {get.error && <Note level="bad">{get.error}</Note>}
       {h && <Charter text={h.charter ?? ''} canSet={canSet} onSaved={() => void get.run()} />}
       {h && <PolicyCard policy={h.policy ?? {}} canSet={canSet} onSaved={() => void get.run()} />}
+      {h && <FreeHandCard policy={h.policy ?? {}} canSet={canSet} onSaved={() => void get.run()} />}
       <ZonesCard policy={h?.policy} canSet={canSet && !!h} onSaved={() => void get.run()} />
     </Page>
   );
@@ -100,7 +102,7 @@ function PolicyCard({ policy, canSet, onSaved }: { policy: Policy; canSet: boole
     }
   }, [raw]);
   const shown = { ...policy };
-  delete shown.zones;
+  delete shown.freeHand; // a card of its own
   return (
     <Card title="Policy" anchor="rules.policy" right={canSet && raw === null && <Link onClick={() => setRaw(JSON.stringify(policy, null, 2))}>edit as text</Link>}>
       <p className="m-0 text-[12.5px] leading-snug text-muted">The same rules as the charter, as settings the server enforces. Delete, move, push, publish and system-wide installs always stay your decision.</p>
@@ -123,12 +125,12 @@ function PolicyCard({ policy, canSet, onSaved }: { policy: Policy; canSet: boole
   );
 }
 
-/** Zone per project: by default the place's zone; an exception is kept in policy.zones under the project's slug. */
+/** Zone per project: by default the place's zone; an exception is kept in policy.projects under the project's slug. */
 function ZonesCard({ policy, canSet, onSaved }: { policy?: Policy; canSet: boolean; onSaved: () => void }) {
   const things = useAtlas((s) => s.things);
   const places = useSettings((s) => s.data?.value.places ?? NONE);
   const saving = useSaving();
-  const zones = (policy?.zones && typeof policy.zones === 'object' && !Array.isArray(policy.zones) ? policy.zones : {}) as Record<string, Zone>;
+  const entries = (policy?.projects ?? {}) as Record<string, { zone?: Zone }>;
 
   const groups = useMemo(() => {
     const projects = Object.values(things).filter((t) => t.kind === 'project').sort((a, b) => a.name.localeCompare(b.name));
@@ -145,11 +147,8 @@ function ZonesCard({ policy, canSet, onSaved }: { policy?: Policy; canSet: boole
     return places.find((p) => p.id === id || `place:${p.id}` === parent);
   };
 
-  const setZone = (keys: string[], slug: string, zone: Zone | '') => saving.run(async () => {
-    const next = { ...zones };
-    for (const k of keys) delete next[k];
-    if (zone) next[slug] = zone;
-    await act('harness.set', { policy: { ...(policy ?? {}), zones: next } });
+  const setZone = (keys: string[], zone: Zone | '') => saving.run(async () => {
+    await changePolicy((p) => changeProject(p, keys, (e) => { if (zone) e.zone = zone; else delete e.zone; }));
     onSaved();
   }, 'Zone saved');
 
@@ -166,9 +165,8 @@ function ZonesCard({ policy, canSet, onSaved }: { policy?: Policy; canSet: boole
               {place && <span className="text-[11.5px] text-muted">place: {zoneName(place.zone)}</span>}
             </div>
             {projects.map((p) => {
-              const slug = String(p.attrs.slug ?? p.id.replace(/^project:/, ''));
-              const keys = [slug, p.id, String(p.attrs.path ?? '')].filter((k) => k && zones[k] !== undefined);
-              const own = keys.length ? zones[keys[0]] : undefined;
+              const keys = projectKeys(p);
+              const own = entries[keys.find((k) => entries[k]) ?? '']?.zone;
               const inherited = place?.zone ?? (p.attrs.zone as Zone | undefined);
               return (
                 <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_minmax(150px,46%)] items-center gap-3 rounded-[10px] border border-line bg-ground py-1.5 pr-1.5 pl-3">
@@ -179,7 +177,7 @@ function ZonesCard({ policy, canSet, onSaved }: { policy?: Policy; canSet: boole
                   <Select
                     value={own ?? ''}
                     disabled={!canSet || saving.state === 'busy'}
-                    onChange={(z) => void setZone(keys, slug, z as Zone | '')}
+                    onChange={(z) => void setZone(keys, z as Zone | '')}
                     options={[{ value: '', label: `Like the place${inherited ? ` (${zoneName(inherited)})` : ''}` }, ...ZONES.map((z) => ({ value: z.value, label: z.label }))]}
                   />
                 </div>

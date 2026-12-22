@@ -57,7 +57,7 @@ test('greets by name', () => {
 
 What `ctx` offers (`apps/server/src/kernel/module.ts`):
 
-- `ctx.action({ name, description, params, audience?, handler })`: the only way to expose a feature. The UI, Core and HTTP all call actions. Name it `<id>.<verb>`. The handler gets `(params, caller)` and returns JSON (or nothing). `audience: 'owner'` for anything that deletes, approves or changes settings; the default lets Core call it too.
+- `ctx.action({ name, description, params, audience?, handler })`: the only way to expose a feature. The UI, Atlas and HTTP all call actions. Name it `<id>.<verb>`. The handler gets `(params, caller)` and returns JSON (or nothing). `audience: 'owner'` for anything that deletes, approves or changes settings; the default lets Atlas call it too.
 - `ctx.store`: the model. `upsert(thing)`, `emit(type, { thing, text, data })`, `notice(title, detail)` (a message for the owner), `ask({...})` (an attention item with buttons), `sessions`, `things`, `byKind(kind)`.
 - `ctx.config.value`: the settings (read only); `ctx.config.onChange(fn)` when they change.
 - `ctx.use('localModel' | 'agents' | 'projects' | …)`: services of other modules (`kernel/services.ts`). Each may be missing: handle `undefined`.

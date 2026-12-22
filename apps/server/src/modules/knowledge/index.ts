@@ -1,4 +1,4 @@
-// Knowledge: offline Wikipedia and other Kiwix archives for Core and the owner.
+// Knowledge: offline Wikipedia and other Kiwix archives for Atlas and the owner.
 // Runs kiwix-serve (kiwix-tools) as a child process on loopback, offers search and reading as actions and as the
 // `knowledge` service, and shows the archives to the owner's browser through a read-only proxy behind the login.
 import { spawn } from 'node:child_process';
@@ -156,7 +156,7 @@ let begin: (() => void) | undefined;
 export default defineModule({
   id: 'knowledge',
   name: 'Knowledge',
-  description: 'Offline Wikipedia and other Kiwix archives for Core and the owner (kiwix-serve).',
+  description: 'Offline Wikipedia and other Kiwix archives for Atlas and the owner (kiwix-serve).',
   order: 120,
   setup(ctx: ModuleContext) {
     const { config, store, log } = ctx;

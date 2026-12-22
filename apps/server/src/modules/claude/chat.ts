@@ -1,4 +1,4 @@
-// Claude as a plain tool-using model for AtlasOS (Core's fallback, utility jobs): one Claude Code process
+// Claude as a plain tool-using model for AtlasOS (Atlas's fallback, utility jobs): one Claude Code process
 // through the Agent SDK, with the same executable, subscription login and cleaned environment as the agent
 // provider. Every built-in tool is off and nothing is read from disk (no settings, hooks, CLAUDE.md, MCP
 // servers, session files); the only tools are the host's own, served by an in-process MCP server whose

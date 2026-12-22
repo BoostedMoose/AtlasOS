@@ -1,4 +1,4 @@
-// Parts of a conversation shared by Core, chats and agent runs: reasoning, a model's answer, and the text field.
+// Parts of a conversation shared by Atlas, chats and agent runs: reasoning, a model's answer, and the text field.
 import './messages.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -42,7 +42,7 @@ export function Reasoning({ text, live = false }: { text: string; live?: boolean
 
 const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
 
-/** One search or page of an answer, in the look of Core's action rows. A search unfolds to what it found. */
+/** One search or page of an answer, in the look of Atlas's action rows. A search unfolds to what it found. */
 function WebRow({ s }: { s: WebStep }) {
   const [open, setOpen] = useState(false);
   const hits = s.hits ?? [];
@@ -112,10 +112,10 @@ export function Answer({ name, avatar, text, reasoning, web, thinking = false, s
   );
 }
 
-/** "started by Core", with the way back to Core's conversation. Observed runs were started outside; older ones do not say. */
+/** "started by Atlas", with the way back to Atlas's conversation. Observed runs were started outside; older ones do not say. */
 export function StartedBy({ by, outside }: { by?: Author; outside?: boolean }) {
   if (outside) return <>started outside AtlasOS</>;
-  if (by === 'core') return <>started by <button type="button" className="ilnk" onClick={() => openConversation({ kind: 'core' })} title="Go to the conversation with Core">Core</button></>;
+  if (by === 'core') return <>started by <button type="button" className="ilnk" onClick={() => openConversation({ kind: 'core' })} title="Go to the conversation with Atlas">Atlas</button></>;
   const name = authorName(by);
   return name ? <>started by {by === 'owner' ? 'you' : name}</> : null;
 }

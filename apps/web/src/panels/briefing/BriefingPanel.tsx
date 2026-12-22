@@ -16,11 +16,11 @@ import './briefing.css';
 
 type Stratum = 'sky' | 'surface' | 'bed';
 const SECTIONS: Record<BriefingSection, { title: string; stratum: Stratum; empty: string; ask: string }> = {
-  ideas: { title: 'Ideas & proposals', stratum: 'sky', empty: 'No ideas written down yet. Ask an agent to put its proposals into Atlas.', ask: 'collect the ideas and proposals for this project' },
-  state: { title: 'Current state', stratum: 'surface', empty: 'Nobody has described the state yet. Ask an agent to write the current state into Atlas.', ask: 'describe the current state of this project' },
-  todos: { title: 'Open todos', stratum: 'surface', empty: 'No todos here yet. Ask an agent to put the open todos into Atlas.', ask: 'list the open todos as a task list' },
-  changes: { title: 'Recent changes', stratum: 'surface', empty: 'No changes recorded. Ask an agent to summarise the recent commits into Atlas.', ask: 'summarise the recent changes from git' },
-  requirements: { title: 'Requirements', stratum: 'bed', empty: 'No requirements yet. Ask an agent to put the requirements into Atlas.', ask: 'write down the requirements' },
+  ideas: { title: 'Ideas & proposals', stratum: 'sky', empty: 'No ideas written down yet. Ask an agent to put its proposals into AtlasOS.', ask: 'collect the ideas and proposals for this project' },
+  state: { title: 'Current state', stratum: 'surface', empty: 'Nobody has described the state yet. Ask an agent to write the current state into AtlasOS.', ask: 'describe the current state of this project' },
+  todos: { title: 'Open todos', stratum: 'surface', empty: 'No todos here yet. Ask an agent to put the open todos into AtlasOS.', ask: 'list the open todos as a task list' },
+  changes: { title: 'Recent changes', stratum: 'surface', empty: 'No changes recorded. Ask an agent to summarise the recent commits into AtlasOS.', ask: 'summarise the recent changes from git' },
+  requirements: { title: 'Requirements', stratum: 'bed', empty: 'No requirements yet. Ask an agent to put the requirements into AtlasOS.', ask: 'write down the requirements' },
   decisions: { title: 'Decisions', stratum: 'bed', empty: 'No decisions recorded. Choices you make on decision sheets land here; an agent can record earlier ones.', ask: 'record the decisions taken so far, each with its reason' },
 };
 const STRATA: { id: Stratum; label: string }[] = [
@@ -123,7 +123,7 @@ export function BriefingPanel({ thing }: { thing?: string }) {
               {Object.keys(briefing.data).length === 0 && (
                 <div className="bf-pad bf-intro">
                   No briefing yet. Everything else here is detected from the folder; a briefing is what agents add on top: state, todos, ideas, requirements, decisions, changes.
-                  Ask an agent to “put the requirements into Atlas”, or write a section yourself.
+                  Ask an agent to “put the requirements into AtlasOS”, or write a section yourself.
                 </div>
               )}
               {STRATA.map((st) => (
@@ -186,7 +186,7 @@ function Section({ project, section, entry, fresh, onSaved }: { project: string;
   const ask = async () => {
     setAsked(true);
     try {
-      await source.dispatch(project, `Update the "${section}" section of the Atlas briefing (.atlas/briefing/${section}.md): ${meta.ask}. Keep it short; Markdown with the usual header.`);
+      await source.dispatch(project, `Update the "${section}" section of the AtlasOS briefing (.atlas/briefing/${section}.md): ${meta.ask}. Keep it short; Markdown with the usual header.`);
       useAtlas.getState().toast(`Asked an agent to update ${meta.title.toLowerCase()}`, 'ok');
     } catch (e) {
       setAsked(false);

@@ -75,7 +75,7 @@ export const useSettings = create<SettingsStore>((set) => ({
 }));
 
 let following = false;
-/** Load the configuration once and follow changes (Settings, Core, or the file edited by hand). */
+/** Load the configuration once and follow changes (Settings, Atlas, or the file edited by hand). */
 export function useConfig() {
   const data = useSettings((s) => s.data);
   const error = useSettings((s) => s.error);

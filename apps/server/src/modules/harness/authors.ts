@@ -1,5 +1,5 @@
 // Who wrote a session's task. Only the owner's own words may name an "on request" place for an agent:
-// a task Core wrote (perhaps steered by something it read) never opens one.
+// a task Atlas wrote (perhaps steered by something it read) never opens one.
 // The agent runtime records the author with every start (`agent.started`, data.by); the first start of a
 // session is the dispatch that set its task, so its author is the task's author, after a restart as well.
 import type { Db } from '../../kernel/db.ts';

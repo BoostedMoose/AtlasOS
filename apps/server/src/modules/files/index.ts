@@ -18,7 +18,7 @@ import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } fr
 import { grep } from './grep.ts';
 import { peek, PEEK_CHARS, PEEK_MAX } from './peek.ts';
 
-/** Who a file action counts as for "on request" places: an owner action handed to Core stays Core there. */
+/** Who a file action counts as for "on request" places: an owner action handed to Atlas stays Atlas there. */
 const who = (caller: Caller): string => caller.via ?? caller.kind;
 
 const LIST_LIMIT = 5000;
@@ -188,7 +188,7 @@ export default defineModule({
         const limit = Number(p.limit) || 50;
         const closed = closedFor(who(caller));
         if (!closed) return engine.search(str(p.query), { place, limit }) as unknown as Json;
-        // Core and agents: places that are "on request" (and deeper zones of that kind) are left out
+        // Atlas and agents: places that are "on request" (and deeper zones of that kind) are left out
         const places = ctx.config.value.places;
         const wanted = place ? places.find((x) => x.id === place) : undefined;
         if (wanted && zoneOfDir(resolve(wanted.path)) === 'request') throw new ActionError(onRequestMessage(wanted.path, wanted.name));

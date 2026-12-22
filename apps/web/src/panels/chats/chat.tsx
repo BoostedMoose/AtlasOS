@@ -231,7 +231,7 @@ export function NewChat() {
         <div className="convcol newchat">
           <div className="hello">
             <div className="ttl">What do you want to talk about?</div>
-            <div className="sub">You talk with the model directly. {start.web && !webOff(list, start) ? 'It can look things up on the web, nothing else.' : 'It cannot act.'} Core can look into this chat when it needs to.</div>
+            <div className="sub">You talk with the model directly. {start.web && !webOff(list, start) ? 'It can look things up on the web, nothing else.' : 'It cannot act.'} Atlas can look into this chat when it needs to.</div>
           </div>
           <div className="runbar">
             {off && <div className="viewonly">{PROVIDER_NAMES[off.provider] ?? off.provider}: {off.reason ?? 'not available right now'}. Pick another model below.</div>}

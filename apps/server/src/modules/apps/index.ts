@@ -46,6 +46,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'app.start',
+      asks: true,
       description: 'Start a hosted app (e.g. ComfyUI). If another app holds the GPU, the owner is asked first; the local model makes room by itself.',
       params: { type: 'object', properties: appParam, required: ['app'] },
       handler: async (p, caller) => {
@@ -55,6 +56,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'app.stop',
+      asks: true,
       description: 'Stop a hosted app (with its stop command, or by ending its processes).',
       params: { type: 'object', properties: appParam, required: ['app'] },
       handler: (p, caller) => apps.stop(String(p.app), by(caller.kind)),
@@ -73,7 +75,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'app.test',
-      description: 'Check once whether an app answers at its address and explain the result in plain words. With url (and health) instead of app, tests an address before it is saved (owner only: Core tests a configured app by its id).',
+      description: 'Check once whether an app answers at its address and explain the result in plain words. With url (and health) instead of app, tests an address before it is saved (owner only: Atlas tests a configured app by its id).',
       params: {
         type: 'object',
         properties: {
@@ -84,7 +86,7 @@ export default defineModule({
       },
       handler: async (p, caller) => {
         if (!p.app && !p.url) throw new ActionError('"app.test" needs "app" or "url".');
-        // an address of its own choosing would let Core make the server send requests anywhere
+        // an address of its own choosing would let Atlas make the server send requests anywhere
         if ((p.url || p.health) && caller.kind !== 'owner') {
           throw new ActionError('Only the owner can test an address that is not saved. Test a configured app by its id (app), without url or health.');
         }

@@ -1,6 +1,6 @@
-// A connected service can bring tools of its own. When Core calls one, the answer ends there, the service runs it and
-// asks again with the whole conversation. What Core did itself before that call is not in it, because the service only
-// knows its own part. It is kept here for a while and put back, so Core does not do the same thing twice.
+// A connected service can bring tools of its own. When Atlas calls one, the answer ends there, the service runs it and
+// asks again with the whole conversation. What Atlas did itself before that call is not in it, because the service only
+// knows its own part. It is kept here for a while and put back, so Atlas does not do the same thing twice.
 import type { ChatMessage } from '../../kernel/services.ts';
 
 const TTL_MS = 30 * 60_000;
@@ -8,12 +8,12 @@ const TTL_MS = 30 * 60_000;
 const PER_SERVICE = 40;
 
 export interface Before {
-  /** Core's own calls and their results before this one */
+  /** Atlas's own calls and their results before this one */
   steps: ChatMessage[];
-  /** what Core wrote along with the call, and all the service got to read in that answer */
+  /** what Atlas wrote along with the call, and all the service got to read in that answer */
   content: string;
   shown: string;
-  /** the time Core was told, kept so the conversation stays the same word for word */
+  /** the time Atlas was told, kept so the conversation stays the same word for word */
   now: string;
   /** own calls made for this question so far, with their results */
   done: [string, string][];
@@ -36,7 +36,7 @@ export class Handed {
     }
   }
 
-  /** The conversation with Core's own steps back in their places, and what counts for the question being answered. */
+  /** The conversation with Atlas's own steps back in their places, and what counts for the question being answered. */
   restore(service: string, messages: ChatMessage[]): { messages: ChatMessage[]; now?: string; done: Map<string, string> } {
     const out: ChatMessage[] = [];
     const used = new Set<Kept>();

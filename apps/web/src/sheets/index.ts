@@ -1,4 +1,4 @@
-// Sheets: typed presentations agents publish into Atlas, rendered from templates.
+// Sheets: typed presentations agents publish into AtlasOS, rendered from templates.
 export { SheetView, SheetError } from './SheetView.tsx';
 export { SheetOverlay, SheetRow, TemplatePreview } from './SheetOverlay.tsx';
 export { Markdown } from './Others.tsx';

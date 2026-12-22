@@ -1,4 +1,4 @@
-// Small helpers shared by the Atlas renderer: maths, hashing, formatting and the house-style palette.
+// Small helpers shared by the map renderer: maths, hashing, formatting and the house-style palette.
 import type { Json, Thing } from '@atlas/protocol';
 
 export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);

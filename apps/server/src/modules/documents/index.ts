@@ -51,7 +51,7 @@ export default defineModule({
 
     ctx.action({
       name: 'documents.status',
-      description: 'Progress of the document index per place: files indexed, waiting, skipped (with reasons), last run, and whether it waits for an agent or Core.',
+      description: 'Progress of the document index per place: files indexed, waiting, skipped (with reasons), last run, and whether it waits for an agent or Atlas.',
       handler: () => {
         const places = ctx.config.value.places.filter((p) => p.kind === 'files' || p.contentSearch === true).map((p) => {
           const rt = engine.rts.get(p.id);
@@ -85,7 +85,7 @@ export default defineModule({
         if (!q) throw new ActionError('Give at least one word to search for.');
         const limit = Math.min(Math.max(Math.floor(Number(p.limit) || 10), 1), 50);
         const owner = caller.kind === 'owner' || caller.kind === 'system';
-        // a request-zone place is touched only when the owner names it; Core and agents do not search it
+        // a request-zone place is touched only when the owner names it; Atlas and agents do not search it
         let usable = ctx.config.value.places.filter((x) => x.contentSearch === true && !x.machine && engine.rts.has(x.id) && (owner || x.zone !== 'request'));
         const want = String(p.place ?? '').trim().toLowerCase();
         if (want) {

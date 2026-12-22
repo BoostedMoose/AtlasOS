@@ -1,4 +1,4 @@
-// Contract between the Atlas renderer (src/atlas/index.ts) and the shell. The renderer is plain canvas code:
+// Contract between the map renderer (src/atlas/index.ts) and the shell. The renderer is plain canvas code:
 // it gets data pushed in and never reads React state, so live updates do not re-render the app.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 

@@ -481,7 +481,7 @@ export class AppSupervisor {
     else await this.stop(holder.id, by);
   }
 
-  /** The local model finishes what it is doing (Core may be the one who asked) and makes room without a question. */
+  /** The local model finishes what it is doing (Atlas may be the one who asked) and makes room without a question. */
   private takeTurns(d: AppDef, holder: AppDef, by: By): StartResult {
     const l = this.liveOf(d);
     const done = this.clearGpu(holder, d, by).then(() => this.launch(d, by)).finally(() => { l.waiting = undefined; this.show(d); });
@@ -504,7 +504,7 @@ export class AppSupervisor {
     const managed = this.records.has(holder.id);
     const { item, answer } = this.store.ask({
       kind: 'question', title, thing: d.thing,
-      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}${holder.builtin === 'local-model' ? ` Stopping the local model ends its server: Core and the local agent then stop working, or run on the Claude fallback if one is set, until the model runs again.${holder.own ? ` It comes back by itself once ${d.name} is stopped.` : ''} Loading it again takes a few minutes.` : ''}`,
+      detail: `Both use the GPU exclusively; running them together would run out of video memory.${managed ? '' : ` ${holder.name} was not started by AtlasOS${holder.stop ? '; its stop command will be used' : '; AtlasOS will end the process that serves its address'}.`}${holder.builtin === 'local-model' ? ` Stopping the local model ends its server: Atlas and the local agent then stop working, or run on the Claude fallback if one is set, until the model runs again.${holder.own ? ` It comes back by itself once ${d.name} is stopped.` : ''} Loading it again takes a few minutes.` : ''}`,
       options: [
         { id: 'stop', label: `Stop ${who}, start ${d.name}`, style: 'primary' },
         { id: 'anyway', label: 'Start anyway', style: 'danger' },
@@ -579,7 +579,7 @@ export class AppSupervisor {
       const cur = this.defs.get(d.id);
       const crashed = !asked && l.everUp && failed(code);
       if (cur && this.records.get(d.id) === rec) this.evaluate(cur);
-      // the local model server is what Core runs on: bring it back after a crash, a few times an hour at most
+      // the local model server is what Atlas runs on: bring it back after a crash, a few times an hour at most
       if (cur && crashed && cur.builtin === 'local-model' && cur.start) {
         const hourAgo = Date.now() - 3_600_000;
         this.crashRestarts = this.crashRestarts.filter((t) => t > hourAgo);

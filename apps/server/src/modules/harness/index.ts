@@ -2,14 +2,15 @@
 // task reports and Atlas memory. Provides the `policy` and `startContext` services.
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import type { Json, Session, Sheet, Thing } from '@atlas/protocol';
+import { basename, join, resolve } from 'node:path';
+import type { FreeRules, Json, Session, Sheet, Thing } from '@atlas/protocol';
+import { FREE_ACTIONS } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import { CONFIG_FILE, ROOT } from '../../kernel/config.ts';
 import { slug } from '../../kernel/store.ts';
-import type { Policy, StartContext } from '../../kernel/services.ts';
+import type { FreeOffer, Policy, StartContext } from '../../kernel/services.ts';
 import { TaskAuthors } from './authors.ts';
 import { assemble, fit, readBriefing, readInstructions, reportDigest } from './context.ts';
 import { gitOut, setGitPath } from './git.ts';
@@ -18,8 +19,8 @@ import type { MandateRecord } from './mandates.ts';
 import { MemoryStore } from './memory.ts';
 import type { Entry, Section } from './memory.ts';
 import { claudeMemories, codexMemories } from './native.ts';
-import { fold, norm } from './paths.ts';
-import { buildZones, DEFAULT_POLICY, evaluate, normalizePolicy, zoneOfIn } from './policy.ts';
+import { fold, isInside, norm } from './paths.ts';
+import { buildZones, DEFAULT_POLICY, evaluate, freeRulesFor, mayBeFree, normalizePolicy, zoneOfIn } from './policy.ts';
 import type { Env, PolicyFile } from './policy.ts';
 import { installPointers, pointerStatus, pointerTargets, pointerText, removePointers } from './pointers.ts';
 import { classify, flavorFor } from './shell.ts';
@@ -30,6 +31,9 @@ const HARNESS_DIR = process.env.ATLAS_HARNESS ?? join(ROOT, 'harness');
 const MEMORY_DIR = process.env.ATLAS_MEMORY ?? join(ROOT, 'memory');
 /** home folder for user-level instruction files and native memories; overridable for tests */
 const USER_HOME = process.env.ATLAS_HOME ?? homedir();
+
+/** the AtlasOS checkout itself, as in modules/selfimprove */
+const SELF = resolve(process.env.ATLAS_SELF ?? ROOT);
 
 const LIVE = new Set(['starting', 'running', 'waiting']);
 
@@ -136,6 +140,8 @@ function setup(ctx: ModuleContext) {
         join(realHome, '.claude', 'CLAUDE.md'), join(realHome, '.claude', 'settings.json'), join(realHome, '.claude', 'settings.local.json'),
         join(realHome, '.codex', 'AGENTS.md'), join(realHome, '.codex', 'config.toml'),
       ],
+      // every agent is told to read these first, wherever it works
+      openToRead: [HARNESS_DIR, join(ROOT, 'harness')].flatMap((d) => [join(d, 'charter.md'), join(d, 'skill')]),
       home: realHome,
       readFile: readSmall,
     };
@@ -197,6 +203,25 @@ function setup(ctx: ModuleContext) {
     return t;
   }
 
+  // ───────── free hand ─────────
+  const modelOf = (provider: string) => (config.value.providers as unknown as Record<string, { model?: string } | undefined>)[provider]?.model || undefined;
+  function freeOffer(info: { path: string; thing?: string; name: string }, provider: string, model?: string, run?: Session): FreeOffer {
+    const entry = policyEntry(info);
+    const zone = zoneOfIn(env(), info.path);
+    const reason = mayBeFree(policy, entry, provider, model || modelOf(provider))
+      ?? (zone === 'work' ? undefined : zone === 'read' ? `${info.name} is read only. Set its zone to "work" first (Settings → Rules).`
+        : zone === 'request' ? `${info.name} is a place that is "on request".` : `${info.name} lies outside the places AtlasOS knows.`);
+    const { rules, commands } = freeRulesFor(policy, entry, run?.free?.rules);
+    const at = (level: string) => [...FREE_ACTIONS.filter((a) => rules[a.id] === level).map((a) => a.label), ...commands.filter((c) => c.do === level).map((c) => `"${c.match}"`)];
+    return { ok: !reason, ...(reason ? { reason } : {}), copy: policy.freeHand.self === 'copy' && isInside(SELF, info.path), allow: at('allow'), ask: at('ask'), never: at('never') };
+  }
+  /** What the owner's free hand covers for this run now; a rule changed meanwhile counts at once. */
+  function freeOf(session: Session, info: { path: string; thing?: string; name: string }): Required<FreeRules> | undefined {
+    if (!session.free) return undefined;
+    const offer = freeOffer(info, session.provider, session.model, session);
+    return offer.ok && !offer.copy ? freeRulesFor(policy, policyEntry(info), session.free.rules) : undefined;
+  }
+
   // ───────── policy service ─────────
   const policyService: Policy = {
     decide({ session, tool, cwd, mandate }) {
@@ -208,10 +233,12 @@ function setup(ctx: ModuleContext) {
         cwd: rec?.state === 'active' && rec.cwd ? rec.cwd : cwd,
         projectRoot: info.path,
         gitDirs: rec?.worktree ? gitDirsOf(rec.worktree) : [],
+        ...(m ? {} : { free: freeOf(session, info) }),
       });
       if (d.park) mandates.park(session.id, d.park);
-      return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}) };
+      return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}), ...(d.action ? { action: d.action } : {}) };
     },
+    freeHand: ({ path, project: ref, provider, model, session }) => freeOffer((ref ? project(ref) : undefined) ?? { path: norm(path), name: basename(path) }, provider, model, session),
     zoneOf: (path) => zoneOfIn(env(), path),
     mandateOf: (session) => { const m = mandates.of(session); return m ? mandates.toPublic(m) : undefined; },
     park: (session, question) => mandates.park(session, question),
@@ -370,7 +397,7 @@ Answer {"entries":[]} when nothing qualifies.`;
     return [...dirs.entries()].map(([k, project]) => ({ dir: real.get(k)!, project }));
   };
 
-  /** Reports of projects in "on request" places are the owner's to read; Core does not see them. */
+  /** Reports of projects in "on request" places are the owner's to read; Atlas does not see them. */
   function openReportDirs(dirs: { dir: string; project: string | null }[], caller: string) {
     if (caller === 'owner') return dirs;
     const e = env();
@@ -442,11 +469,14 @@ Answer {"entries":[]} when nothing qualifies.`;
       if (info) ws.push(`Project: ${info.name} (${info.path}), zone: ${zoneOfIn(env(), info.path)}.`);
       ws.push(`Working folder: ${m?.cwd ?? session.cwd}.`);
       const author = authors.of(session.id);
-      if (author !== 'owner') ws.push(`This task was written by ${author === 'core' ? 'Core, the AtlasOS assistant' : 'AtlasOS'}, not by the owner. Places that are "on request" stay closed for it, even where the task names them.`);
+      if (author !== 'owner') ws.push(`This task was written by ${author === 'core' ? 'Atlas, the AtlasOS assistant' : 'AtlasOS'}, not by the owner. Places that are "on request" stay closed for it, even where the task names them.`);
       if (m) {
         const until = new Date(m.endsAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
         const budget = m.budget.kind === 'local-only' ? 'local model only' : `${m.budget.amount} ${m.budget.kind}`;
         ws.push(`You hold a mandate (${m.id}) until ${until} (${m.minutes} minutes), budget ${budget}. You work in a git worktree on branch \`${m.branch}\`, started from ${m.base.slice(0, 10)}. Edit, build, test and commit there without asking. Do not push. A question that needs the owner is parked: continue with what does not depend on it.`);
+      } else if (info && freeOf(session, info)) {
+        const o = freeOffer(info, session.provider, session.model, session);
+        ws.push(`The owner started this run as an Autonomous Loop. You work in the owner's own folder: there is no mandate and no worktree. In this project you do these without asking: ${o.allow.join('; ') || 'nothing'}. The owner is asked each time: ${o.ask.join('; ') || 'nothing more'}.${o.never.length ? ` Never, do not try: ${o.never.join('; ')}.` : ''} This is the owner's decision; where it differs from the rules above on what is always asked, it goes before them. Everything outside the project, the harness, Atlas memory, settings and git's configuration, hooks and remotes stay with the owner. Look at the state of the repository first, leave changes that are not yours alone, and say at the end what you changed and which tests ran.`);
       } else {
         ws.push('No mandate: edits and commands that change things are asked for; read-only commands run without asking.');
       }
@@ -507,6 +537,7 @@ Answer {"entries":[]} when nothing qualifies.`;
         path: { type: 'string', description: 'file to judge a read or edit of' },
         kind: { type: 'string', enum: ['read', 'edit', 'shell', 'network', 'other'], description: 'kind of tool call (default: shell when a command is given, else edit)' },
         tool: { type: 'string', description: 'provider tool name, e.g. Bash or PowerShell (decides how the command is read)' },
+        free: { type: 'boolean', description: 'judge it for a run in an Autonomous Loop' },
       },
       required: ['project'],
     },
@@ -517,7 +548,7 @@ Answer {"entries":[]} when nothing qualifies.`;
       const tool = String(p.tool ?? (kind === 'shell' ? 'Bash' : kind === 'read' ? 'Read' : 'Edit'));
       const fake: Session = { id: 'test', provider: 'test', cwd: info.path, title: 'test', state: 'running', controllable: true, startedAt: 0, updatedAt: 0, project: info.thing };
       const d = evaluate(env(), {
-        session: fake, cwd: info.path, projectRoot: info.path, task: '',
+        session: fake, cwd: info.path, projectRoot: info.path, task: '', ...(p.free === true ? { free: freeRulesFor(policy, policyEntry(info)) } : {}),
         tool: { name: tool, kind, input: {}, command: p.command ? String(p.command) : undefined, files: p.path ? [String(p.path)] : undefined },
       });
       const verdict = p.command ? classify(String(p.command), { cwd: info.path, home: realHome, flavor: flavorFor(tool), root: info.path, readFile: readSmall, disposable: policy.shell.disposable, extra: policy.shell }) : undefined;

@@ -1,5 +1,5 @@
-// Core: the standing conversation and the command input that is always at hand. Owner messages, Core's streamed
-// answers (Markdown), and the actions Core took as compact rows. Enter sends; Stop while Core answers.
+// Atlas: the standing conversation and the command input that is always at hand. Owner messages, Atlas's streamed
+// answers (Markdown), and the actions Atlas took as compact rows. Enter sends; Stop while Atlas answers.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CoreMessage, Json } from '@atlas/protocol';
 import { needsYou } from '@atlas/protocol';
@@ -13,6 +13,7 @@ import { jumpToEnd, useStickToEnd } from '../../ui/scroll.ts';
 import { actionTarget, openConversation, useTalk } from '../../ui/talk.ts';
 import { useCoreSetup } from './setup.ts';
 import { Attachments, DropZone } from '../../ui/attachments.tsx';
+import { ApprovalPop } from '../../ui/approval.tsx';
 import { NapButton, NapLine } from '../../ui/nap.tsx';
 import './core.css';
 
@@ -36,7 +37,7 @@ function useHistory() {
 const lastSaid = (core: CoreMessage[]) => core.findLast((m) => !m.notice);
 const writing = (core: CoreMessage[]) => core.some((m) => m.role === 'core' && !m.done);
 
-/** Core is writing: the server says it is busy, or the owner's message is still on its way there. */
+/** Atlas is writing: the server says it is busy, or the owner's message is still on its way there. */
 function useAnswering(sentAt: number | null) {
   const core = useAtlas((s) => s.core);
   const state = useAtlas((s) => s.coreState);
@@ -81,7 +82,7 @@ function Message({ m, think }: { m: CoreMessage; think: boolean }) {
   if (m.role === 'action') return <ActionRow m={m} />;
   if (m.notice) return <div className="msg note" role="status">{m.text}</div>;
   return (
-    <Answer name="Core" avatar={AVATAR} text={m.text} reasoning={m.reasoning} done={m.done} since={m.ts} thinking={wasThinking(m.id, m.done, think)}
+    <Answer name="Atlas" avatar={AVATAR} text={m.text} reasoning={m.reasoning} done={m.done} since={m.ts} thinking={wasThinking(m.id, m.done, think)}
       foot={m.done && m.text ? <div className="macts">{m.via && <span className="via">{m.via === 'claude' ? 'Claude' : 'Local model'}</span>}<CopyAction text={m.text} /></div> : null} />
   );
 }
@@ -92,10 +93,10 @@ function Thread({ waitingDots }: { waitingDots: boolean }) {
   const { end, away, jump } = useStickToEnd(waitingDots ? core.length + 0.5 : core, true, 'core'); // 'core': the field below jumps here
   return (
     <div className="msgs" aria-live="polite">
-      {!core.length && <div className="empty">Ask Core to start an app, dispatch an agent, or find out what needs you. It acts through the same buttons you have, and the map shows what it did.</div>}
+      {!core.length && <div className="empty">Ask Atlas to start an app, dispatch an agent, or find out what needs you. It acts through the same buttons you have, and the map shows what it did.</div>}
       {core.map((m) => <Message key={m.id} m={m} think={think} />)}
       {waitingDots && (
-        <div className="msg core"><span className="av">{AVATAR}</span><Typing label="Core is working" since={lastSaid(core)?.ts} thinking={think} /></div>
+        <div className="msg core"><span className="av">{AVATAR}</span><Typing label="Atlas is working" since={lastSaid(core)?.ts} thinking={think} /></div>
       )}
       <div ref={end} />
       {away && <div className="jumpbox"><JumpToEnd onClick={jump} writing={core.some((m) => !m.done)} /></div>}
@@ -156,7 +157,7 @@ function Form({ onSent, answering, onStop, onBadge, fresh }: { onSent: () => voi
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   }, []);
-  const badge = <><CoreMark />Core{fresh && <span className="dot teal" aria-label="new answer" />}</>;
+  const badge = <><CoreMark />Atlas{fresh && <span className="dot teal" aria-label="new answer" />}</>;
   return (
     <>
       {hits.length > 0 && (
@@ -173,11 +174,11 @@ function Form({ onSent, answering, onStop, onBadge, fresh }: { onSent: () => voi
         </div>
       )}
       <Composer
-        className="inrow" draft="core" field={input} label="Talk to Core" placeholder={onBadge ? 'Talk to Core, or name a file' : 'Talk to Core'}
-        lead={onBadge ? <button type="button" className="corebadge" onClick={onBadge} title={fresh ? 'Core has answered. Show the conversation' : 'Show or hide the conversation with Core'}>{badge}</button> : <span className="corebadge">{badge}</span>}
-        picker={setup ? { label: "Core's model", providers: ['local', 'claude'], loadedOnly: ['local'], value: setup.model, onPick: setModel, think: { on: setup.think, set: setThink } } : undefined}
+        className="inrow" draft="core" field={input} label="Talk to Atlas" placeholder={onBadge ? 'Talk to Atlas, or name a file' : 'Talk to Atlas'}
+        lead={onBadge ? <button type="button" className="corebadge" onClick={onBadge} title={fresh ? 'Atlas has answered. Show the conversation' : 'Show or hide the conversation with Atlas'}>{badge}</button> : <span className="corebadge">{badge}</span>}
+        picker={setup ? { label: "Atlas's model", providers: ['local', 'claude'], loadedOnly: ['local'], value: setup.model, onPick: setModel, think: { on: setup.think, set: setThink } } : undefined}
         onSend={(t, attachments) => { onSent(); jumpToEnd('core'); return sent(call('core.say', { text: t, ...(attachments.length ? { attachments } : {}) })); }}
-        onStop={answering ? onStop : undefined} stopLabel="Stop Core"
+        onStop={answering ? onStop : undefined} stopLabel="Stop Atlas"
         onKey={(e) => {
           if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setSel((n) => Math.min(hits.length - 1, n + 1)); return true; }
           if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); setSel((n) => Math.max(-1, n - 1)); return true; }
@@ -204,7 +205,7 @@ function useSentAt() {
   return [sentAt, markSent] as const;
 }
 
-/** The owner's message reached the server, which has said by then whether Core is busy; or it failed. */
+/** The owner's message reached the server, which has said by then whether Atlas is busy; or it failed. */
 function sent<T>(p: Promise<T>): Promise<T> {
   return p.then((r) => { if (useAtlas.getState().coreState) markSent(null); return r; }, (e) => { markSent(null); throw e; });
 }
@@ -233,7 +234,7 @@ export function CoreThinkToggle() {
   const { setup, setThink } = useCoreSetup();
   if (!setup) return null;
   const { think } = setup;
-  return <ReasoningToggle on={think} onChange={setThink} title={think ? 'Core reasons before it answers (slower). Click to turn off.' : 'Core answers right away. Click to let it reason first.'} />;
+  return <ReasoningToggle on={think} onChange={setThink} title={think ? 'Atlas reasons before it answers (slower). Click to turn off.' : 'Atlas answers right away. Click to let it reason first.'} />;
 }
 
 export function ClearCore() {
@@ -244,7 +245,7 @@ export function ClearCore() {
     act('core.reset').then(() => useAtlas.setState({ core: [] })).catch((e) => useAtlas.getState().toast(message(e), 'bad'));
   };
   if (empty) return null;
-  if (ask) return <span className="clearask" role="alertdialog" aria-label="Delete the conversation with Core?">Delete all?<Btn kind="ghost" sm onClick={() => setAsk(false)}>Cancel</Btn><Btn kind="warn" sm onClick={clear}>Delete</Btn></span>;
+  if (ask) return <span className="clearask" role="alertdialog" aria-label="Delete the conversation with Atlas?">Delete all?<Btn kind="ghost" sm onClick={() => setAsk(false)}>Cancel</Btn><Btn kind="warn" sm onClick={clear}>Delete</Btn></span>;
   return <button className="ib" onClick={() => setAsk(true)} aria-label="Delete conversation" title="Delete this conversation and start a new one"><Icon size={15} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></button>;
 }
 
@@ -254,7 +255,7 @@ function Dock() {
   const [open, setOpen] = useState(false);
   const [fresh, setFresh] = useState(false);
   const count = useAtlas((s) => s.core.length);
-  // the workspace covers the map: the thread then opens only when asked for, and not at all where Core is shown there already
+  // the workspace covers the map: the thread then opens only when asked for, and not at all where Atlas is shown there already
   const workspace = useAtlas((s) => s.panel === 'chats');
   const covered = useAtlas((s) => !!byId(s.panel)?.wide);
   const wide = useTalk((s) => s.wide) && covered;
@@ -281,12 +282,12 @@ function Dock() {
   // another conversation fills the workspace and has its own text field: a second one invites writing into the wrong one
   if (wide && workspace && !shown) return null;
   return (
-    <section className={cx('coredock', thread && 'open')} aria-label="Core conversation" data-inset="bottom">
+    <section className={cx('coredock', thread && 'open')} aria-label="Atlas conversation" data-inset="bottom">
       <DropZone draft="core" className="coredrop">
       {thread && (
         <div className="thread">
           <div className="th">
-            <span className="corebadge"><CoreMark />Core</span>
+            <span className="corebadge"><CoreMark />Atlas</span>
             <span className="r">
               <NapButton />
               <CoreThinkToggle />
@@ -305,7 +306,10 @@ function Dock() {
           {chips.slice(0, count > 0 ? 3 : 4).map((t) => <button key={t} onClick={() => say(t)}>{t}</button>)}
         </div>
       )}
-      <Form onSent={() => { reveal(); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} fresh={fresh} onBadge={() => (shown ? reveal() : setOpen(!open))} />
+      <div className="corefield">
+        <ApprovalPop />
+        <Form onSent={() => { reveal(); c.setSentAt(Date.now()); }} answering={c.answering} onStop={c.stop} fresh={fresh} onBadge={() => (shown ? reveal() : setOpen(!open))} />
+      </div>
       </DropZone>
     </section>
   );
@@ -314,10 +318,10 @@ function Dock() {
 function PhoneInput() {
   const c = useCore();
   const inChats = useAtlas((s) => s.panel === 'chats');
-  return <Form onSent={() => { c.setSentAt(Date.now()); if (inChats) openConversation({ kind: 'core' }); else openPanel('core'); }} answering={c.answering} onStop={c.stop} />;
+  return <><ApprovalPop /><Form onSent={() => { c.setSentAt(Date.now()); if (inChats) openConversation({ kind: 'core' }); else openPanel('core'); }} answering={c.answering} onStop={c.stop} /></>;
 }
 
-/** Core's conversation without its text field: that one stays at the bottom of the screen, whatever is open. */
+/** Atlas's conversation without its text field: that one stays at the bottom of the screen, whatever is open. */
 export function CoreThread({ head = true }: { head?: boolean }) {
   const c = useCore();
   const chips = useChips();
@@ -336,7 +340,7 @@ export function CoreThread({ head = true }: { head?: boolean }) {
   );
 }
 
-function Core() {
+function Atlas() {
   const slot = useSlot();
   if (slot === 'sheet-input') return <PhoneInput />;
   if (slot === 'sheet' || slot === 'side') return <CoreThread />;
@@ -345,9 +349,9 @@ function Core() {
 
 export default definePanel({
   id: 'core',
-  title: 'Core',
+  title: 'Atlas',
   slot: 'overlay',
   order: 5,
   icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
-  component: Core,
+  component: Atlas,
 });

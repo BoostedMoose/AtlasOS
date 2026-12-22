@@ -88,7 +88,7 @@ export function StartPage() {
           title="Folders added"
           detail={placeProblems.length ? placeProblems.join(' ') : places.length
             ? `${places.length} ${places.length === 1 ? 'folder' : 'folders'}: ${places.map((p) => p.name).join(', ')}`
-            : 'Tell Atlas which folders hold your projects and files.'}
+            : 'Tell AtlasOS which folders hold your projects and files.'}
         >
           <Button kind={places.length ? 'default' : 'pri'} onClick={() => go('places', places.length ? null : 'add')}>{places.length ? 'Folders' : 'Add a folder'}</Button>
         </Line>
@@ -122,7 +122,7 @@ export function StartPage() {
               : modelTest.result.reason ?? 'It did not answer.'
             : modelTest.error ?? (model.result?.ok
               ? `${modelFileName(model.result.model ?? '') || 'A model'} is loaded${model.result.tokensPerSec ? ` · ${Math.round(model.result.tokensPerSec)} tokens/s` : ''}.`
-              : failText(model) ?? (model.available ? 'Core and background jobs run on it, without subscription limits.' : undefined))}
+              : failText(model) ?? (model.available ? 'Atlas and background jobs run on it, without subscription limits.' : undefined))}
         >
           {modelTest.available || model.available
             ? <Button onClick={() => void (modelTest.available ? modelTest.run() : model.run())} busy={modelTest.busy || model.busy}>Test</Button>
@@ -162,7 +162,7 @@ export function StartPage() {
           title="Offline Wikipedia"
           detail={knowledgeState === 'done'
             ? `${knowledge.result?.sources?.length} ${knowledge.result?.sources?.length === 1 ? 'archive' : 'archives'} ready: ${knowledge.result?.sources?.map((s) => s.name).join(', ')}`
-            : failText(knowledge) ?? (knowledge.available ? 'Core can look things up without the internet, from a Kiwix archive.' : undefined)}
+            : failText(knowledge) ?? (knowledge.available ? 'Atlas can look things up without the internet, from a Kiwix archive.' : undefined)}
         >
           {knowledge.available ? <Button onClick={() => go('knowledge', knowledgeState === 'done' ? null : 'detect')}>{knowledgeState === 'done' ? 'Knowledge' : 'Find archives'}</Button> : <Unavailable />}
         </Line>

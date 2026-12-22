@@ -10,6 +10,7 @@
 // It also collects the paths read and written where it can work them out, so the policy can check zones.
 // This is a static reading of text: it cannot see what a program does once it runs.
 import { basename, dirname, extname, join } from 'node:path';
+import type { FreeCommand } from '@atlas/protocol';
 import { isInside, resolveFrom } from './paths.ts';
 
 export type Flavor = 'posix' | 'powershell' | 'auto';
@@ -29,7 +30,14 @@ export interface ShellOptions {
   disposable?: string[];
   /** owner-supplied command prefixes, e.g. "just build" as work. They cannot lower an owner-level command. */
   extra?: { read?: string[]; work?: string[]; owner?: string[] };
+  /** single commands the owner set for a free hand (see freehand.ts); they never lift what is marked 'fixed' */
+  commands?: FreeCommand[];
 }
+
+/** One thing a command does, with the kind of action it is (FREE_ACTIONS in the protocol).
+ *  'fixed': always the owner's decision. undefined: asked, unless the owner listed the command itself.
+ *  'listed', 'listed-ask', 'listed-never': the owner's own rule for this command. */
+export interface Need { level: Level; action?: string; text: string }
 
 export interface ShellVerdict {
   level: Level;
@@ -38,13 +46,17 @@ export interface ShellVerdict {
   reads: string[];
   writes: string[];
   network: boolean;
+  /** everything the command does beyond reading, most serious first */
+  needs: Need[];
+  /** network use other than fetching the project's dependencies */
+  openNetwork: boolean;
 }
 
 const MAX_DEPTH = 4;
 
 // ───────────────────────── accumulation ─────────────────────────
 
-interface Reason { level: Level; text: string; unknown: boolean }
+interface Reason { level: Level; text: string; unknown: boolean; action?: string }
 
 class Acc {
   level: Level = 'read';
@@ -52,20 +64,23 @@ class Acc {
   reads = new Set<string>();
   writes = new Set<string>();
   network = false;
+  /** fetches the project's dependencies */
+  depsNetwork = false;
   /** the text could not be split into commands at all */
   unreadable = false;
 
-  raise(level: Level, text: string, unknown = false) {
+  raise(level: Level, text: string, unknown = false, action?: string) {
     if (RANK[level] > RANK[this.level]) this.level = level;
-    if (RANK[level] > 0 && !this.reasons.some((r) => r.text === text)) this.reasons.push({ level, text, unknown });
+    if (RANK[level] > 0 && !this.reasons.some((r) => r.text === text && r.action === action)) this.reasons.push({ level, text, unknown, action });
   }
 
   merge(o: Acc) {
-    for (const r of o.reasons) this.raise(r.level, r.text, r.unknown);
+    for (const r of o.reasons) this.raise(r.level, r.text, r.unknown, r.action);
     if (RANK[o.level] > RANK[this.level]) this.level = o.level;
     for (const p of o.reads) this.reads.add(p);
     for (const p of o.writes) this.writes.add(p);
     this.network ||= o.network;
+    this.depsNetwork ||= o.depsNetwork;
   }
 
   /** inside a script, lines AtlasOS does not understand count as running the script (work); owner hits stay */
@@ -75,8 +90,12 @@ class Acc {
   }
 
   verdict(): ShellVerdict {
-    const reasons = [...this.reasons].sort((a, b) => RANK[b.level] - RANK[a.level]).map((r) => r.text);
-    return { level: this.level, reasons, reads: [...this.reads], writes: [...this.writes], network: this.network };
+    const sorted = [...this.reasons].sort((a, b) => RANK[b.level] - RANK[a.level]);
+    return {
+      level: this.level, reasons: [...new Set(sorted.map((r) => r.text))], reads: [...this.reads], writes: [...this.writes],
+      network: this.network || this.depsNetwork, openNetwork: this.network,
+      needs: sorted.map((r) => ({ level: r.level, text: r.text, action: r.action ?? (r.level === 'work' ? 'run' : r.unknown ? 'unknown' : undefined) })),
+    };
   }
 }
 
@@ -684,7 +703,7 @@ function redirect(run: Run, target: Word, op: string) {
   if (op === '<<<') return;
   if (target.dyn && !target.v.replace(/\u0000/g, '')) { run.acc.raise('ask', `${reading ? 'reads' : 'writes'} through a redirection to a path only known at run time`, true); return; }
   if (!addPaths(run, [target], reading ? 'reads' : 'writes')) run.acc.raise('ask', `writes through a redirection to a path AtlasOS cannot work out`, true);
-  else if (!reading && !NULL_DEVICES.has(target.v.toLowerCase())) run.acc.raise('work', `writes ${target.v} through a redirection`);
+  else if (!reading && !NULL_DEVICES.has(target.v.toLowerCase())) run.acc.raise('work', `writes ${target.v} through a redirection`, false, 'edit');
 }
 
 /** strip path and extension of a program name: C:\x\git.exe → git */
@@ -699,7 +718,49 @@ function matchesPrefix(words: Word[], prefixes: string[] | undefined): boolean {
   return prefixes.some((p) => { const q = p.trim().toLowerCase(); return q && (line === q || line.startsWith(q + ' ')); });
 }
 
+/** The owner's rule for this very command: the longest one that fits, the stricter one of equals. "ask" and "never" hold for
+ *  everything that begins like this; "allow" only for exactly this command, unless it ends with *. */
+export function ruleFor(words: string[], rules: FreeCommand[] | undefined): FreeCommand | undefined {
+  if (!rules?.length || !words.length) return undefined;
+  const name = progName(words[0]);
+  const lines = [words, [name, ...words.slice(1)]];
+  if (name === 'git') {
+    let i = 1;
+    while (i < words.length && words[i].startsWith('-')) i += words[i] === '-C' || words[i] === '-c' ? 2 : 1;
+    lines.push(['git', ...words.slice(i)]);
+  }
+  const said = lines.map((l) => l.join(' ').toLowerCase());
+  const strict = { never: 2, ask: 1, allow: 0 };
+  let best: FreeCommand | undefined;
+  let length = -1;
+  for (const r of rules) {
+    const open = /\s*\*$/.test(r.match);
+    const want = r.match.replace(/\s*\*$/, '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!want) continue;
+    if (!said.some((l) => l === want || ((open || r.do !== 'allow') && l.startsWith(want + ' ')))) continue;
+    if (want.length > length || (want.length === length && strict[r.do] > strict[best!.do])) { best = r; length = want.length; }
+  }
+  return best;
+}
+
 function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
+  const rule = ruleFor(input.map((w) => w.v), run.o.commands);
+  if (!rule) return plainCommand(run, input, heredocs, callOp);
+  if (rule.do !== 'allow') {
+    run.acc.raise('ask', `${show(input)} is one of your exceptions ("${rule.match}")`, false, rule.do === 'never' ? 'listed-never' : 'listed-ask');
+    return plainCommand(run, input, heredocs, callOp);
+  }
+  // what the command does counts as allowed; where it reads and writes is still checked
+  const outer = run.acc;
+  const own = new Acc();
+  run.acc = own;
+  try { plainCommand(run, input, heredocs, callOp); } finally { run.acc = outer; }
+  for (const r of own.reasons) if (r.action !== 'fixed' && !r.action?.startsWith('listed-')) r.action = 'listed';
+  own.network = own.depsNetwork = false;
+  outer.merge(own);
+}
+
+function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   const { acc } = run;
   let words = input;
   // leading assignments: FOO=1 cmd
@@ -751,20 +812,24 @@ function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   if (READ.has(name) || extraRead) { readArgs(run, a.pos, line); return; }
   if (SEARCH.has(name)) { readArgs(run, a.pos.slice(a.value('-e', '--regexp', '-pattern', '-f') ? 0 : 1), line); return; }
   if (DELETE.has(name)) { remove(run, a, line, name); return; }
-  if (MOVE.has(name)) { acc.raise('owner', `${line} moves or renames files`); addPaths(run, a.pos, 'writes'); return; }
-  if (SYSTEM.has(name)) { acc.raise('owner', `${line} changes the system (${name})`); return; }
+  if (MOVE.has(name)) {
+    acc.raise('owner', `${line} moves or renames files`, false, 'move');
+    if (!addPaths(run, a.pos, 'writes') || a.pos.some((w) => w.dyn)) acc.raise('ask', `${line} moves a path only known at run time`, true, 'fixed');
+    return;
+  }
+  if (SYSTEM.has(name)) { acc.raise('owner', `${line} changes the system (${name})`, false, 'fixed'); return; }
   if (SYSTEM_PKG.has(name)) {
     const sub = a.pos[0]?.v.toLowerCase() ?? '';
     if (/^(list|search|show|info|outdated|query|-l|--list)$/.test(sub) || /^(find-module|get-package)$/.test(name)) return;
-    acc.raise('owner', `${line} installs or removes software system-wide`);
+    acc.raise('owner', `${line} installs or removes software system-wide`, false, 'install');
     return;
   }
   if (WRITE.has(name)) { write(run, name, a, line); return; }
   if (BUILD.has(name)) { build(run, name, a, line); return; }
-  if (PROCESS.has(name)) { acc.raise('ask', `${line} stops processes; AtlasOS cannot tell which ones belong to the task`); return; }
+  if (PROCESS.has(name)) { acc.raise('ask', `${line} stops processes; AtlasOS cannot tell which ones belong to the task`, false, 'process'); return; }
   if (NET_CLIENT.has(name)) { netClient(run, a, line); return; }
-  if (NET_PROBE.has(name)) { acc.network = true; acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`); return; }
-  if (REMOTE.has(name)) { acc.raise('owner', `${line} works on another machine`); return; }
+  if (NET_PROBE.has(name)) { acc.network = true; acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`, false, 'send'); return; }
+  if (REMOTE.has(name)) { acc.raise('owner', `${line} works on another machine`, false, 'remote'); localArgs(run, a, line); return; }
   if (OPENERS.has(name)) { acc.raise('ask', `${line} opens a program on the owner's desktop`); return; }
   if (SHELLS.has(name)) { shell(run, name, rest, heredocs, line); return; }
   if (WRAPPERS.has(name)) { command(run, wrapped(rest, name), heredocs, false); return; }
@@ -784,6 +849,12 @@ function readArgs(run: Run, pos: Word[], line: string) {
   if (!addPaths(run, pos, 'reads')) run.acc.raise('ask', `${line} reads a path only known at run time`, true);
 }
 
+/** What a copy to or from another machine touches here: read and written, as it cannot be told apart. */
+function localArgs(run: Run, a: Args, line: string) {
+  const here = a.pos.filter((w) => !/^[^/\\]{2,}:/.test(w.v) && /[\\/.]/.test(w.v) && !/@/.test(w.v));
+  if (/^`(scp|sftp|rsync)\b/.test(line) && !addPaths(run, here, 'reads')) run.acc.raise('ask', `${line} copies a path only known at run time`, true, 'fixed');
+}
+
 function disposable(run: Run, p: string): boolean {
   const root = run.o.root;
   const names = run.o.disposable ?? [];
@@ -801,7 +872,11 @@ function remove(run: Run, a: Args, line: string, name: string) {
     run.acc.raise('work', `${line} deletes build output inside the project`);
     return;
   }
-  run.acc.raise('owner', `${line} deletes files`);
+  run.acc.raise('owner', `${line} deletes files`, false, 'delete');
+  // with the owner's leave to delete, these are still theirs: a path nobody can see beforehand, and the project as a whole
+  if (!ok || targets.some((w) => w.dyn)) run.acc.raise('ask', `${line} deletes a path only known at run time`, true, 'fixed');
+  const root = run.o.root;
+  if (root && targets.some((w) => { const p = resolvePath(run, w); return !!p && isInside(p, root); })) run.acc.raise('ask', `${line} deletes everything in the project folder`, false, 'fixed');
 }
 
 function write(run: Run, name: string, a: Args, line: string) {
@@ -810,7 +885,7 @@ function write(run: Run, name: string, a: Args, line: string) {
     const flags = a.all.map((w) => w.v).join(' ');
     if (/(^|\s)-?[a-z]*t[a-z]*(\s|$)|--list/.test(flags) && !/(^|\s)-?[a-z]*[cxru][a-z]*(\s|$)/.test(flags)) { readArgs(run, a.pos, line); return; }
   }
-  if (name === 'chmod' && a.pos[0]) { if (!addPaths(run, a.pos.slice(1), 'writes')) acc.raise('ask', `${line} changes a path only known at run time`, true); acc.raise('work', `${line} changes file permissions`); return; }
+  if (name === 'chmod' && a.pos[0]) { if (!addPaths(run, a.pos.slice(1), 'writes')) acc.raise('ask', `${line} changes a path only known at run time`, true); acc.raise('work', `${line} changes file permissions`, false, 'edit'); return; }
   if (name === 'robocopy' && a.all.some((w) => /^\/(mir|purge|mov|move)$/i.test(w.v))) { acc.raise('owner', `${line} deletes or moves files (robocopy /MIR, /PURGE or /MOVE)`); return; }
   const targets = a.pos.filter((w) => !/^\/[a-z]{1,3}(:.*)?$/i.test(w.v) || !/^(xcopy|robocopy|copy|mklink)$/.test(name));
   // for copies only the destination is written
@@ -822,19 +897,19 @@ function write(run: Run, name: string, a: Args, line: string) {
     addPaths(run, reads, 'reads');
     if (!addPaths(run, writes, 'writes')) acc.raise('ask', `${line} copies to a path only known at run time`, true);
   } else if (!addPaths(run, targets.filter((t) => !/^(-|\+)/.test(t.v)), 'writes')) acc.raise('ask', `${line} writes to a path only known at run time`, true);
-  acc.raise('work', `${line} writes files`);
+  acc.raise('work', `${line} writes files`, false, 'edit');
 }
 
 function build(run: Run, name: string, a: Args, line: string) {
   const { acc } = run;
   const sub = a.pos.map((w) => w.v.toLowerCase());
-  if ((name === 'mvn' || name === 'mvnw') && sub.some((s) => s === 'deploy' || s.startsWith('release:'))) { acc.raise('owner', `${line} publishes artifacts`); return; }
-  if ((name === 'gradle' || name === 'gradlew') && sub.some((s) => /^publish/.test(s) || s === 'uploadarchives')) { acc.raise('owner', `${line} publishes artifacts`); return; }
-  if (name === 'cmake' && a.has('--install')) { acc.raise('owner', `${line} installs into the system`); return; }
+  if ((name === 'mvn' || name === 'mvnw') && sub.some((s) => s === 'deploy' || s.startsWith('release:'))) { acc.raise('owner', `${line} publishes artifacts`, false, 'publish'); return; }
+  if ((name === 'gradle' || name === 'gradlew') && sub.some((s) => /^publish/.test(s) || s === 'uploadarchives')) { acc.raise('owner', `${line} publishes artifacts`, false, 'publish'); return; }
+  if (name === 'cmake' && a.has('--install')) { acc.raise('owner', `${line} installs into the system`, false, 'install'); return; }
   if (name === 'ninja' || name === 'just' || name === 'task') {
-    if (sub.includes('install')) { acc.raise('owner', `${line} installs into the system`); return; }
+    if (sub.includes('install')) { acc.raise('owner', `${line} installs into the system`, false, 'install'); return; }
   }
-  if (name === 'playwright' && sub[0] === 'install' && a.has('--with-deps')) { acc.raise('owner', `${line} installs system packages`); return; }
+  if (name === 'playwright' && sub[0] === 'install' && a.has('--with-deps')) { acc.raise('owner', `${line} installs system packages`, false, 'install'); return; }
   acc.raise('work', `${line} builds, tests or checks the project`);
 }
 
@@ -843,7 +918,13 @@ function netClient(run: Run, a: Args, line: string) {
   acc.network = true;
   const method = a.value('-x', '--request', '-method')?.v.toUpperCase();
   const sends = a.has('-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-F', '--form', '-T', '--upload-file', '--json', '-body', '-infile', '--post-data', '--post-file');
-  if ((method && method !== 'GET' && method !== 'HEAD') || sends) { acc.raise('owner', `${line} sends data to a server`); return; }
+  if ((method && method !== 'GET' && method !== 'HEAD') || sends) {
+    acc.raise('owner', `${line} sends data to a server`, false, 'send');
+    // files that go along
+    const files = a.all.flatMap((w) => { const m = /(?:^|=)@(.+)$/.exec(w.v); return m && m[1] !== '-' ? [{ ...w, v: m[1] }] : []; });
+    const upload = a.value('-T', '--upload-file', '-infile', '--post-file');
+    if (!addPaths(run, upload ? [...files, upload] : files, 'reads')) acc.raise('ask', `${line} sends a file only known at run time`, true, 'fixed');
+  }
   const out = a.value('-o', '--output', '-outfile', '-O', '--output-document');
   if (out) { if (!addPaths(run, [out], 'writes')) acc.raise('ask', `${line} saves to a path only known at run time`, true); acc.raise('work', `${line} downloads a file`); return; }
   if (a.has('-O', '--remote-name')) { addPaths(run, [{ k: 'w', v: '.', dyn: false, quoted: false, subs: [] }], 'writes'); acc.raise('work', `${line} downloads a file`); return; }
@@ -889,7 +970,7 @@ function textScan(run: Run, text: string, what: string, line: string) {
 
 function inlineCode(run: Run, code: string, line: string) {
   for (const [re, what] of OWNER_TEXT) if (re.test(code)) { run.acc.raise('owner', `${line}: the code ${what}`); return; }
-  if (CODE_RISK.test(code)) run.acc.raise('ask', `${line} runs inline code that can reach files, processes or the network`, true);
+  if (CODE_RISK.test(code)) run.acc.raise('ask', `${line} runs inline code that can reach files, processes or the network`, true, 'run');
 }
 
 function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], line: string) {
@@ -913,7 +994,7 @@ function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], l
     const sub = a.pos[0]?.v.toLowerCase();
     if (name === 'bun' && sub && !/\.(m?[jt]sx?|cjs)$/.test(sub)) { jsPackage(run, name, rest, line); return; }
     if (sub === 'test' || sub === 'check' || sub === 'lint' || sub === 'fmt' || sub === 'bench' || sub === 'compile') { acc.raise('work', `${line} builds, tests or checks the project`); return; }
-    if (sub === 'install' && a.has('-g', '--global')) { acc.raise('owner', `${line} installs system-wide`); return; }
+    if (sub === 'install' && a.has('-g', '--global')) { acc.raise('owner', `${line} installs system-wide`, false, 'install'); return; }
     if (sub === 'eval') { const c = a.pos[1]; if (!c || c.dyn) acc.raise('ask', `${line} runs code built at run time`, true); else inlineCode(run, c.v, line); return; }
     if (sub === 'run' || sub === 'task') { const f = a.pos[1]; if (f) { const p = resolvePath(run, f); const t = p ? run.o.readFile?.(p) : undefined; if (t !== undefined && p) programFile(run, p, t, line); else acc.raise('work', `${line} runs a program; AtlasOS cannot see everything a program does`); } return; }
   }
@@ -935,7 +1016,7 @@ function pip(run: Run, rest: Word[], line: string) {
   const sub = rest.find((w) => !w.v.startsWith('-'))?.v.toLowerCase() ?? '';
   if (/^(list|show|freeze|check|config|debug|help|index|inspect|search|--version)$/.test(sub) || sub === '') return;
   if (sub === 'download' || sub === 'wheel') { run.acc.raise('work', `${line} downloads packages into the project`); return; }
-  run.acc.raise('owner', `${line} installs or removes Python packages, possibly system-wide (AtlasOS cannot tell whether a virtual environment is active)`);
+  run.acc.raise('owner', `${line} installs or removes Python packages, possibly system-wide (AtlasOS cannot tell whether a virtual environment is active)`, false, 'install');
 }
 
 /** npm, pnpm, yarn, bun */
@@ -943,14 +1024,14 @@ function jsPackage(run: Run, name: string, rest: Word[], line: string) {
   const { acc } = run;
   const a = args(rest, ['--prefix', '-C', '--dir', '--filter', '-w', '--workspace', '--cwd']);
   let pos = a.pos.map((w) => w.v);
-  if (pos[0]?.toLowerCase() === 'global' && name === 'yarn') { acc.raise('owner', `${line} installs system-wide`); return; }
+  if (pos[0]?.toLowerCase() === 'global' && name === 'yarn') { acc.raise('owner', `${line} installs system-wide`, false, 'install'); return; }
   const sub = (pos[0] ?? (name === 'yarn' ? 'install' : '')).toLowerCase();
   const global = a.has('-g', '--global', '--location=global');
-  if (/^(publish|unpublish|deprecate|dist-tag|owner|access|adduser|login|logout|token|team|org|star|unstar|hook|release|npm)$/.test(sub)) { acc.raise('owner', `${line} publishes or changes a registry account`); return; }
+  if (/^(publish|unpublish|deprecate|dist-tag|owner|access|adduser|login|logout|token|team|org|star|unstar|hook|release|npm)$/.test(sub)) { acc.raise('owner', `${line} publishes or changes a registry account`, false, /^(publish|unpublish|deprecate|dist-tag|release)$/.test(sub) ? 'publish' : undefined); return; }
   if (/^(i|in|ins|inst|insta|instal|install|isntall|add|ci|clean-install|uninstall|un|unlink|remove|rm|r|update|up|upgrade|dedupe|ddp|prune|rebuild|rb|link|ln)$/.test(sub)) {
-    if (global || sub === 'link' || sub === 'ln') { acc.raise('owner', `${line} installs or links system-wide`); return; }
-    acc.network = true;
-    acc.raise('work', `${line} installs the project's dependencies into the project`);
+    if (global || sub === 'link' || sub === 'ln') { acc.raise('owner', `${line} installs or links system-wide`, false, 'install'); return; }
+    acc.depsNetwork = true;
+    acc.raise('work', `${line} installs the project's dependencies into the project`, false, 'deps');
     return;
   }
   if (/^(ls|list|ll|la|view|v|info|show|outdated|why|explain|root|bin|prefix|help|search|s|find|doctor|fund|audit|query|get|whoami|ping|completion|licenses|-v|--version|version)$/.test(sub) && !(sub === 'version' && pos[1]) && !(sub === 'audit' && pos[1] === 'fix')) {
@@ -959,11 +1040,12 @@ function jsPackage(run: Run, name: string, rest: Word[], line: string) {
   }
   if (sub === 'config' || sub === 'c' || sub === 'set') {
     if (/^(get|list|ls)$/.test(pos[1] ?? '')) return;
-    acc.raise('owner', `${line} changes the package manager's user configuration`);
+    acc.raise('owner', `${line} changes the package manager's user configuration`, false, 'fixed');
     return;
   }
   if (sub === 'version' || sub === 'pack' || sub === 'audit' || sub === 'init' || sub === 'create' || sub === 'cache' || sub === 'shrinkwrap' || sub === 'pkg' || sub === 'set-script') {
-    acc.raise('work', `${line} changes files in the project`);
+    // npm version commits and sets a tag
+    acc.raise('work', `${line} changes files in the project`, false, sub === 'version' ? 'tag' : undefined);
     return;
   }
   if (sub === 'exec' || sub === 'x' || sub === 'dlx') { npx(run, rest.slice(rest.findIndex((w) => w.v.toLowerCase() === sub) + 1), line); return; }
@@ -980,7 +1062,7 @@ function jsPackage(run: Run, name: string, rest: Word[], line: string) {
 
 function packageScript(run: Run, script: string, line: string, manager: string, dir: string | null) {
   const { acc } = run;
-  if (/^(publish|release|deploy|ship|push|upload)/.test(script)) { acc.raise('owner', `${line} runs the "${script}" script, which by its name publishes`); return; }
+  if (/^(publish|release|deploy|ship|push|upload)/.test(script)) { acc.raise('owner', `${line} runs the "${script}" script, which by its name publishes`, false, 'publish'); }
   const pkgPath = dir ? join(dir, 'package.json') : '';
   const raw = dir ? run.o.readFile?.(pkgPath) : undefined;
   let scripts: Record<string, string> | undefined;
@@ -1022,7 +1104,7 @@ function npx(run: Run, rest: Word[], line: string) {
     if (n === 'lerna' && restArgs[0]?.v !== 'publish' && restArgs[0]?.v !== 'version') { acc.raise('work', `${line} runs package scripts across the workspace`); return; }
     if (n === 'changeset' && restArgs[0]?.v !== 'publish') { acc.raise('work', `${line} records a change set`); return; }
     if ((n === 'wrangler' || n === 'netlify' || n === 'vercel' || n === 'firebase') && restArgs[0] && /^(dev|build|whoami|login)$/.test(restArgs[0].v)) { acc.raise('work', `${line} runs a local tool`); return; }
-    acc.raise('owner', `${line} publishes or deploys`);
+    acc.raise('owner', `${line} publishes or deploys`, false, 'publish');
     return;
   }
   if (BUILD.has(n) || /^(typescript|ts-node|tsx|eslint|prettier|vitest|jest|@biomejs\/biome|@playwright\/test|vue-tsc|svelte-check|concurrently|cross-env|npm-run-all|run-s|run-p|husky|lint-staged|tailwindcss|postcss|sass|less|tsup|unbuild|vite-node|c8|nyc)$/.test(n)) {
@@ -1126,8 +1208,8 @@ function git(c: Call) {
   while (i < r.length && r[i].v.startsWith('-')) {
     const f = r[i].v;
     if (f === '-C') { const p = r[i + 1]; cwd = p && !p.dyn && cwd !== null ? resolveFrom(cwd, p.v) : null; i += 2; continue; }
-    if (f === '-c' || f.startsWith('--config-env')) { acc.raise('owner', `${c.line} overrides git configuration for the call`); return; }
-    if (/^--(git-dir|work-tree|namespace|exec-path|super-prefix)/.test(f)) { acc.raise('ask', `${c.line} points git at another repository`, true); if (!f.includes('=')) i++; i++; continue; }
+    if (f === '-c' || f.startsWith('--config-env')) { acc.raise('owner', `${c.line} overrides git configuration for the call`, false, 'fixed'); return; }
+    if (/^--(git-dir|work-tree|namespace|exec-path|super-prefix)/.test(f)) { acc.raise('ask', `${c.line} points git at another repository`, true, 'fixed'); if (!f.includes('=')) i++; i++; continue; }
     i++;
   }
   const subWord = r[i];
@@ -1137,82 +1219,94 @@ function git(c: Call) {
   const rest = r.slice(i + 1);
   const a = args(rest, ['-m', '--message', '-F', '--file', '-b', '-B', '-c', '-C', '--author', '--date', '-u', '--set-upstream-to', '--format', '--pretty', '-n']);
   const pos = a.pos.map((w) => w.v);
-  const say = (level: Level, why: string) => acc.raise(level, `${c.line} ${why}`);
+  const say = (level: Level, why: string, action?: string) => acc.raise(level, `${c.line} ${why}`, false, action);
   if (cwd !== null && cwd !== run.cwd) acc.reads.add(cwd);
-  const inRepo = (level: Level, why: string) => { say(level, why); if (cwd !== null) acc.writes.add(cwd); else acc.raise('ask', `${c.line} works in a folder AtlasOS cannot work out`, true); };
+  const inRepo = (level: Level, why: string, action = 'commit') => { say(level, why, action); if (cwd !== null) acc.writes.add(cwd); else acc.raise('ask', `${c.line} works in a folder AtlasOS cannot work out`, true, 'fixed'); };
 
   switch (sub) {
-    case 'push': return say('owner', 'pushes to a remote; pushing stays with the owner');
-    case 'send-email': case 'request-pull': return say('owner', 'sends changes out');
+    case 'push': {
+      inRepo('owner', 'pushes to a remote; pushing stays with the owner', 'push');
+      for (const w of rest) {
+        if (/^(--force.*|-[a-z]*f[a-z]*|--delete|-d|--mirror|--prune)$/.test(w.v) || /^[+:]/.test(w.v)) inRepo('owner', 'overwrites or deletes something on the remote', 'discard');
+        else if (w.dyn) say('ask', 'pushes something only known at run time', 'fixed');
+        else if (w.v.startsWith('-') && !/^(-u|--set-upstream|--tags|--follow-tags|-n|--dry-run|-v|--verbose|-q|--quiet|--progress|--no-progress|--atomic|--porcelain|--all|--branches|--no-force-with-lease)$/.test(w.v)) say('ask', `pushes with ${w.v}`, 'fixed');
+      }
+      // a remote by its name; an address or a folder is somewhere the owner did not set up
+      if (pos[0] && !/^[\w][\w.-]*$/.test(pos[0].replace(/^[+:]/, ''))) say('ask', 'pushes to an address instead of a remote of the project', 'fixed');
+      return;
+    }
+    case 'send-email': case 'request-pull': return say('owner', 'sends changes out', 'send');
     case 'filter-branch': case 'filter-repo': case 'replace': case 'update-ref': case 'prune': case 'gc':
       if (sub === 'gc' && !a.has('--prune') && !a.has('--aggressive')) return inRepo('work', 'tidies the repository');
-      return say('owner', 'rewrites or prunes git history');
-    case 'rebase': return say('owner', 'rewrites git history (rebase)');
+      return inRepo('owner', 'rewrites or prunes git history', 'discard');
+    case 'rebase':
+      if (a.has('-x', '--exec')) say('ask', 'runs commands while rebasing');
+      return inRepo('owner', 'rewrites git history (rebase)', 'discard');
     case 'clean':
       if (a.has('-n', '--dry-run') && !a.has('-f', '--force')) return;
-      return say('owner', 'deletes untracked files');
-    case 'rm': return a.has('--cached') ? inRepo('work', 'unstages files') : say('owner', 'deletes files');
-    case 'mv': return say('owner', 'moves files');
+      return inRepo('owner', 'deletes untracked files', 'discard');
+    case 'rm': return a.has('--cached') ? inRepo('work', 'unstages files') : inRepo('owner', 'deletes files', 'delete');
+    case 'mv': return inRepo('owner', 'moves files', 'move');
     case 'remote': {
       const s = (pos[0] ?? '').toLowerCase();
       if (!s || s === 'show' || s === 'get-url' || s === '-v' || a.has('-v', '--verbose') && !s) return;
       if (s === 'update') return inRepo('work', 'fetches from remotes');
-      return say('owner', 'changes git remotes');
+      return say('owner', 'changes git remotes', 'fixed');
     }
     case 'config': {
       const changes = a.has('--unset', '--unset-all', '--add', '--replace-all', '--rename-section', '--remove-section', '-e', '--edit') || /^(set|unset|rename-section|remove-section|edit)$/.test(pos[0] ?? '');
       const reads = a.has('--get', '--get-all', '--get-regexp', '--list', '-l', '--get-urlmatch', '--get-color', '--get-colorbool') || /^(get|list)$/.test(pos[0] ?? '') || pos.length <= 1;
       if (!changes && reads) return;
-      return say('owner', 'changes git configuration');
+      return say('owner', 'changes git configuration', 'fixed');
     }
     case 'commit':
-      if (a.has('--amend')) return say('owner', 'rewrites the last commit (--amend)');
+      if (a.has('--amend')) return inRepo('owner', 'rewrites the last commit (--amend)', 'discard');
       return inRepo('work', 'commits to the current branch');
     case 'reset': {
-      if (a.has('--hard', '--merge', '--keep')) return say('owner', 'discards work or moves the branch (reset --hard)');
+      if (a.has('--hard', '--merge', '--keep')) return inRepo('owner', 'discards work or moves the branch (reset --hard)', 'discard');
       const dash = rest.findIndex((w) => w.v === '--');
       const before = (dash < 0 ? rest : rest.slice(0, dash)).filter((w) => !w.v.startsWith('-'));
       // a revision moves the branch; only paths (or HEAD itself) just unstage
       const moves = a.has('--soft') || before.some((w) => w.v !== 'HEAD' && (/[~^@]/.test(w.v) || /^[0-9a-f]{7,40}$/i.test(w.v) || !/[\\/.]/.test(w.v)));
-      if (moves) return say('owner', 'moves the branch to another commit');
+      if (moves) return inRepo('owner', 'moves the branch to another commit', 'discard');
       return inRepo('work', 'unstages changes');
     }
     case 'restore':
       if (a.has('--staged', '-S') && !a.has('--worktree', '-W')) return inRepo('work', 'unstages changes');
-      return say('owner', 'discards uncommitted changes');
+      return inRepo('owner', 'discards uncommitted changes', 'discard');
     case 'checkout': {
-      if (rest.some((w) => w.v === '--') || pos.includes('.') || a.has('-f', '--force', '--ours', '--theirs', '-p', '--patch')) return say('owner', 'discards uncommitted changes');
-      if (a.has('-B')) return say('owner', 'resets an existing branch (-B)');
+      if (rest.some((w) => w.v === '--') || pos.includes('.') || a.has('-f', '--force', '--ours', '--theirs', '-p', '--patch')) return inRepo('owner', 'discards uncommitted changes', 'discard');
+      if (a.has('-B')) return inRepo('owner', 'resets an existing branch (-B)', 'discard');
       if (a.has('-b', '--orphan')) return inRepo('work', 'creates a branch');
-      if (pos.length > 1) return say('owner', 'overwrites files from another revision');
-      return say('ask', 'switches the checked-out branch or discards changes to a file');
+      if (pos.length > 1) return inRepo('owner', 'overwrites files from another revision', 'discard');
+      return inRepo('ask', 'switches the checked-out branch or discards changes to a file', 'discard');
     }
     case 'switch':
-      if (a.has('-C', '--force-create', '--discard-changes', '-f', '--force')) return say('owner', 'resets a branch or discards changes');
+      if (a.has('-C', '--force-create', '--discard-changes', '-f', '--force')) return inRepo('owner', 'resets a branch or discards changes', 'discard');
       if (a.has('-c', '--create', '--orphan')) return inRepo('work', 'creates a branch');
-      return say('ask', 'switches the checked-out branch');
+      return inRepo('ask', 'switches the checked-out branch');
     case 'branch': {
       if (a.has('-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '--edit-description', '-u', '--set-upstream-to', '--unset-upstream')) {
-        if (a.has('-u', '--set-upstream-to', '--unset-upstream')) return say('owner', 'changes the upstream of a branch');
-        return say('owner', 'deletes, renames or overwrites a branch');
+        if (a.has('-u', '--set-upstream-to', '--unset-upstream')) return inRepo('owner', 'changes the upstream of a branch', 'push');
+        return inRepo('owner', 'deletes, renames or overwrites a branch', 'discard');
       }
       if (pos.length && !a.has('-l', '--list', '-a', '-r', '--all', '--remotes', '--contains', '--merged', '--no-merged', '--points-at', '--show-current')) return inRepo('work', 'creates a branch');
       return;
     }
     case 'tag': {
-      if (a.has('-d', '--delete', '-f', '--force')) return say('owner', 'deletes or moves a tag');
-      if (pos.length && !a.has('-l', '--list', '--contains', '--points-at', '--merged', '-n', '--verify', '-v')) return inRepo('work', 'creates a tag');
+      if (a.has('-d', '--delete', '-f', '--force')) return inRepo('owner', 'deletes or moves a tag', 'discard');
+      if (pos.length && !a.has('-l', '--list', '--contains', '--points-at', '--merged', '-n', '--verify', '-v')) return inRepo('work', 'creates a tag', 'tag');
       return;
     }
     case 'stash': {
       const s = (pos[0] ?? 'push').toLowerCase();
       if (s === 'list' || s === 'show') return;
-      if (s === 'drop' || s === 'clear') return say('owner', 'deletes stashed work');
+      if (s === 'drop' || s === 'clear') return inRepo('owner', 'deletes stashed work', 'discard');
       return inRepo('work', 'stashes or restores uncommitted changes');
     }
     case 'reflog': {
       const s = (pos[0] ?? 'show').toLowerCase();
-      if (s === 'expire' || s === 'delete') return say('owner', 'deletes history entries');
+      if (s === 'expire' || s === 'delete') return inRepo('owner', 'deletes history entries', 'discard');
       return;
     }
     case 'worktree': {
@@ -1226,7 +1320,7 @@ function git(c: Call) {
       const s = (pos[0] ?? 'status').toLowerCase();
       if (s === 'status' || s === 'summary') return;
       if (s === 'foreach') { const body = a.pos.slice(1).map((w) => w.v).join(' '); acc.merge(child(run, body, 'posix', cwd, false)); return; }
-      if (s === 'deinit' || s === 'set-url' || s === 'sync') return say('owner', 'changes submodule remotes or removes a submodule');
+      if (s === 'deinit' || s === 'set-url' || s === 'sync') return say('owner', 'changes submodule remotes or removes a submodule', 'fixed');
       return inRepo('work', 'updates submodules');
     }
     case 'clone': {
@@ -1265,7 +1359,7 @@ function gh(c: Call) {
   if (/^(list|view|status|diff|checks|watch|ls|search|browse)$/.test(verb ?? '') || group === 'search' || group === 'status' || group === 'browse' || !group) return;
   if (group === 'pr' && verb === 'checkout') { acc.raise('ask', `${c.line} switches the checked-out branch`); return; }
   if ((group === 'release' || group === 'run') && verb === 'download') { acc.raise('work', `${c.line} downloads files`); return; }
-  acc.raise('owner', `${c.line} changes something on GitHub (${[group, verb].filter(Boolean).join(' ')})`);
+  acc.raise('owner', `${c.line} changes something on GitHub (${[group, verb].filter(Boolean).join(' ')})`, false, /^(pr|issue|release|run|workflow|label)$/.test(group) ? 'github' : undefined);
 }
 
 function docker(c: Call) {
@@ -1276,22 +1370,22 @@ function docker(c: Call) {
   if (sub === 'compose') {
     if (/^(ps|logs|config|images|ls|top|version)$/.test(verb ?? '')) return;
     if (verb === 'build') return acc.raise('work', `${c.line} builds images`);
-    if (verb === 'push') return acc.raise('owner', `${c.line} publishes images`);
-    if (verb === 'down' || verb === 'rm') return acc.raise('owner', `${c.line} removes containers`);
-    return acc.raise('ask', `${c.line} starts or changes containers, which can reach outside the project`);
+    if (verb === 'push') return acc.raise('owner', `${c.line} publishes images`, false, 'publish');
+    if (verb === 'down' || verb === 'rm') return acc.raise('owner', `${c.line} removes containers`, false, 'containers');
+    return acc.raise('ask', `${c.line} starts or changes containers, which can reach outside the project`, false, 'containers');
   }
   if (/^(ps|images|logs|inspect|version|info|top|stats|history|search|diff|port|events)$/.test(sub ?? '')) return;
   if (sub === 'build' || sub === 'buildx' && verb === 'build') return acc.raise('work', `${c.line} builds an image`);
-  if (sub === 'push' || sub === 'login') return acc.raise('owner', `${c.line} publishes images or signs in`);
-  if (/^(rm|rmi|prune|system|volume|network|image|container|kill|stop)$/.test(sub ?? '')) return acc.raise('owner', `${c.line} removes or stops containers, images or volumes`);
-  acc.raise('ask', `${c.line} runs or changes containers, which can reach outside the project`);
+  if (sub === 'push' || sub === 'login') return acc.raise('owner', `${c.line} publishes images or signs in`, false, sub === 'push' ? 'publish' : undefined);
+  if (/^(rm|rmi|prune|system|volume|network|image|container|kill|stop)$/.test(sub ?? '')) return acc.raise('owner', `${c.line} removes or stops containers, images or volumes`, false, 'containers');
+  acc.raise('ask', `${c.line} runs or changes containers, which can reach outside the project`, false, 'containers');
 }
 
 function cargo(c: Call) {
   const { acc } = c.run;
   const sub = c.a.pos[0]?.v.toLowerCase() ?? '';
-  if (/^(install|uninstall)$/.test(sub)) return acc.raise('owner', `${c.line} installs into the user's tool folder`);
-  if (/^(publish|yank|login|logout|owner)$/.test(sub)) return acc.raise('owner', `${c.line} publishes`);
+  if (/^(install|uninstall)$/.test(sub)) return acc.raise('owner', `${c.line} installs into the user's tool folder`, false, 'install');
+  if (/^(publish|yank|login|logout|owner)$/.test(sub)) return acc.raise('owner', `${c.line} publishes`, false, sub === 'publish' ? 'publish' : undefined);
   if (/^(metadata|tree|search|version|locate-project|pkgid|verify-project|read-manifest)$/.test(sub)) return;
   if (/^(build|b|check|c|test|t|run|r|bench|clippy|fmt|doc|d|clean|update|add|remove|rm|fetch|new|init|fix|vendor|generate-lockfile|package)$/.test(sub)) return acc.raise('work', `${c.line} builds, tests or changes the project`);
   acc.raise('ask', `${c.line}: AtlasOS does not know the cargo command "${sub}"`, true);
@@ -1300,8 +1394,8 @@ function cargo(c: Call) {
 function goTool(c: Call) {
   const { acc } = c.run;
   const sub = c.a.pos[0]?.v.toLowerCase() ?? '';
-  if (sub === 'install') return acc.raise('owner', `${c.line} installs into the user's tool folder`);
-  if (sub === 'env' && c.a.has('-w', '-u')) return acc.raise('owner', `${c.line} changes the user's Go configuration`);
+  if (sub === 'install') return acc.raise('owner', `${c.line} installs into the user's tool folder`, false, 'install');
+  if (sub === 'env' && c.a.has('-w', '-u')) return acc.raise('owner', `${c.line} changes the user's Go configuration`, false, 'fixed');
   if (/^(list|version|env|doc|help)$/.test(sub)) return;
   if (/^(build|test|vet|fmt|run|generate|mod|get|work|clean|fix|tool)$/.test(sub)) return acc.raise('work', `${c.line} builds, tests or changes the project`);
   acc.raise('ask', `${c.line}: AtlasOS does not know the go command "${sub}"`, true);
@@ -1310,8 +1404,8 @@ function goTool(c: Call) {
 function dotnet(c: Call) {
   const { acc } = c.run;
   const pos = c.a.pos.map((w) => w.v.toLowerCase());
-  if (pos[0] === 'tool' && pos[1] === 'install' && c.a.has('-g', '--global')) return acc.raise('owner', `${c.line} installs a tool system-wide`);
-  if (pos[0] === 'nuget' && pos[1] === 'push') return acc.raise('owner', `${c.line} publishes a package`);
+  if (pos[0] === 'tool' && pos[1] === 'install' && c.a.has('-g', '--global')) return acc.raise('owner', `${c.line} installs a tool system-wide`, false, 'install');
+  if (pos[0] === 'nuget' && pos[1] === 'push') return acc.raise('owner', `${c.line} publishes a package`, false, 'publish');
   if (/^(--info|--list-sdks|--list-runtimes|list|help|--version)$/.test(pos[0] ?? c.rest[0]?.v ?? '')) return;
   acc.raise('work', `${c.line} builds, tests or changes the project`);
 }
@@ -1338,7 +1432,7 @@ function find(c: Call) {
   for (; i < w.length; i++) {
     const v = w[i].v;
     if (v === '-delete') { run.acc.raise('owner', `${c.line} deletes what it finds`); continue; }
-    if (/^-(fprint|fprint0|fprintf|fls)$/.test(v)) { addPaths(run, [w[i + 1]].filter(Boolean), 'writes'); run.acc.raise('work', `${c.line} writes a file`); continue; }
+    if (/^-(fprint|fprint0|fprintf|fls)$/.test(v)) { addPaths(run, [w[i + 1]].filter(Boolean), 'writes'); run.acc.raise('work', `${c.line} writes a file`, false, 'edit'); continue; }
     if (/^-(exec|execdir|ok|okdir)$/.test(v)) {
       const end = w.findIndex((x, k) => k > i && (x.v === ';' || x.v === '+'));
       const inner = w.slice(i + 1, end < 0 ? w.length : end).map((x) => (x.v === '{}' ? { ...x, v: DYN, dyn: true } : x));
@@ -1363,7 +1457,7 @@ function sed(c: Call) {
   if (c.a.has('-i', '--in-place') || c.rest.some((w) => /^-[a-z]*i/.test(w.v) && !w.v.startsWith('--'))) {
     const files = a.value('-e', '--expression') ? a.pos : a.pos.slice(1);
     if (!addPaths(c.run, files, 'writes')) c.run.acc.raise('ask', `${c.line} edits a file only known at run time`, true);
-    c.run.acc.raise('work', `${c.line} edits files in place`);
+    c.run.acc.raise('work', `${c.line} edits files in place`, false, 'edit');
     return;
   }
   const program = a.value('-e', '--expression')?.v ?? a.pos[0]?.v ?? '';
@@ -1380,7 +1474,7 @@ function awk(c: Call) {
 
 function sortCmd(c: Call) {
   const out = c.a.value('-o', '--output');
-  if (out) { addPaths(c.run, [out], 'writes'); c.run.acc.raise('work', `${c.line} writes a file`); }
+  if (out) { addPaths(c.run, [out], 'writes'); c.run.acc.raise('work', `${c.line} writes a file`, false, 'edit'); }
   readArgs(c.run, c.a.pos, c.line);
 }
 
@@ -1415,7 +1509,7 @@ function source(c: Call) {
 
 function startProcess(c: Call) {
   const { run } = c;
-  if (c.a.value('-verb')?.v.toLowerCase() === 'runas') { run.acc.raise('owner', `${c.line} runs a program with administrator rights`); return; }
+  if (c.a.value('-verb')?.v.toLowerCase() === 'runas') { run.acc.raise('owner', `${c.line} runs a program with administrator rights`, false, 'fixed'); return; }
   const file = c.a.value('-filepath') ?? c.a.pos[0];
   const argList = c.a.value('-argumentlist', '-args') ?? c.a.pos[1];
   if (!file || file.dyn || argList?.dyn) { run.acc.raise('ask', `${c.line} starts a program AtlasOS cannot work out`, true); return; }
@@ -1426,7 +1520,7 @@ function startProcess(c: Call) {
 }
 
 function invokeCommand(c: Call) {
-  if (c.a.value('-computername', '-cn', '-session', '-hostname', '-vmname')) { c.run.acc.raise('owner', `${c.line} runs commands on another machine`); return; }
+  if (c.a.value('-computername', '-cn', '-session', '-hostname', '-vmname')) { c.run.acc.raise('owner', `${c.line} runs commands on another machine`, false, 'remote'); return; }
   // the script block was already read as a group; a -FilePath script is read here
   const f = c.a.value('-filepath');
   if (f) script(c.run, f, []);
@@ -1443,10 +1537,10 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
   const [verb, noun] = name.split('-');
   const pathWords = [a.value('-path', '-literalpath', '-filepath', '-destination'), ...a.pos].filter((w): w is Word => !!w);
   const registry = a.all.some((w) => /^(hklm|hkcu|hkcr|hku|hkcc|registry)::?/i.test(w.v));
-  if (registry && verb !== 'get' && verb !== 'test') { run.acc.raise('owner', `${line} changes the Windows registry`); return; }
+  if (registry && verb !== 'get' && verb !== 'test') { run.acc.raise('owner', `${line} changes the Windows registry`, false, 'fixed'); return; }
   if (noun && NET_NOUN.test(noun)) {
     run.acc.network = true;
-    run.acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`);
+    run.acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`, false, 'send');
     return;
   }
   if (/^(get|test|find|measure|compare|format|select|where|sort|group|convertto|convertfrom|show|search|trace|resolve|split|join|read|wait|debug|out)$/.test(verb)) {
@@ -1460,11 +1554,11 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
   if (/^(install|register|publish|send|push|grant|revoke|enable|disable|block|protect|unprotect|lock|unlock|suspend|resume|restart|stop|connect|disconnect|enter|exit|approve|deny|update|set)$/.test(verb)) {
     if (verb === 'set' && /^(content|location|variable|strictmode|psdebug|alias|item)$/.test(noun ?? '')) {
       if (noun === 'item' && a.all.some((w) => /^(env|variable|alias|function):/i.test(w.v))) return;
-      if (noun === 'content' || noun === 'item') { if (!addPaths(run, pathWords.slice(0, 1), 'writes')) run.acc.raise('ask', `${line} writes to a path only known at run time`, true); run.acc.raise('work', `${line} writes files`); }
+      if (noun === 'content' || noun === 'item') { if (!addPaths(run, pathWords.slice(0, 1), 'writes')) run.acc.raise('ask', `${line} writes to a path only known at run time`, true); run.acc.raise('work', `${line} writes files`, false, 'edit'); }
       return;
     }
     if (verb === 'update' && /^(help|formatdata|typedata|list)$/.test(noun ?? '')) return;
-    run.acc.raise('owner', `${line} changes the system or publishes (${verb})`);
+    run.acc.raise('owner', `${line} changes the system or publishes (${verb})`, false, 'fixed');
     return;
   }
   if (/^(new|add|copy|export|expand|compress|import|edit|save|set|out|unblock|initialize|merge|checkpoint|backup|restore|sync|convert|mount|dismount|use)$/.test(verb)) {
@@ -1472,9 +1566,9 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
     if (verb === 'new' && /^(object|guid|timespan|variable|alias|psdrive)$/.test(noun ?? '')) return;
     if (verb === 'add' && noun === 'type') { run.acc.raise('ask', `${line} compiles and loads code`, true); return; }
     if (verb === 'add' && noun === 'member') return;
-    if (/^(mount|dismount|restore|backup|checkpoint|initialize|sync|use)$/.test(verb)) { run.acc.raise('owner', `${line} changes the system (${verb})`); return; }
+    if (/^(mount|dismount|restore|backup|checkpoint|initialize|sync|use)$/.test(verb)) { run.acc.raise('owner', `${line} changes the system (${verb})`, false, 'fixed'); return; }
     if (!addPaths(run, pathWords.slice(0, verb === 'copy' ? undefined : 1), 'writes')) run.acc.raise('ask', `${line} writes to a path only known at run time`, true);
-    run.acc.raise('work', `${line} creates or changes files`);
+    run.acc.raise('work', `${line} creates or changes files`, false, 'edit');
     return;
   }
   run.acc.raise('ask', `${line}: AtlasOS does not know what "${name}" does`, true);
@@ -1498,7 +1592,7 @@ function expression(run: Run, words: Word[]) {
     const m = method.toLowerCase();
     const t = type.toLowerCase();
     const fileType = /\[(system\.)?io\.(file|directory|fileinfo|directoryinfo|path)\]::/.test(t);
-    if (/\[(system\.)?environment\]::/.test(t) && m === 'setenvironmentvariable') { run.acc.raise('owner', `${line} changes environment variables of the user or the machine`); continue; }
+    if (/\[(system\.)?environment\]::/.test(t) && m === 'setenvironmentvariable') { run.acc.raise('owner', `${line} changes environment variables of the user or the machine`, false, 'fixed'); continue; }
     if (/^(delete|deletefile|deletedirectory)$/.test(m) || fileType && m === 'replace') { run.acc.raise('owner', `${line} deletes files`); continue; }
     if (/^(move|moveto)$/.test(m)) { run.acc.raise('owner', `${line} moves files`); continue; }
     if (/^(kill|start)$/.test(m)) { run.acc.raise('ask', `${line} starts or stops a process`, true); continue; }
@@ -1508,7 +1602,7 @@ function expression(run: Run, words: Word[]) {
       const lit = /\(\s*(['"])(.*?)\1/.exec(text.slice(text.toLowerCase().indexOf(m)));
       if (lit) addPaths(run, [{ k: 'w', v: lit[2], dyn: false, quoted: true, subs: [] }], 'writes');
       else run.acc.raise('ask', `${line} writes to a path AtlasOS cannot work out`, true);
-      run.acc.raise('work', `${line} writes files`);
+      run.acc.raise('work', `${line} writes files`, false, 'edit');
       continue;
     }
     if (/^(tostring|trim|trimstart|trimend|split|substring|tolower|toupper|tolowerinvariant|toupperinvariant|contains|startswith|endswith|indexof|lastindexof|replace|join|format|equals|gettype|gethashcode|padleft|padright|insert|remove|add|containskey|containsvalue|getenumerator|toarray|tolist|where|foreach|sort|reverse|clone|parse|tryparse|readalltext|readalllines|readallbytes|exists|getfiles|getdirectories|getfilesystementries|enumeratefiles|enumeratedirectories|getfilename|getfilenamewithoutextension|getextension|getdirectoryname|combine|getfullpath|gettemppath|getrandomfilename|now|today|tostring|frombase64string|tobase64string|getbytes|getstring|matches|match|ismatch|escape|unescape|round|floor|ceiling|abs|sqrt|pow|max|min|sum|count|getvalue|item|keys|values|normalize|compareto|isnullorempty|isnullorwhitespace|concat|getcurrentdirectory|getenvironmentvariable|getenvironmentvariables|getfolderpath|newguid|tochararray|getlength|getupperbound|getlowerbound|exp|log|log10|getcurrentprocess|getprocesses|getprocessesbyname|getattributes|getlastwritetime|getcreationtime)$/.test(m)) continue;
@@ -1539,18 +1633,18 @@ const HANDLERS: Record<string, (c: Call) => void> = {
   pip: (c) => pip(c.run, c.rest, c.line), pip3: (c) => pip(c.run, c.rest, c.line),
   uv: (c) => {
     const pos = c.a.pos.map((w) => w.v.toLowerCase());
-    if (pos[0] === 'tool' && /^(install|uninstall|upgrade)$/.test(pos[1] ?? '')) return c.run.acc.raise('owner', `${c.line} installs a tool for the user`);
-    if (pos[0] === 'publish') return c.run.acc.raise('owner', `${c.line} publishes`);
-    if (pos[0] === 'pip' && c.a.has('--system')) return c.run.acc.raise('owner', `${c.line} installs into the system Python`);
+    if (pos[0] === 'tool' && /^(install|uninstall|upgrade)$/.test(pos[1] ?? '')) return c.run.acc.raise('owner', `${c.line} installs a tool for the user`, false, 'install');
+    if (pos[0] === 'publish') return c.run.acc.raise('owner', `${c.line} publishes`, false, 'publish');
+    if (pos[0] === 'pip' && c.a.has('--system')) return c.run.acc.raise('owner', `${c.line} installs into the system Python`, false, 'install');
     if (pos[0] === 'run') { const i = c.rest.findIndex((w) => w.v.toLowerCase() === 'run'); const inner = wrapped(c.rest.slice(i + 1), 'uv'); if (inner.length) { command(c.run, inner, [], false); return; } }
     c.run.acc.raise('work', `${c.line} manages the project's Python environment`);
   },
-  poetry: (c) => { const s = c.a.pos[0]?.v.toLowerCase(); if (s === 'publish' || s === 'self' || s === 'config') return c.run.acc.raise('owner', `${c.line} publishes or changes the user's setup`); if (s === 'show' || s === 'check' || s === 'env' && c.a.pos[1]?.v === 'info') return; c.run.acc.raise('work', `${c.line} manages the project's dependencies`); },
-  twine: (c) => c.run.acc.raise(c.a.pos[0]?.v === 'check' ? 'read' : 'owner', `${c.line} uploads a package`),
-  vsce: (c) => c.run.acc.raise(c.a.pos[0]?.v === 'package' ? 'work' : 'owner', `${c.line} publishes an extension`),
-  ovsx: (c) => c.run.acc.raise('owner', `${c.line} publishes an extension`),
+  poetry: (c) => { const s = c.a.pos[0]?.v.toLowerCase(); if (s === 'publish' || s === 'self' || s === 'config') return c.run.acc.raise('owner', `${c.line} publishes or changes the user's setup`, false, s === 'publish' ? 'publish' : 'fixed'); if (s === 'show' || s === 'check' || s === 'env' && c.a.pos[1]?.v === 'info') return; c.run.acc.raise('work', `${c.line} manages the project's dependencies`); },
+  twine: (c) => c.run.acc.raise(c.a.pos[0]?.v === 'check' ? 'read' : 'owner', `${c.line} uploads a package`, false, 'publish'),
+  vsce: (c) => c.run.acc.raise(c.a.pos[0]?.v === 'package' ? 'work' : 'owner', `${c.line} publishes an extension`, false, 'publish'),
+  ovsx: (c) => c.run.acc.raise('owner', `${c.line} publishes an extension`, false, 'publish'),
   rsync: (c) => {
-    if (c.a.pos.some((w) => /^[^/\\:]+@?[^/\\:]*:/.test(w.v) && !/^[a-zA-Z]:[\\/]/.test(w.v))) return c.run.acc.raise('owner', `${c.line} copies to or from another machine`);
+    if (c.a.pos.some((w) => /^[^/\\:]+@?[^/\\:]*:/.test(w.v) && !/^[a-zA-Z]:[\\/]/.test(w.v))) { c.run.acc.raise('owner', `${c.line} copies to or from another machine`, false, 'remote'); localArgs(c.run, c.a, c.line); return; }
     if (c.a.has('--delete', '--delete-after', '--delete-before', '--delete-during', '--remove-source-files')) return c.run.acc.raise('owner', `${c.line} deletes files`);
     write(c.run, 'cp', c.a, c.line);
   },
@@ -1558,10 +1652,10 @@ const HANDLERS: Record<string, (c: Call) => void> = {
   platformio: (c) => HANDLERS.pio(c),
   'idf.py': (c) => { if (c.a.pos.some((w) => /flash|monitor|erase/.test(w.v))) return c.run.acc.raise('ask', `${c.line} talks to a connected device`); c.run.acc.raise('work', `${c.line} builds the project`); },
   west: (c) => { if (c.a.pos.some((w) => /flash|debug/.test(w.v))) return c.run.acc.raise('ask', `${c.line} talks to a connected device`); c.run.acc.raise('work', `${c.line} builds the project`); },
-  tee: (c) => { if (!addPaths(c.run, c.a.pos, 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); if (c.a.pos.length) c.run.acc.raise('work', `${c.line} writes files`); },
-  'tee-object': (c) => { const f = c.a.value('-filepath', '-literalpath') ?? c.a.pos[0]; if (f) { addPaths(c.run, [f], 'writes'); c.run.acc.raise('work', `${c.line} writes files`); } },
-  'out-file': (c) => { const f = c.a.value('-filepath', '-literalpath', '-path') ?? c.a.pos[0]; if (!f || !addPaths(c.run, [f], 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); c.run.acc.raise('work', `${c.line} writes files`); },
-  'set-content': (c) => { const f = c.a.value('-path', '-literalpath') ?? c.a.pos[0]; if (!f || !addPaths(c.run, [f], 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); c.run.acc.raise('work', `${c.line} writes files`); },
+  tee: (c) => { if (!addPaths(c.run, c.a.pos, 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); if (c.a.pos.length) c.run.acc.raise('work', `${c.line} writes files`, false, 'edit'); },
+  'tee-object': (c) => { const f = c.a.value('-filepath', '-literalpath') ?? c.a.pos[0]; if (f) { addPaths(c.run, [f], 'writes'); c.run.acc.raise('work', `${c.line} writes files`, false, 'edit'); } },
+  'out-file': (c) => { const f = c.a.value('-filepath', '-literalpath', '-path') ?? c.a.pos[0]; if (!f || !addPaths(c.run, [f], 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); c.run.acc.raise('work', `${c.line} writes files`, false, 'edit'); },
+  'set-content': (c) => { const f = c.a.value('-path', '-literalpath') ?? c.a.pos[0]; if (!f || !addPaths(c.run, [f], 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true); c.run.acc.raise('work', `${c.line} writes files`, false, 'edit'); },
   'add-content': (c) => HANDLERS['set-content'](c), sc: (c) => HANDLERS['set-content'](c), ac: (c) => HANDLERS['set-content'](c),
   'new-item': (c) => {
     const type = c.a.value('-itemtype', '-type')?.v.toLowerCase() ?? '';
@@ -1571,11 +1665,11 @@ const HANDLERS: Record<string, (c: Call) => void> = {
     if (/^(symboliclink|junction|hardlink)$/.test(type) && target) addPaths(c.run, [target], 'reads');
     const full = path && name ? { ...path, v: join(path.v, name.v) } : path ?? name;
     if (!full || !addPaths(c.run, [full], 'writes')) c.run.acc.raise('ask', `${c.line} creates something at a path only known at run time`, true);
-    c.run.acc.raise('work', `${c.line} creates files or folders`);
+    c.run.acc.raise('work', `${c.line} creates files or folders`, false, 'edit');
   },
   ni: (c) => HANDLERS['new-item'](c), md: (c) => HANDLERS['new-item'](c), mkdir: (c) => {
     if (!addPaths(c.run, c.a.pos.filter((w) => !/^-/.test(w.v)), 'writes')) c.run.acc.raise('ask', `${c.line} creates a folder only known at run time`, true);
-    c.run.acc.raise('work', `${c.line} creates folders`);
+    c.run.acc.raise('work', `${c.line} creates folders`, false, 'edit');
   },
   'select-string': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath')].filter((w): w is Word => !!w), c.line),
   'get-childitem': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...c.a.pos.slice(0, 1)].filter((w): w is Word => !!w), c.line),
@@ -1590,7 +1684,7 @@ HANDLERS.gc = HANDLERS.cat = HANDLERS.type = (c) => readArgs(c.run, c.a.pos, c.l
 /** Classify a shell command line. */
 export function classify(commandLine: string, o: ShellOptions): ShellVerdict {
   const text = commandLine.replace(/\r\n/g, '\n');
-  if (!text.trim()) return { level: 'read', reasons: [], reads: [], writes: [], network: false };
+  if (!text.trim()) return { level: 'read', reasons: [], reads: [], writes: [], network: false, openNetwork: false, needs: [] };
   const acc = analyze(text, o, o.flavor ?? 'auto', 0);
   return acc.verdict();
 }

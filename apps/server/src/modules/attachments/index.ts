@@ -1,4 +1,4 @@
-// Files and pictures the owner adds to messages: upload, serving, and the `attachments` service the chats, Core and
+// Files and pictures the owner adds to messages: upload, serving, and the `attachments` service the chats, Atlas and
 // the agents use to hand them to a model.
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -29,7 +29,7 @@ export function serveHeaders(a: Attachment): Record<string, string> {
 export default defineModule({
   id: 'attachments',
   name: 'Attachments',
-  description: 'Files and pictures added to messages for Core, chats and agents.',
+  description: 'Files and pictures added to messages for Atlas, chats and agents.',
   order: 5,
   async setup(ctx) {
     const store = new AttachmentStore(ctx.db, ctx.dataDir());

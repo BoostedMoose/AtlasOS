@@ -258,12 +258,13 @@ export function TextArea({ value, onChange, mono, rows = 8, readOnly }: { value:
 
 export interface Option<T extends string = string> { value: T; label: string; help?: string }
 
-export function Select<T extends string>({ value, options, onChange, disabled }: { value: T | undefined; options: Option<T>[]; onChange: (v: T) => void; disabled?: boolean }) {
+export function Select<T extends string>({ value, options, onChange, disabled, aria }: { value: T | undefined; options: Option<T>[]; onChange: (v: T) => void; disabled?: boolean; aria?: string }) {
   const id = useContext(FieldId);
   return (
     <div className="relative">
       <select
-        id={id}
+        id={aria ? undefined : id}
+        aria-label={aria}
         value={value ?? ''}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as T)}

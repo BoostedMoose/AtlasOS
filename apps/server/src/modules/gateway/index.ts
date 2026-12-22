@@ -1,4 +1,4 @@
-// Gateway: other services in the owner's network use Core and the models here, over the OpenAI chat API (/v1) and as
+// Gateway: other services in the owner's network use Atlas and the models here, over the OpenAI chat API (/v1) and as
 // MCP tools (/mcp). Off until the owner switches it on. A service gets in with a key of its own and from a private
 // address only; what it may do is decided by the key and enforced in the action registry (kernel/servicerights.ts).
 // These routes know no cookie and no sign-in, and a signed-in browser gains nothing on them.
@@ -19,7 +19,7 @@ import type { KeyRecord, KeySettings } from './keys.ts';
 import { BusyError, Lane, RateLimit, WrongKeys } from './limits.ts';
 import { answerMcp } from './mcp.ts';
 import { addressRank, isPrivateAddress, outsider, plainIp } from './net.ts';
-import { ApiError, chunks, completion, parseChat } from './openai.ts';
+import { ApiError, chunks, completion, modelId, modelName, parseChat } from './openai.ts';
 import type { ChatCall } from './openai.ts';
 import { Talks } from './talks.ts';
 import type { TalkLog } from './talks.ts';
@@ -144,11 +144,11 @@ function create(ctx: ModuleContext) {
     ...(k.claude && config.value.providers.claude.enabled ? ['claude'] : []),
     ...(k.codex && config.value.providers.codex.enabled ? ['codex'] : []),
   ];
-  const modelInfo = (id: string) => ({ id, object: 'model', created: 0, owned_by: 'atlasos' });
+  const modelInfo = (id: string) => ({ id: modelName(id), object: 'model', created: 0, owned_by: 'atlasos' });
 
   route('GET', '/v1/models', (_req, _reply, { key }) => ({ object: 'list', data: modelsOf(key).map(modelInfo) }));
   route('GET', '/v1/models/:id', (req, _reply, { key }) => {
-    const { id } = req.params as { id: string };
+    const id = modelId((req.params as { id: string }).id);
     if (!modelsOf(key).includes(id)) throw noModel(id);
     return modelInfo(id);
   });
@@ -162,7 +162,7 @@ function create(ctx: ModuleContext) {
     if (call.model === 'core') {
       const core = ctx.use('core')!;
       const state = await core.ready({ allowClaude: key.claude });
-      if (!state.ok) throw Object.assign(new Error(state.reason ?? 'Core cannot answer now.'), { code: 'unavailable' });
+      if (!state.ok) throw Object.assign(new Error(state.reason ?? 'Atlas cannot answer now.'), { code: 'unavailable' });
       const system = call.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
       const respond = (sig: AbortSignal, begun: () => void) => core.respond({
         caller, service: key.name, ...(system ? { instructions: system } : {}),
@@ -191,13 +191,13 @@ function create(ctx: ModuleContext) {
     const { key } = guest;
     const call = parseChat(await readBody(req));
     if (!modelsOf(key).includes(call.model)) {
-      throw call.model === 'core' ? new ApiError(503, 'Core cannot be used by other services on this server yet.', { code: 'unavailable', param: 'model' }) : noModel(call.model);
+      throw call.model === 'core' ? new ApiError(503, 'Atlas cannot be used by other services on this server yet.', { code: 'unavailable', param: 'model' }) : noModel(call.model);
     }
     if (call.tools.length && call.model !== 'core' && call.model !== 'local') {
-      throw new ApiError(400, `The model "${call.model}" takes no tools here. Leave "tools" out, or use the model "core".`, { param: 'tools' });
+      throw new ApiError(400, `The model "${call.model}" takes no tools here. Leave "tools" out, or use the model "atlas".`, { param: 'tools' });
     }
     if (call.model === 'core' && !call.messages.some((m) => m.role === 'user')) throw new ApiError(400, '"messages" holds no message of the role "user".', { param: 'messages' });
-    if (call.json && (call.model === 'core' || call.model === 'codex')) throw new ApiError(400, `The model "${call.model}" cannot promise JSON. Leave "response_format" out.`, { param: 'response_format' });
+    if (call.json && (call.model === 'core' || call.model === 'codex')) throw new ApiError(400, `The model "${modelName(call.model)}" cannot promise JSON. Leave "response_format" out.`, { param: 'response_format' });
     if ([...open.values()].filter((o) => o.key === key.id).length >= AT_ONCE) throw new ApiError(429, `This key may have ${AT_ONCE} requests open at the same time.`, { code: 'rate_limit_exceeded', retryAfter: 10 });
 
     const abort = new AbortController();
@@ -206,7 +206,7 @@ function create(ctx: ModuleContext) {
     open.set(abort, { key: key.id, talk: log.id });
     const id = `chatcmpl-${log.id}-${Date.now().toString(36)}`;
     const created = Math.floor(Date.now() / 1000);
-    const part = chunks(id, created, call.model, call.includeUsage);
+    const part = chunks(id, created, modelName(call.model), call.includeUsage);
     const send = (data: unknown) => { reply.raw.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`); };
     let streaming = false;
     const start = () => {
@@ -231,7 +231,7 @@ function create(ctx: ModuleContext) {
       });
       if (!call.parallelCalls) result.toolCalls = result.toolCalls.slice(0, 1);
       log.answer(result.content, { reasoning: result.reasoning, model: result.model, calls: result.toolCalls });
-      if (!call.stream) return completion(id, created, call.model, result);
+      if (!call.stream) return completion(id, created, modelName(call.model), result);
       start();
       if (!shown && result.content) send(part.text(result.content));
       for (const c of part.end(result)) send(c);
@@ -330,7 +330,7 @@ function create(ctx: ModuleContext) {
     level: { type: 'string' as const, enum: LEVELS as string[], description: 'talk: no actions (default). read: look things up. act: also change things' },
     actions: { type: 'array' as const, items: { type: 'string' }, description: 'single actions beyond the level' },
     projects: { type: 'array' as const, items: { type: 'string' }, description: 'the only projects it may touch; empty: all' },
-    local: { type: 'boolean' as const, description: 'may use the plain local model as "local", without Core, its rules and its abilities' },
+    local: { type: 'boolean' as const, description: 'may use the plain local model as "local", without Atlas, its rules and its abilities' },
     claude: { type: 'boolean' as const, description: 'may use Claude, which counts against the subscription' },
     codex: { type: 'boolean' as const, description: 'may use Codex, which counts against the subscription' },
     perMinute: { type: 'number' as const, description: 'requests per minute, default 20' },
@@ -410,8 +410,8 @@ function create(ctx: ModuleContext) {
       const found = modelsOf(k);
       const notes: string[] = [];
       const core = ctx.use('core');
-      if (!core) notes.push('Core itself is not open to services on this server yet.');
-      else { const r = await core.ready({ allowClaude: k.claude }); if (!r.ok) notes.push(`Core cannot answer right now: ${r.reason ?? 'no reason given'}`); }
+      if (!core) notes.push('Atlas itself is not open to services on this server yet.');
+      else { const r = await core.ready({ allowClaude: k.claude }); if (!r.ok) notes.push(`Atlas cannot answer right now: ${r.reason ?? 'no reason given'}`); }
       const count = actions.listFor({ kind: 'service', service: k.id }).length;
       return {
         ok: true,
@@ -449,7 +449,7 @@ function create(ctx: ModuleContext) {
 export default defineModule({
   id: 'gateway',
   name: 'Access for services',
-  description: 'Other services in your network use Core and the models with keys of their own (OpenAI-compatible API and MCP).',
+  description: 'Other services in your network use Atlas and the models with keys of their own (OpenAI-compatible API and MCP).',
   order: 210,
   setup: create,
 });

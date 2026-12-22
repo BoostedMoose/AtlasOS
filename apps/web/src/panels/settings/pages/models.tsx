@@ -46,7 +46,7 @@ export function ModelsPage() {
   const f = providers.field;
 
   return (
-    <Page title="Models" intro="The programs and models that do the work. Claude and Codex use your existing logins; the local model runs on this machine's GPU. What Core runs on is set under Core.">
+    <Page title="Models" intro="The programs and models that do the work. Claude and Codex use your existing logins; the local model runs on this machine's GPU. What Atlas runs on is set under Atlas.">
       <CliCard title="Claude" field={f} test={claudeTest} about="Claude Code under your Claude subscription." />
       <CliCard title="Codex" field={f} test={codexTest} about="Codex under your ChatGPT login." />
 

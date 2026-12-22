@@ -578,7 +578,7 @@ export class Engine {
           this.ctx.store.notice(`The folder of place "${place.name}" is gone`,
             `${place.path} does not exist any more, although its drive is there, so its projects have left the map. If the folder was moved, change the path in Settings → Folders.`, `place:${place.id}`, { level: 2, key: `place:${place.id}` });
         } else this.ctx.store.notice(what, place.machine
-          ? `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline and Atlas tries again every ${REMOTE_LIGHT_MS / 60_000} minutes. Check that the share is mounted and the machine is on.`
+          ? `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline and AtlasOS tries again every ${REMOTE_LIGHT_MS / 60_000} minutes. Check that the share is mounted and the machine is on.`
           : `The folder ${place.path} could not be read (${reason}). Its projects are shown as offline. Check the folder in Settings → Folders, then rescan.`,
           place.machine ? this.machineId(place.machine) : `place:${place.id}`,
           // a machine that is switched off is normal; a local folder that cannot be read is not

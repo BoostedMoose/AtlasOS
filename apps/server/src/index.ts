@@ -16,6 +16,10 @@ const http = new Http(config, store, actions);
 const modules = new ModuleHost({ config, db, store, actions, http });
 http.access = () => modules.use('access');
 actions.grants = () => config.value.core.allow ?? {};
+actions.saveAlways = (name) => {
+  const core = (config.file as { core?: { allow?: Record<string, Json> } }).core ?? {};
+  config.set('core', { ...core, allow: { ...core.allow, [name]: 'yes' } } as Json);
+};
 
 // Settings are plain actions, so the Settings panel and a hand-edited file are the same thing.
 actions.register('kernel', {
@@ -66,7 +70,7 @@ actions.register('kernel', {
 config.onChange((_c, changed) => store.emit('config.changed', { text: changed.join(', '), data: { changed } }));
 
 await modules.loadAll([join(import.meta.dirname, 'modules'), join(ROOT, 'modules')]);
-// what waited for an answer before this start (an agent's approval, Core's request, an app that needs the GPU) has nobody listening any more
+// what waited for an answer before this start (an agent's approval, Atlas's request, an app that needs the GPU) has nobody listening any more
 for (const a of [...store.attention.values()]) {
   if (a.createdAt < performance.timeOrigin && (a.kind === 'permission' || (a.kind === 'question' && typeof a.data?.holder === 'string'))) store.withdrawAttention(a.id);
 }

@@ -36,7 +36,7 @@ export interface ChatCall {
   temperature?: number;
 }
 
-/** what a service may bring along; the context of the model sets a lower limit for Core */
+/** what a service may bring along; the context of the model sets a lower limit for Atlas */
 export const MAX_TOOLS = 64;
 export const MAX_TOOLS_CHARS = 60_000;
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -130,12 +130,16 @@ export function parseChat(body: unknown): ChatCall {
     throw bad('"temperature" must be a number from 0 to 2.', 'temperature');
   }
   return {
-    model: typeof body.model === 'string' && body.model ? body.model : 'core',
+    model: typeof body.model === 'string' && body.model ? modelId(body.model) : 'core',
     messages, tools: choice === 'none' ? [] : tools, parallelCalls: body.parallel_tool_calls !== false, stream: body.stream === true,
     includeUsage: obj(body.stream_options) && body.stream_options.include_usage === true, json: format === 'json_object',
     ...(typeof max === 'number' ? { maxTokens: Math.floor(max) } : {}), ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
   };
 }
+
+/** Atlas is "atlas" for other programs and `core` in here; the earlier name keeps working for programs set up with it. */
+export const modelId = (name: string): string => (name === 'atlas' ? 'core' : name);
+export const modelName = (id: string): string => (id === 'core' ? 'atlas' : id);
 
 const finish = (r: ChatResult) => (r.toolCalls.length ? 'tool_calls' : r.finishReason === 'length' ? 'length' : 'stop');
 const usageOf = (r: ChatResult) => ({

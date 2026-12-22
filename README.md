@@ -1,6 +1,6 @@
 # AtlasOS
 
-A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Core") that operates it for you. The design is in [PLAN.md](PLAN.md); the rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
+A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Atlas") that operates it for you. The design is in [PLAN.md](PLAN.md); the rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
 
 ## Start
 
@@ -19,19 +19,27 @@ On the first start the server prints a setup code in its console and writes it t
 
 ## The local model
 
-Settings → Models → Local model: choose a model file (`.gguf`), and AtlasOS does the rest. It runs the model with its own copy of llama.cpp, starts it with the server, brings it back after a crash and ends it when AtlasOS is stopped (a restart leaves it running). Core reads its instructions and the conversation ahead, so it answers at once.
+Settings → Models → Local model: choose a model file (`.gguf`), and AtlasOS does the rest. It runs the model with its own copy of llama.cpp, starts it with the server, brings it back after a crash and ends it when AtlasOS is stopped (a restart leaves it running). Atlas reads its instructions and the conversation ahead, so it answers at once.
 
-The model gives the GPU back when something else needs it: it goes to sleep when you start an app that needs the GPU, such as ComfyUI, or when another program, such as a game, keeps the GPU busy for about 15 seconds. Browsers and video don't count. It wakes about 30 seconds after that program has ended. The moon button in Core's header puts it to sleep by hand for one hour, three hours or until you wake it. While it sleeps, Core answers with Claude, which counts towards your plan's limits. The automatic part can be turned off in the same settings page.
+The model gives the GPU back when something else needs it: it goes to sleep when you start an app that needs the GPU, such as ComfyUI, or when another program, such as a game, keeps the GPU busy for about 15 seconds. Browsers and video don't count. It wakes about 30 seconds after that program has ended. The moon button in Atlas's header puts it to sleep by hand for one hour, three hours or until you wake it. While it sleeps, Atlas answers with Claude, which counts towards your plan's limits. The automatic part can be turned off in the same settings page.
 
 llama.cpp and kiwix-serve (for the offline archives) are never taken from the system. When one is missing, AtlasOS downloads the official build for this machine into `.tools/` and checks it against the published checksum; without internet it tries again every ten minutes. On an NVIDIA card it takes the newest CUDA build the driver supports (about 760 MB), otherwise Vulkan. Update in Settings fetches the current llama.cpp and keeps the version before.
 
 Ollama, LM Studio or another server can be used instead: choose "Another model server" there.
 
+## What Atlas and agents may do
+
+- **Approvals.** Whatever needs your yes pops up above the text field, always at the same height: who asks, what for, and the answers. The arrow opens the details. The same card stands under Needs you.
+- **Atlas** looks things up on its own and asks before it sets something going, such as starting an agent or an app. "Always allow" on a request ends that for this action. Settings → Atlas → When Atlas asks first has everything Atlas can do in five groups, each with one switch: always allow, ask first, off.
+- **Agents** ask before each step that changes something. In an Autonomous Loop they work on their own in the project folder. You start it with an agent or during its run, and can end it at any time. Settings → Rules → Autonomous Loop says which models and projects may use it and what still asks, by kind or by single command. At first that includes pushing, Git tags, deleting and moving files, and publishing.
+- **Always your decision,** whatever the settings say: changes outside the project, to AtlasOS's own rules or to Git's configuration and remotes, and new instructions from Atlas for an agent in an Autonomous Loop. An Autonomous Loop in AtlasOS itself works in a copy, which you accept or dismiss under Proposals.
+- The server decides each step an agent asks to take. What a script does that an agent wrote and may run is not confined by the operating system on Windows, so commit before you start an Autonomous Loop.
+
 ## Settings
 
 Everything that can be set lives in one file, `atlas.config.json`, next to this readme. The Settings panel edits the same file, and changes apply while the server runs. With no file, AtlasOS detects places, the Claude and Codex programs, the local model server and apps on its own.
 
-Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `web` (web search for Core and chats), `gateway` and `connections` (other services), `editor`, `limits`.
+Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `web` (web search for Atlas and chats), `gateway` and `connections` (other services), `editor`, `limits`.
 
 ## Reaching it from other devices
 
@@ -48,8 +56,8 @@ Chats with the local model, Claude and Codex can search the web and read public 
 
 Under Settings → Connections, in two directions:
 
-- **Other services use Core.** Off at first. Make a key per service; it says whether the service may only talk, look things up, or also do things. Programs that speak the OpenAI API use `http://<this machine>:4780/v1` with the model `core`; MCP clients use `/mcp`. A program can send tools of its own along, for example to switch its lights: Core calls them next to its own abilities, the program runs them and sends the result back. This works with every level, because it gives no rights in AtlasOS. The plain models (`local`, `claude`, `codex`) are offered only to keys you allow them for. Only private and VPN addresses get in. Over plain HTTP the key can be read by anyone who can listen in your network; prefer the HTTPS address. What services asked is listed in Chats under Services.
-- **Core uses other services.** Add an MCP server (address or local program) or write down single HTTP requests. For every tool you choose off, ask first, or allowed; new and changed tools are off. Secrets are kept in `data/connections`, not in the settings file.
+- **Other services use Atlas.** Off at first. Make a key per service; it says whether the service may only talk, look things up, or also do things. Programs that speak the OpenAI API use `http://<this machine>:4780/v1` with the model `atlas` (its earlier name `core` still works); MCP clients use `/mcp`. A program can send tools of its own along, for example to switch its lights: Atlas calls them next to its own abilities, the program runs them and sends the result back. This works with every level, because it gives no rights in AtlasOS. The plain models (`local`, `claude`, `codex`) are offered only to keys you allow them for. Only private and VPN addresses get in. Over plain HTTP the key can be read by anyone who can listen in your network; prefer the HTTPS address. What services asked is listed in Chats under Services.
+- **Atlas uses other services.** Add an MCP server (address or local program) or write down single HTTP requests. For every tool you choose off, ask first, or allowed; new and changed tools are off. Secrets are kept in `data/connections`, not in the settings file.
 
 ## What is where
 
@@ -80,5 +88,5 @@ The checks run code from the branch with the rights of the server. Read the diff
 
 - On Windows the agent sandbox is best effort: the policy and the command check hold back an agent that follows the rules, not a program that sets out to break them. This gets tighter on Linux.
 - The local model handles small, clearly described changes. Larger work belongs to Claude or Codex, with the diff read by you.
-- Core's web tools reach public addresses only, never the home network, and open only pages a search found or on a site you named. While its conversation holds text from the web, owner actions handed to Core ask first again.
+- Atlas's web tools reach public addresses only, never the home network, and open only pages a search found or on a site you named. While its conversation holds text from the web, owner actions handed to Atlas ask first again.
 - Pages from Kiwix archives do not run their own scripts unless `knowledge.contentScripts` is set; switch it on only for archives you trust.

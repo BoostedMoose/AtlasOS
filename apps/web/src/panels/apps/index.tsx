@@ -21,7 +21,7 @@ function useApps() {
 
 const noApps = (
   <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('apps')}>Open Settings</Btn>}>
-    No apps yet. Add apps in Settings, or let Atlas detect the ones running on this machine.
+    No apps yet. Add apps in Settings, or let AtlasOS detect the ones running on this machine.
   </Empty>
 );
 

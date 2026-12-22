@@ -1,6 +1,7 @@
 // Shared types of AtlasOS: the model (things, relations, events), agent sessions,
 // attention items, actions and the wire messages between server and browser.
 // Types only (erasable syntax): the server runs this file directly with Node.
+import type { FreeHand } from './free.ts';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -72,7 +73,7 @@ export type Provider = 'claude' | 'codex' | 'local' | (string & {});
 /** Who started a run or chat, or wrote a message in it. Absent on older records: unknown. */
 export type Author = 'owner' | 'core' | 'system';
 
-/** A file the owner added to a message (chat, Core or agent). Content: GET /api/attachments/<id>. */
+/** A file the owner added to a message (chat, Atlas or agent). Content: GET /api/attachments/<id>. */
 export interface Attachment {
   id: string;
   name: string;
@@ -102,6 +103,8 @@ export interface Session {
   continues?: string;
   model?: string;
   mandate?: string; // mandate id
+  /** the owner gave this run a free hand in its project */
+  free?: FreeHand;
   /** chosen at dispatch; kept for follow-ups */
   effort?: string;
   think?: boolean;
@@ -209,15 +212,26 @@ export interface AttentionItem {
 
 export * from './attention.ts';
 export * from './events.ts';
+export * from './free.ts';
 
 // ───────────────────────── actions ─────────────────────────
 
-/** JSON-schema subset used for action parameters; also handed to Core as tool schema. */
+/** JSON-schema subset used for action parameters; also handed to Atlas as tool schema. */
 export interface ParamSchema {
   type: 'object';
   properties: Record<string, { type: 'string' | 'number' | 'boolean' | 'object' | 'array'; description?: string; enum?: string[]; items?: Json }>;
   required?: string[];
 }
+
+/** Owner-only actions where "Atlas may do it" is risky enough to ask the owner once more, with the reason. They are
+ *  switched on in the settings only, never with "Always allow" on a request. */
+export const HANDOVER_WARN: Record<string, string> = {
+  'attention.resolve': 'Atlas can then answer agents’ approval requests itself, without asking you.',
+  'mandate.grant': 'Atlas can then give agents standing permissions on its own.',
+  'proposal.accept': 'Atlas can then accept module proposals itself, which installs new code in AtlasOS.',
+  'file.delete': 'Atlas can then delete files without asking you.',
+  'hooks.install': 'Atlas can then install hooks, which run commands on your computer.',
+};
 
 export interface ActionInfo {
   /** dotted name, e.g. `app.start`, `agent.dispatch`, `map.focus`. */
@@ -225,13 +239,15 @@ export interface ActionInfo {
   description: string;
   params: ParamSchema;
   /**
-   * owner: only a signed-in person may call it (never Core, never an agent): approvals, mandates, harness, delete.
-   * core: Core may call it as a tool.
+   * owner: only a signed-in person may call it (never Atlas, never an agent): approvals, mandates, harness, delete.
+   * core: Atlas may call it as a tool.
    */
   audience: 'owner' | 'core';
   module: string;
-  /** false: the settings cannot hand it to Core (core.allow has no effect on it) */
+  /** false: the settings cannot hand it to Atlas (core.allow has no effect on it) */
   handover?: false;
+  /** audience core: Atlas asks the owner before each call unless the settings say otherwise (core.allow) */
+  asks?: true;
 }
 
 export interface ActionResult<T = Json> {
@@ -290,8 +306,8 @@ export interface MachineStats {
 
 // ───────────────────────── chats ─────────────────────────
 
-/** A conversation with one model, beside Core, started by the owner or by Core. No tools: it talks, it does not act.
- *  The owner sees and can join every chat; Core can read every chat when it needs to, but writes only in the ones it started. */
+/** A conversation with one model, beside Atlas, started by the owner or by Atlas. No tools: it talks, it does not act.
+ *  The owner sees and can join every chat; Atlas can read every chat when it needs to, but writes only in the ones it started. */
 export interface Chat {
   id: string;
   provider: 'local' | 'claude' | 'codex';
@@ -397,7 +413,7 @@ export interface ModelJob {
 /** What the key of a connected service allows: only talking, also looking things up, also changing things. */
 export type ServiceLevel = 'talk' | 'read' | 'act';
 
-/** What one connected service and AtlasOS said to each other. Kept apart from the owner's conversation with Core. */
+/** What one connected service and AtlasOS said to each other. Kept apart from the owner's conversation with Atlas. */
 export interface ServiceTalk {
   id: string;
   /** id of the key, and the name it had then (the key may be gone) */
@@ -464,7 +480,7 @@ export type ClientMessage =
   | { t: 'action'; id: string; name: string; params?: Record<string, Json> }
   | { t: 'watch'; session: string | null }; // stream items of one session
 
-/** What Core (or a module) asks the browser to do, so talking and clicking look the same. */
+/** What Atlas (or a module) asks the browser to do, so talking and clicking look the same. */
 export type UiCommand =
   | { c: 'focus'; thing: string }
   | { c: 'open'; url: string }
@@ -477,19 +493,19 @@ export interface CoreMessage {
   text: string;
   attachments?: Attachment[];
   ts: number;
-  /** for role=action: which action Core called and how it went */
+  /** for role=action: which action Atlas called and how it went */
   action?: { name: string; params?: Json; ok?: boolean; /** what it started or wrote to, for a direct link */ opened?: { session?: string; chat?: string } };
   /** role=core: the model's reasoning before and while writing this message, when thinking is on */
   reasoning?: string;
-  /** streaming: false while Core is still writing this message */
+  /** streaming: false while Atlas is still writing this message */
   done: boolean;
   /** role=core/action: which model answered (the local model, or Claude standing in); absent on older messages */
   via?: 'local' | 'claude';
-  /** a quiet status line from Core (e.g. that it now runs on Claude, or what is new for the owner), not an answer */
+  /** a quiet status line from Atlas (e.g. that it now runs on Claude, or what is new for the owner), not an answer */
   notice?: boolean;
 }
 
-/** Whether Core is answering: a turn runs, or messages wait for one. */
+/** Whether Atlas is answering: a turn runs, or messages wait for one. */
 export interface CoreState {
   busy: boolean;
   /** owner messages waiting behind the one being answered */

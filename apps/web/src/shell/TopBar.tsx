@@ -61,8 +61,8 @@ export const BackButton = () => (
 export function Crumbs() {
   const trail = useTrail();
   return (
-    <nav className="crumbs" aria-label="Atlas zoom path">
-      <button className={cx(!trail.length && 'cur')} onClick={() => go(null)}>Atlas</button>
+    <nav className="crumbs" aria-label="Map zoom path">
+      <button className={cx(!trail.length && 'cur')} onClick={() => go(null)}>Map</button>
       {trail.map((t, i) => (
         <span key={t.id} style={{ display: 'contents' }}>
           <span className="sep">/</span>

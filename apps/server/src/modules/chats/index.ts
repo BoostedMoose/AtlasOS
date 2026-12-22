@@ -1,4 +1,4 @@
-// Chats with any model, beside Core: see chats.ts for the rules and tree.ts for how versions are kept.
+// Chats with any model, beside Atlas: see chats.ts for the rules and tree.ts for how versions are kept.
 import type { Json, ParamSchema } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import { Chats, PROVIDERS } from './chats.ts';
@@ -27,17 +27,18 @@ export default defineModule({
     ctx.action({
       name: 'chat.list',
       description: 'Chats with models, newest first, the owner\'s too; query searches titles and messages.',
-      params: params({ query: { type: 'string', description: 'words to look for' }, limit: { type: 'number', description: 'how many (Core)' } }),
+      params: params({ query: { type: 'string', description: 'words to look for' }, limit: { type: 'number', description: 'how many (Atlas)' } }),
       handler: (p, c) => chats.list({ query: p.query ? String(p.query) : undefined, limit: p.limit === undefined ? undefined : Number(p.limit) }, c),
     });
     ctx.action({
       name: 'chat.history',
       description: 'Read a chat, latest messages first.',
-      params: params({ chat, limit: { type: 'number', description: 'how many messages (Core)' }, reasoning: { type: 'boolean', description: 'include the model\'s reasoning (Core)' } }, 'chat'),
+      params: params({ chat, limit: { type: 'number', description: 'how many messages (Atlas)' }, reasoning: { type: 'boolean', description: 'include the model\'s reasoning (Atlas)' } }, 'chat'),
       handler: (p, c) => chats.history({ chat: p.chat!, limit: p.limit === undefined ? undefined : Number(p.limit), reasoning: p.reasoning === true }, c),
     });
     ctx.action({
       name: 'chat.create',
+      asks: true,
       description: 'Open a chat with a model (it can search the web, but has no files and no other tools), for a second opinion or a text. Then use chat.send.',
       params: params({ provider, model, title: { type: 'string', description: 'short title' }, think, web, system }, 'provider'),
       handler: (p, c) => json(chats.create(p, c)),

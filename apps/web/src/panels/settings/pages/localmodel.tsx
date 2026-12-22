@@ -49,7 +49,7 @@ export function LocalModelCard({ field: f }: { field: FieldOf }) {
   return (
     <Card anchor="models.local" title="Local model" right={<ActionButton run={test} label="Test" small busyLabel="Asking…" />}>
       <Switch checked={enabled.value !== false} onChange={enabled.change} label="Use the local model"
-        help="For Core, background jobs and local agents. Costs no subscription limit and works without internet." />
+        help="For Atlas, background jobs and local agents. Costs no subscription limit and works without internet." />
       {(status.result || status.error) && !test.result && !test.error && (
         <Outcome ok={status.error ? false : busy ? undefined : status.result?.ok}>
           {status.error ?? (status.result?.ok

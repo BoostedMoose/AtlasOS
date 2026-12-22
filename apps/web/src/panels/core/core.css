@@ -1,7 +1,10 @@
-/* Core: the conversation dock at the bottom centre (desktop), the input row and thread tab (phone). */
+/* Atlas: the conversation dock at the bottom centre (desktop), the input row and thread tab (phone). */
 .coredock { position: fixed; bottom: 16px; left: calc(16px + var(--colL) + 16px); right: calc(16px + var(--colR) + 16px); z-index: 6; pointer-events: none; display: flex; flex-direction: column; align-items: center; transition: right .3s ease; }
 .coredock > * { pointer-events: auto; width: min(640px, 100%); }
 .coredrop { display: flex; flex-direction: column; }
+.corefield { position: relative; }
+.corefield > .popwrap { left: 8px; right: 8px; }
+.coredrop:has(.popwrap) .msgs, .wide:has(.coredock .popwrap) :is(.corethread-tab, .popspace) { padding-bottom: 150px; }
 .thread { display: flex; flex-direction: column; background: color-mix(in srgb, var(--color-card) 92%, transparent); border: 1px solid var(--l2); border-bottom: 0; border-radius: 14px 14px 0 0; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); max-height: min(440px, 52vh); }
 .th { display: flex; align-items: center; gap: 8px; padding: 9px 12px 8px 14px; border-bottom: 1px solid var(--l1); flex: none; }
 .th .r { margin-left: auto; display: flex; gap: 4px; }

@@ -132,9 +132,25 @@ export interface PolicyDecision {
   reason: string;
   /** false: the owner's "for this session" does not cover it (an edit outside the project, or of a protected file) */
   session?: boolean;
+  /** with a free hand: the one kind of action the question is about, so the owner can allow it for the rest of the run */
+  action?: string;
+}
+
+/** Whether a run in this project may be given a free hand, and what it then covers (labels, for people). */
+export interface FreeOffer {
+  ok: boolean;
+  /** why not */
+  reason?: string;
+  /** AtlasOS's own checkout: the work happens in a copy and comes back as a proposal */
+  copy: boolean;
+  allow: string[];
+  ask: string[];
+  never: string[];
 }
 
 export interface Policy {
+  /** model: the one the run uses, also when it is the provider's default */
+  freeHand?(input: { path: string; project?: string; provider: string; model?: string; session?: Session }): FreeOffer;
   decide(input: { session: Session; tool: ToolRequest; cwd: string; mandate?: Mandate }): PolicyDecision;
   zoneOf(path: string): Zone | 'outside';
   /** whether AtlasOS may write `.atlas/` in the project at this path (policy `projects.<p>.writeAtlas`); not implemented: yes */
@@ -309,7 +325,7 @@ export interface Knowledge {
 
 // ── web ──
 
-/** Searching and reading pages for a model that is not Core. `who` is whoever asks (chat:<id>): a page is opened only
+/** Searching and reading pages for a model that is not Atlas. `who` is whoever asks (chat:<id>): a page is opened only
  *  when a search for the same `who` found it or when it lies on a site `named` (texts the owner wrote) mentions. */
 export interface Web {
   /** switched on in the settings */
@@ -333,10 +349,10 @@ export interface Notifier {
   finished(run: { session: string; title: string; ms: number; project?: string }): void;
 }
 
-// ── Core for connected services ──
+// ── Atlas for connected services ──
 
 export interface CoreServiceRequest {
-  /** kind 'service'. Every action of this answer is called with exactly this caller, never as Core or as the owner,
+  /** kind 'service'. Every action of this answer is called with exactly this caller, never as Atlas or as the owner,
    *  and the tools are `actions.listFor(caller)`: so the registry holds the answer to the rights of the key. */
   caller: Caller;
   /** the owner's name for the service */
@@ -353,7 +369,7 @@ export interface CoreServiceRequest {
   instructions?: string;
   maxTokens?: number;
   temperature?: number;
-  /** the key may use Claude, which counts against the subscription; without it Core answers on the local model or not at all */
+  /** the key may use Claude, which counts against the subscription; without it Atlas answers on the local model or not at all */
   allowClaude: boolean;
   signal: AbortSignal;
   onDelta?(text: string): void;

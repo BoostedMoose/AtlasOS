@@ -122,7 +122,7 @@ export class Suggester {
     this.ctx = ctx;
   }
 
-  /** Something used the local model (Core, a local agent): the background waits until it has been quiet a while. */
+  /** Something used the local model (Atlas, a local agent): the background waits until it has been quiet a while. */
   noteActivity(ts = Date.now()) {
     if (ts > this.lastActivity) this.lastActivity = ts;
   }
@@ -293,7 +293,7 @@ export class Suggester {
   /** `insight.run`: now, past the idle wait and the hourly budget, but still one request at a time and never into a busy model. */
   async runNow(ref?: string): Promise<RunResult> {
     const ready = this.modelReady();
-    if (!ready.ok) throw new ActionError(`${ready.reason} Suggestions need the local model; Atlas tries again by itself later.`);
+    if (!ready.ok) throw new ActionError(`${ready.reason} Suggestions need the local model; AtlasOS tries again by itself later.`);
     let id: string | undefined;
     if (ref) {
       id = this.ctx.use('projects')?.resolve(ref)?.id;
@@ -366,7 +366,7 @@ export class Suggester {
       this.backoffUntil = Date.now() + MODEL_BACKOFF_MS;
       db.run('UPDATE insight_analysis SET error = ? WHERE project = ?', 'the local model gave no answer', id);
       this.ctx.log.warn(`no answer from the local model for ${project.name} after ${seconds} s; trying again in ${MODEL_BACKOFF_MS / MINUTE} min`);
-      return { ...result, error: 'The local model gave no answer (it may be down or overloaded). Atlas leaves it alone for 15 minutes.' };
+      return { ...result, error: 'The local model gave no answer (it may be down or overloaded). AtlasOS leaves it alone for 15 minutes.' };
     }
     const nameToId = new Map<string, string>();
     for (const p of store.byKind('project')) {

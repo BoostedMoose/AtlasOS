@@ -1,4 +1,4 @@
-// Core: the resident agent. A standing conversation with the owner on the local model (or on Claude while
+// Atlas: the resident agent. A standing conversation with the owner on the local model (or on Claude while
 // the local model cannot answer, when the settings allow it); its tools are the server's actions (audience
 // core), every call is shown as a CoreMessage and the map follows.
 import type { Attachment, AttentionItem, CoreMessage, Json } from '@atlas/protocol';
@@ -31,7 +31,7 @@ const RESERVE_TOKENS = 8000;
 
 /** context assumed for Claude when budgeting history (the history cap is far below it anyway) */
 const CLAUDE_CONTEXT_TOKENS = 200_000;
-/** text of attached files in one message to Core */
+/** text of attached files in one message to Atlas */
 const FILE_CHARS: Record<Via, number> = { local: 13_000, claude: 40_000 };
 
 type Via = 'local' | 'claude';
@@ -41,7 +41,7 @@ interface Toolset { key: string; tools: ChatTool[]; names: ToolNames; knowledge:
 type LocalDown = { kind: 'missing' } | { kind: 'asleep'; by?: string } | { kind: 'gpu'; app: string } | { kind: 'off' } | { kind: 'down'; where: string; detail: string };
 type Route = { via: 'local' } | { via: 'claude'; configured: boolean; down?: LocalDown } | { via: 'none'; text: string };
 
-/** The run or chat an action started or wrote to, so the owner can open it from Core's message. */
+/** The run or chat an action started or wrote to, so the owner can open it from Atlas's message. */
 export function openedBy(action: string, args: Record<string, Json>, result?: Json): { session?: string; chat?: string } | undefined {
   if (!['agent.dispatch', 'agent.send', 'chat.create', 'chat.send'].includes(action)) return undefined;
   const r = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
@@ -66,7 +66,7 @@ export const timing = { noticeMs: 4000, /** after an answer, before the conversa
 const NEWS_ITEMS = 5;
 const NEWS_LABEL: Record<string, string> = { permission: 'approval' };
 
-/** What came up for the owner since Core last looked, for its next turn: most urgent first, short, capped. */
+/** What came up for the owner since Atlas last looked, for its next turn: most urgent first, short, capped. */
 export function newsSince(items: AttentionItem[], since: number): string {
   const fresh = items.filter((a) => a.createdAt > since && needsYou(a) && !isQuiet(a)).sort(compareAttention);
   if (!fresh.length) return '';
@@ -112,7 +112,7 @@ function createCore(ctx: ModuleContext) {
     if (m.done) db.run('INSERT INTO core_messages (id, ts, json) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json', m.id, m.ts, JSON.stringify(m));
   }
 
-  /** A Core text message that is written piece by piece. */
+  /** An Atlas text message that is written piece by piece. */
   function writer(via: Via) {
     let msg: CoreMessage | undefined;
     let last = 0;
@@ -168,8 +168,8 @@ function createCore(ctx: ModuleContext) {
     return turns.map(({ msg }) => {
       if (msg.role === 'user') return `Owner: ${msg.content}`;
       if (msg.role === 'tool') return `  result: ${msg.content.slice(0, 300)}`;
-      const calls = (msg.tool_calls ?? []).map((c) => `  Core called ${c.function.name} ${c.function.arguments.slice(0, 200)}`);
-      return [msg.content ? `Core: ${msg.content}` : '', ...calls].filter(Boolean).join('\n');
+      const calls = (msg.tool_calls ?? []).map((c) => `  Atlas called ${c.function.name} ${c.function.arguments.slice(0, 200)}`);
+      return [msg.content ? `Atlas: ${msg.content}` : '', ...calls].filter(Boolean).join('\n');
     }).join('\n');
   }
 
@@ -193,10 +193,10 @@ function createCore(ctx: ModuleContext) {
     const summary = await lm.utility(
       `${previous ? `Summary so far:\n${previous}\n\n` : ''}Conversation to add:\n${render(old).slice(-24000)}\n\nWrite the updated summary.`,
       {
-        purpose: 'Summarise the older part of the conversation with Core',
-        system: 'You summarise the earlier part of a conversation between the owner and Core, the assistant of the AtlasOS control center. At most 10 short bullet points. Keep what may matter later: what the owner asked for and prefers, what was done (actions, session ids, projects, times), open questions. No preamble.',
+        purpose: 'Summarise the older part of the conversation with Atlas',
+        system: 'You summarise the earlier part of a conversation between the owner and Atlas, the assistant of the AtlasOS control center. At most 10 short bullet points. Keep what may matter later: what the owner asked for and prefers, what was done (actions, session ids, projects, times), open questions. No preamble.',
         maxTokens: 500,
-        // while Core itself runs on Claude, its summary may too
+        // while Atlas itself runs on Claude, its summary may too
         fallback: onClaude,
       },
     );
@@ -217,7 +217,7 @@ function createCore(ctx: ModuleContext) {
       .filter((a) => !a.name.startsWith('core.'))
       .filter((a) => !(knowledgeService && !knowledgeUp && a.name.startsWith('knowledge.')));
     const own = knowledgeUp ? ['knowledge.search', 'knowledge.read'].filter((n) => !ctx.actions.has(n)) : [];
-    const key = JSON.stringify([infos.map((a) => (a.audience === 'owner' ? [a, ctx.actions.grant(a.name)] : a.name)), own, ctx.config.value.core.language]);
+    const key = JSON.stringify([infos.map((a) => (a.audience === 'owner' ? [a, ctx.actions.grant(a.name)] : [a.name, ctx.actions.coreLevel(a.name)])), own, ctx.config.value.core.language]);
     if (toolset?.key === key) return toolset;
     const names = new ToolNames([...infos.map((a) => a.name), ...own]);
     const list: ChatTool[] = infos.map((a) => toolFor(a, names.tool(a.name)!));
@@ -236,9 +236,10 @@ function createCore(ctx: ModuleContext) {
     list.sort((a, b) => a.function.name.localeCompare(b.function.name));
     const knowledge = list.some((t) => names.action(t.function.name) === 'knowledge.search');
     const handed = infos.filter((a) => a.audience === 'owner').map((a) => ({ name: a.name, grant: ctx.actions.grant(a.name) ?? 'ask' }));
+    const asked = infos.filter((a) => a.audience !== 'owner' && ctx.actions.coreLevel(a.name) === 'ask').map((a) => a.name);
     const web = infos.some((a) => a.name === 'web.search');
-    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, handed });
-    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, engine: 'claude', handed });
+    const system = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, handed, asked });
+    const systemClaude = systemPrompt({ language: ctx.config.value.core.language || 'de', knowledge, web, timeZone, engine: 'claude', handed, asked });
     const fixedTokens = estimateTokens(system + JSON.stringify(list));
     toolset = { key, tools: list, names, knowledge, system, systemClaude, fixedTokens };
     ctx.log.info(`${list.length} tools, about ${estimateTokens(JSON.stringify(list))} tokens for the tool list, ${estimateTokens(system)} for the system prompt`);
@@ -247,7 +248,7 @@ function createCore(ctx: ModuleContext) {
 
   function unknownTool(tool: string): string {
     const owner = ctx.actions.list().find((a) => a.audience === 'owner' && (a.name === tool || a.name.replace(/\./g, '_') === tool));
-    if (owner) return `"${owner.name}" is the owner's decision; Core cannot do it. Tell the owner, and point to the attention panel or the settings (Settings can hand single owner actions to Core).`;
+    if (owner) return `"${owner.name}" is the owner's decision; Atlas cannot do it. Tell the owner, and point to the attention panel or the settings (Settings can hand single owner actions to Atlas).`;
     return `There is no tool named "${tool}". Use one of the tools you were given.`;
   }
 
@@ -270,7 +271,7 @@ function createCore(ctx: ModuleContext) {
     }
   }
 
-  /** Let the map follow what Core did. (Opening an app's page is done by app.open itself.) */
+  /** Let the map follow what Atlas did. (Opening an app's page is done by app.open itself.) */
   function follow(action: string, args: Record<string, Json>, result: Json | undefined) {
     if (action === 'agent.dispatch') return; // the agent runtime focuses the new agent itself
     const has = (id: string) => (store.things.has(id) ? id : undefined);
@@ -307,22 +308,22 @@ function createCore(ctx: ModuleContext) {
     return { kind: 'down', where, detail: info?.reason && !/^(Nothing answers|No answer)/.test(info.reason) ? ` (${info.reason})` : '' };
   }
 
-  /** Plain words for the owner when Core cannot answer at all; `claude` says why Claude cannot stand in. */
+  /** Plain words for the owner when Atlas cannot answer at all; `claude` says why Claude cannot stand in. */
   function unavailable(lm: LocalModel | undefined, claude?: { reason?: string; offline?: boolean }): string {
     const d = localDown(lm);
     const local = d.kind === 'missing'
-      ? say('Core ist nicht verfügbar: das Modul für das lokale Modell ist nicht geladen.', 'Core is unavailable: the local model module is not loaded.')
+      ? say('Atlas ist nicht verfügbar: das Modul für das lokale Modell ist nicht geladen.', 'Atlas is unavailable: the local model module is not loaded.')
       : d.kind === 'asleep'
         ? d.by !== undefined
-          ? say(`Core schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt, und wacht danach von selbst auf.`, `Core is asleep while ${d.by || 'another program'} uses the GPU, and wakes up by itself afterwards.`)
-          : say('Core schläft. „Aufwecken“ über der Unterhaltung holt mich zurück.', 'Core is asleep. "Wake" above the conversation brings me back.')
+          ? say(`Atlas schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt, und wacht danach von selbst auf.`, `Atlas is asleep while ${d.by || 'another program'} uses the GPU, and wakes up by itself afterwards.`)
+          : say('Atlas schläft. „Aufwecken“ über der Unterhaltung holt mich zurück.', 'Atlas is asleep. "Wake" above the conversation brings me back.')
       : d.kind === 'gpu'
-        ? say(`Core ist gerade nicht verfügbar, weil ${d.app} die GPU belegt; sobald ${d.app} beendet ist, bin ich wieder da.`, `Core is unavailable while ${d.app} holds the GPU; once ${d.app} is stopped I am back.`)
+        ? say(`Atlas ist gerade nicht verfügbar, weil ${d.app} die GPU belegt; sobald ${d.app} beendet ist, bin ich wieder da.`, `Atlas is unavailable while ${d.app} holds the GPU; once ${d.app} is stopped I am back.`)
         : d.kind === 'off'
-          ? say('Core ist nicht verfügbar: das lokale Modell ist ausgeschaltet (Einstellungen → Models).', 'Core is unavailable: the local model is switched off (Settings → Models).')
+          ? say('Atlas ist nicht verfügbar: das lokale Modell ist ausgeschaltet (Einstellungen → Models).', 'Atlas is unavailable: the local model is switched off (Settings → Models).')
           : say(
-            `Core ist nicht verfügbar: das lokale Modell unter ${d.where} antwortet nicht${d.detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Models prüft es.`,
-            `Core is unavailable: the local model at ${d.where} does not answer${d.detail}. As soon as it runs again I am back; "Test" in Settings → Models checks it.`,
+            `Atlas ist nicht verfügbar: das lokale Modell unter ${d.where} antwortet nicht${d.detail}. Sobald es wieder läuft, bin ich da; „Test“ unter Einstellungen → Models prüft es.`,
+            `Atlas is unavailable: the local model at ${d.where} does not answer${d.detail}. As soon as it runs again I am back; "Test" in Settings → Models checks it.`,
           );
     const why = !claude
       ? ''
@@ -354,28 +355,28 @@ function createCore(ctx: ModuleContext) {
   const getVia = () => db.get<{ value: string }>("SELECT value FROM core_state WHERE key = 'via'")?.value as Via | undefined;
   const setVia = (v: Via) => db.run("INSERT INTO core_state (key, value) VALUES ('via', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", v);
 
-  /** One quiet line when Core moves between the local model and Claude. */
+  /** One quiet line when Atlas moves between the local model and Claude. */
   function announce(r: Exclude<Route, { via: 'none' }>) {
     const before = getVia();
     if (before === r.via) return;
     setVia(r.via);
     if (r.via === 'local') {
-      if (before) coreLine(say('Core läuft wieder auf dem lokalen Modell.', 'Core is back on the local model.'), { via: 'local', notice: true });
+      if (before) coreLine(say('Atlas läuft wieder auf dem lokalen Modell.', 'Atlas is back on the local model.'), { via: 'local', notice: true });
       return;
     }
     const model = ctx.config.value.core.fallbackModel || 'haiku';
     const d = r.down;
     const text = r.configured
-      ? say(`Core läuft auf Claude (${model}), wie in den Einstellungen gewählt.`, `Core runs on Claude (${model}), as chosen in the settings.`)
+      ? say(`Atlas läuft auf Claude (${model}), wie in den Einstellungen gewählt.`, `Atlas runs on Claude (${model}), as chosen in the settings.`)
       : d?.kind === 'asleep'
         ? d.by !== undefined
-          ? say(`Core läuft jetzt auf Claude (${model}): das lokale Modell schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt.`, `Core now runs on Claude (${model}): the local model sleeps while ${d.by || 'another program'} uses the GPU.`)
-          : say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell schläft.`, `Core now runs on Claude (${model}) because the local model is asleep.`)
+          ? say(`Atlas läuft jetzt auf Claude (${model}): das lokale Modell schläft, solange ${d.by || 'ein anderes Programm'} die GPU nutzt.`, `Atlas now runs on Claude (${model}): the local model sleeps while ${d.by || 'another program'} uses the GPU.`)
+          : say(`Atlas läuft jetzt auf Claude (${model}), weil das lokale Modell schläft.`, `Atlas now runs on Claude (${model}) because the local model is asleep.`)
       : d?.kind === 'gpu'
-        ? say(`Core läuft jetzt auf Claude (${model}), weil ${d.app} die GPU belegt.`, `Core now runs on Claude (${model}) because ${d.app} holds the GPU.`)
+        ? say(`Atlas läuft jetzt auf Claude (${model}), weil ${d.app} die GPU belegt.`, `Atlas now runs on Claude (${model}) because ${d.app} holds the GPU.`)
         : d?.kind === 'off'
-          ? say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell ausgeschaltet ist.`, `Core now runs on Claude (${model}) because the local model is switched off.`)
-          : say(`Core läuft jetzt auf Claude (${model}), weil das lokale Modell nicht antwortet.`, `Core now runs on Claude (${model}) because the local model does not answer.`);
+          ? say(`Atlas läuft jetzt auf Claude (${model}), weil das lokale Modell ausgeschaltet ist.`, `Atlas now runs on Claude (${model}) because the local model is switched off.`)
+          : say(`Atlas läuft jetzt auf Claude (${model}), weil das lokale Modell nicht antwortet.`, `Atlas now runs on Claude (${model}) because the local model does not answer.`);
     coreLine(text, { via: 'claude', notice: true });
   }
 
@@ -393,7 +394,7 @@ function createCore(ctx: ModuleContext) {
     });
   }
 
-  /** attention since the last live state Core was given (none the first time: the digest lists what is open) */
+  /** attention since the last live state Atlas was given (none the first time: the digest lists what is open) */
   function news(): string {
     const at = Date.now();
     const seen = Number(db.get<{ value: string }>("SELECT value FROM core_state WHERE key = 'seen'")?.value) || 0;
@@ -418,7 +419,7 @@ function createCore(ctx: ModuleContext) {
     }
   }
 
-  /** Core's local model takes pictures (Claude always does) */
+  /** Atlas's local model takes pictures (Claude always does) */
   const localSees = (lm: LocalModel) => { const i = lm.info?.(); return !!i?.imageModels?.includes(i.model); };
 
   /** The conversation as the model gets it; `now` is what the owner's latest message becomes. */
@@ -542,7 +543,7 @@ function createCore(ctx: ModuleContext) {
               content = JSON.stringify({ note: 'You already made this exact call in this turn; its result is below. Do not repeat it.', result: done.get(key)! });
             } else {
               const msg: CoreMessage = { id: newId('cm'), role: 'action', text: label(action, call.arguments), ts: Date.now(), done: false, via, action: { name: action, params: call.arguments } };
-              // Core waits for the answer in a chat: the owner can open it while it is written
+              // Atlas waits for the answer in a chat: the owner can open it while it is written
               const early = action === 'chat.send' ? openedBy(action, call.arguments) : undefined;
               store.core(early ? { ...msg, action: { ...msg.action!, opened: early } } : msg);
               const halt = () => { void ctx.actions.call('chat.stop', { chat: call.arguments.chat ?? '' }, { kind: 'core' }).catch(() => {}); };
@@ -626,7 +627,7 @@ function createCore(ctx: ModuleContext) {
   const announced = new Set<string>();
   let pending: string[] = [];
   let ptimer: NodeJS.Timeout | undefined;
-  /** post what is pending, unless Core is answering: then it waits for the end of the turn */
+  /** post what is pending, unless Atlas is answering: then it waits for the end of the turn */
   function release() {
     if (ptimer || busy() || !pending.length) return;
     const items = pending.map((x) => store.attention.get(x)).filter((a): a is AttentionItem => !!a && needsYou(a) && !isQuiet(a)).sort(compareAttention);
@@ -687,7 +688,7 @@ function createCore(ctx: ModuleContext) {
     return reading;
   }
   store.on('model.up', () => { lastAhead = 0; readAhead(3000); });
-  // again when the tools changed, and now and then, so that other work on the model does not push Core out
+  // again when the tools changed, and now and then, so that other work on the model does not push Atlas out
   const aheadEvery = setInterval(() => { if (!busy() && lastAhead && (Date.now() - lastAhead > AHEAD_AGAIN_MS || tools().key !== aheadTools)) readAhead(); }, 60_000);
   aheadEvery.unref();
   ctx.onStop(() => { clearInterval(aheadEvery); clearTimeout(aheadTimer); });
@@ -700,7 +701,7 @@ function createCore(ctx: ModuleContext) {
         // refused before anything is posted, instead of dropping the picture
         const r = await route(lm);
         const no = r.via === 'claude' ? claudeRefuses(pictures) : r.via === 'local' && !localSees(lm)
-          ? say('Das lokale Modell, auf dem Core läuft, kann keine Bilder sehen. Nimm das Bild heraus oder stelle Core auf Claude um.', 'The local model Core runs on takes no pictures. Remove the picture or switch Core to Claude.') : undefined;
+          ? say('Das lokale Modell, auf dem Atlas läuft, kann keine Bilder sehen. Nimm das Bild heraus oder stelle Atlas auf Claude um.', 'The local model Atlas runs on takes no pictures. Remove the picture or switch Atlas to Claude.') : undefined;
         if (no) throw new ActionError(no);
       }
       if (files.length) ctx.use('attachments')?.use(files, 'core');
@@ -732,7 +733,7 @@ let core: ReturnType<typeof createCore> | undefined;
 
 export default defineModule({
   id: 'core',
-  name: 'Core',
+  name: 'Atlas',
   description: 'The resident agent: a standing conversation on the local model (Claude stands in while it cannot answer) that acts through the server actions.',
   order: 200,
   setup(ctx) {
@@ -742,7 +743,7 @@ export default defineModule({
 
     ctx.action({
       name: 'core.say',
-      description: 'Say something to Core. The answer streams as Core messages.',
+      description: 'Say something to Atlas. The answer streams as Atlas messages.',
       audience: 'owner',
       params: { type: 'object', properties: { text: { type: 'string', description: 'what the owner says' }, attachments: { type: 'array', items: { type: 'string' }, description: 'ids of uploaded files (owner only)' } } },
       handler: async (p, caller) => {
@@ -754,7 +755,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'core.history',
-      description: 'The conversation with Core so far (most recent 200 messages).',
+      description: 'The conversation with Atlas so far (most recent 200 messages).',
       params: { type: 'object', properties: { limit: { type: 'number', description: 'how many messages, default 200' } } },
       handler: (p) => c.history(Math.min(Number(p.limit) || 200, 1000)) as unknown as Json,
     });
@@ -764,7 +765,7 @@ export default defineModule({
     };
     ctx.action({
       name: 'core.think',
-      description: 'Let Core reason before it answers and show the reasoning, or not. Saved in the settings.',
+      description: 'Let Atlas reason before it answers and show the reasoning, or not. Saved in the settings.',
       audience: 'owner',
       params: { type: 'object', properties: { on: { type: 'boolean', description: 'true: reason first' } }, required: ['on'] },
       handler: (p) => {
@@ -774,7 +775,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'core.model',
-      description: 'Choose what Core runs on, from the next message: the local model or Claude, and which Claude model. Saved in the settings.',
+      description: 'Choose what Atlas runs on, from the next message: the local model or Claude, and which Claude model. Saved in the settings.',
       audience: 'owner',
       params: {
         type: 'object',
@@ -783,7 +784,7 @@ export default defineModule({
       },
       handler: (p) => {
         const model = typeof p.model === 'string' ? p.model.trim() : '';
-        if (model && p.provider === 'local') throw new ActionError('Core uses the model the local model server has loaded; choose another one there or under Settings → Models.');
+        if (model && p.provider === 'local') throw new ActionError('Atlas uses the model the local model server has loaded; choose another one there or under Settings → Models.');
         setCore({ provider: p.provider!, ...(model ? { fallbackModel: model } : {}) });
         const c = ctx.config.value.core;
         return { provider: c.provider, model: c.provider === 'claude' ? c.fallbackModel : ctx.use('localModel')?.info?.().model ?? null };
@@ -791,19 +792,19 @@ export default defineModule({
     });
     ctx.action({
       name: 'core.stop',
-      description: 'Stop the answer Core is writing now (and drop messages still waiting).',
+      description: 'Stop the answer Atlas is writing now (and drop messages still waiting).',
       audience: 'owner',
       handler: () => { c.stop(); return { stopped: true }; },
     });
     ctx.action({
       name: 'core.reset',
-      description: 'Start a new conversation with Core: forget the history and its summary.',
+      description: 'Start a new conversation with Atlas: forget the history and its summary.',
       audience: 'owner',
       handler: () => { c.reset(); return { reset: true }; },
     });
   },
   ready() {
-    // the model may have come up before Core existed: put Core's stable prefix into the prompt cache
+    // the model may have come up before Atlas existed: put Atlas's stable prefix into the prompt cache
     setTimeout(() => void core?.warmPrefix(), 5000);
   },
 });

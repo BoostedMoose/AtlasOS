@@ -1,4 +1,4 @@
-// Places: the folders Atlas shows. Pick a folder, name it, say what is in it and how far agents may go.
+// Places: the folders AtlasOS shows. Pick a folder, name it, say what is in it and how far agents may go.
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { baseName, saveSection, slugFor, useSaving, useSettings } from '../model.ts';
@@ -34,7 +34,7 @@ export function PlacesPage() {
   return (
     <Page
       title="Folders"
-      intro="The folders Atlas shows on the map and indexes, also called places. Agents work only inside them, and only as far as each one allows. Below: the editor and git Atlas uses."
+      intro="The folders AtlasOS shows on the map and indexes, also called places. Agents work only inside them, and only as far as each one allows. Below: the editor and git AtlasOS uses."
       right={editing !== 'new' && <Button kind="pri" onClick={() => { setSeed(null); setEditing('new'); }}>Add folder</Button>}
     >
       {editing === 'new' && (
@@ -151,7 +151,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
           </Button>
           <Button kind="ghost" onClick={onCancel}>Cancel</Button>
           <SaveText saving={saving} />
-          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove from Atlas? The folder stays on disk." onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
+          {onRemove && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove from AtlasOS? The folder stays on disk." onConfirm={onRemove} busy={saving.state === 'busy'} /></span>}
         </>
       )}
     >
@@ -183,7 +183,7 @@ function PlaceEditor({ initial, seed, places, machines, onSave, onCancel, onRemo
   );
 }
 
-/** The programs Atlas calls for files and projects (top-level settings: editor, git). */
+/** The programs AtlasOS calls for files and projects (top-level settings: editor, git). */
 function Programs() {
   return (
     <Card title="Programs" anchor="places.programs">

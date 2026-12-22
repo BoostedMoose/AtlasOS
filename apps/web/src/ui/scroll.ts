@@ -26,7 +26,7 @@ function innerScrolls(t: EventTarget | null, box: HTMLElement) {
   return false;
 }
 
-/** Jumps of named conversations, for a text field that lives elsewhere on the screen (Core's). */
+/** Jumps of named conversations, for a text field that lives elsewhere on the screen (Atlas's). */
 const named = new Map<string, Set<() => void>>();
 export const jumpToEnd = (name: string) => named.get(name)?.forEach((f) => f());
 

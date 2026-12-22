@@ -1,6 +1,6 @@
 // Which addresses a model may open. A page it has read could ask it to open an address with something private in it;
 // so it opens only what a search found or what lies on a site the owner named, never an address it made up. Kept
-// apart for everyone who asks: Core, each service, each chat.
+// apart for everyone who asks: Atlas, each service, each chat.
 
 const MAX = 500;
 const same = (url: string) => { try { const u = new URL(url); u.hash = ''; return u.href.replace(/^http:/, 'https:').replace(/\/$/, ''); } catch { return ''; } };

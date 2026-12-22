@@ -12,6 +12,7 @@ import { AtlasMap } from './AtlasMap.tsx';
 import { setInsets, setLayers } from './mapview.ts';
 import { byId, contextFor, dockPanels, overlayPanels, railPanels } from './registry.ts';
 import { BackButton, Brand, Clock, goOut, TopBar, useTrail, useVitals } from './TopBar.tsx';
+import { useUncovered } from '../ui/approval.tsx';
 import { Toasts } from './Toasts.tsx';
 import { useFollow } from './follow.ts';
 import { useTalk } from '../ui/talk.ts';
@@ -229,12 +230,13 @@ function Desktop() {
 
 // ── phone ──
 
-const TAB_NAMES: Record<string, string> = { core: 'Core', context: 'Context', attention: 'Needs you', apps: 'Apps', status: 'Limits' };
+const TAB_NAMES: Record<string, string> = { core: 'Atlas', context: 'Context', attention: 'Needs you', apps: 'Apps', status: 'Limits' };
 
 /** What needs the owner, the most urgent item first. Suggestions and notes wait in the list and show no bar. */
 function AttnBar() {
-  const attention = useAtlas((s) => s.attention);
-  const urgent = rankAttention(attention).filter((a) => needsYou(a));
+  // an approval above the text field is on the screen already
+  const attention = useUncovered();
+  const urgent = rankAttention(attention);
   const first = urgent[0];
   const count = urgent.length;
   const c5 = useAtlas((s) => s.limits.find((l) => l.provider === 'claude' && l.window === '5h')?.usedPct);
@@ -285,6 +287,7 @@ function Phone() {
   const selected = useAtlas((s) => s.selected);
   const panel = useAtlas((s) => s.panel);
   const attention = useAtlas((s) => s.attention.filter((a) => needsYou(a)).length);
+  const bar = useUncovered().length > 0;
   const thing = useAtlas((s) => (s.selected ? s.things[s.selected] : undefined));
   const trail = useTrail();
   const v = useVitals();
@@ -294,14 +297,14 @@ function Phone() {
   const rail = railPanels();
   const dock = dockPanels().filter((p) => !rail.includes(p));
   const tabs: { id: string; name: string; panel?: PanelDef }[] = [
-    ...(core ? [{ id: 'core', name: 'Core', panel: core }] : []),
+    ...(core ? [{ id: 'core', name: 'Atlas', panel: core }] : []),
     ...dock.filter((p) => p.main).map((p) => ({ id: p.id, name: p.title, panel: p })),
     { id: 'context', name: 'Context' },
     ...rail.map((p) => ({ id: p.id, name: (TAB_NAMES[p.id] ?? p.title) + (p.id === 'attention' && attention ? ` · ${attention}` : ''), panel: p })),
     ...dock.filter((p) => !p.main).map((p) => ({ id: p.id, name: p.title, panel: p })),
   ];
 
-  // Core moving the map does not close the workspace
+  // Atlas moving the map does not close the workspace
   useEffect(() => { if (selected && !byId(useAtlas.getState().panel)?.wide) setTab('context'); }, [selected]);
   useEffect(() => {
     if (panel && tabs.some((t) => t.id === panel)) { setTab(panel); setOpen(true); }
@@ -315,9 +318,9 @@ function Phone() {
   }, []);
   const full = open && !!byId(tab)?.wide;
   const conversation = useTalk((s) => s.open);
-  // the workspace has a text field of its own in every conversation but Core's
+  // the workspace has a text field of its own in every conversation but Atlas's
   const ownField = full && !!conversation && conversation.kind !== 'core';
-  useInsets(root, [open, full, attention > 0]);
+  useInsets(root, [open, full, bar]);
   useVisualViewport(root);
 
   /** open or close the sheet; the panel in the store follows, so that asking for the same panel again opens it again */
@@ -335,7 +338,7 @@ function Phone() {
 
   // one-finger drag on the handle opens and closes the sheet
   const y0 = useRef<number | null>(null);
-  const crumb = trail.length > 1 ? trail.slice(-2).map((t) => t.name).join(' / ') : trail[0]?.name ?? 'Atlas';
+  const crumb = trail.length > 1 ? trail.slice(-2).map((t) => t.name).join(' / ') : trail[0]?.name ?? 'Map';
   const current = tabs.find((t) => t.id === tab) ?? tabs[0];
 
   return (
@@ -348,7 +351,7 @@ function Phone() {
         <Clock />
       </header>
       <AttnBar />
-      <LayersBar layer={layer} setLayer={setLayer} className={cx(!attention && 'noattn')} />
+      <LayersBar layer={layer} setLayer={setLayer} className={cx(!bar && 'noattn')} />
       {!open && <MachineSwitch bottom={sheetH} />}
       <Toasts events={false} />
       {overlayPanels().filter((p) => p.id !== 'core').map((p) => <Mount key={p.id} panel={p} slot="overlay" />)}
@@ -366,7 +369,7 @@ function Phone() {
         ><i /></button>
         {!full && <button className="shh" onClick={() => reveal(!open)}>
           <div style={{ minWidth: 0 }}>
-            <div className="tl">{thing?.name ?? 'Atlas'}</div>
+            <div className="tl">{thing?.name ?? 'Map'}</div>
             <div className="sb">{thing ? thing.summary ?? thing.kind : `${v.live} agents · ${v.attention} need you · ${v.up}/${v.apps} apps up`}</div>
           </div>
           <span className="chev"><Chevron dir="up" /></span>

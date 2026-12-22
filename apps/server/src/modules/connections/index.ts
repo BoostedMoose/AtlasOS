@@ -1,5 +1,5 @@
-// Connections: services Core can use. The owner adds an MCP server or plain HTTP requests; each of their tools becomes
-// an owner-only action that says itself how far Core may go (off, ask first, allowed), so asking first, the limits of
+// Connections: services Atlas can use. The owner adds an MCP server or plain HTTP requests; each of their tools becomes
+// an owner-only action that says itself how far Atlas may go (off, ask first, allowed), so asking first, the limits of
 // working agents and of other services, and the log work as for every other action.
 import { hostname } from 'node:os';
 import type { Json } from '@atlas/protocol';
@@ -56,7 +56,7 @@ function create(ctx: ModuleContext) {
 
   const tokensOf = (conn: ConnectionConfig, tool: FoundTool, level: ConnectionTool['level']) => {
     const name = actionName(conn.id, tool.name);
-    // Core's instructions name every tool handed to it, with a longer remark for those that ask first
+    // Atlas's instructions name every tool handed to it, with a longer remark for those that ask first
     return estimateTokens(JSON.stringify(toolFor({ name, description: describe(conn.name, tool), params: toParams(tool.schema) }, name)) + name) + (level === 'ask' ? 42 : 2);
   };
 
@@ -86,7 +86,7 @@ function create(ctx: ModuleContext) {
     if (e.conn?.enabled && !e.confirmed) {
       store.notice(`Connection "${e.conn.name}" was changed outside the settings page`, 'It stays off until you look at it and confirm it under Settings → Connections.', undefined, { key, level: 2 });
     } else if (changed.length) {
-      store.notice(`"${e.conn!.name}" changed its tools`, `${changed.join(', ')}: no longer what you allowed, so Core cannot use ${changed.length === 1 ? 'it' : 'them'} until you look at ${changed.length === 1 ? 'it' : 'them'} under Settings → Connections.`, undefined, { key, level: 2 });
+      store.notice(`"${e.conn!.name}" changed its tools`, `${changed.join(', ')}: no longer what you allowed, so Atlas cannot use ${changed.length === 1 ? 'it' : 'them'} until you look at ${changed.length === 1 ? 'it' : 'them'} under Settings → Connections.`, undefined, { key, level: 2 });
     } else if (!link || e.conn?.kind === 'http' || link.state === 'on') store.clear(key);
   }
 
@@ -152,11 +152,11 @@ function create(ctx: ModuleContext) {
     const s = config.value.server;
     const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
     const here = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === hostname().toLowerCase() || host === config.value.machine.name.toLowerCase() || interfaceAddresses().includes(host);
-    if (here && (port === s.port || (s.https && port === s.httpsPort))) throw new ActionError('That is the address of AtlasOS itself. Core already has its own abilities.');
+    if (here && (port === s.port || (s.https && port === s.httpsPort))) throw new ActionError('That is the address of AtlasOS itself. Atlas already has its own abilities.');
   }
 
   ctx.action({
-    name: 'connections.list', ...own, description: 'The services Core can use: state, tools, how far Core may use each tool and what it costs in tokens. Secrets are never included.',
+    name: 'connections.list', ...own, description: 'The services Atlas can use: state, tools, how far Atlas may use each tool and what it costs in tokens. Secrets are never included.',
     handler: () => {
       const context = ctx.use('localModel')?.info?.().contextTokens ?? config.value.providers.local.contextTokens;
       const list = entries().map((e) => {
@@ -181,7 +181,7 @@ function create(ctx: ModuleContext) {
     },
   });
   ctx.action({
-    name: 'connections.save', ...own, description: 'Add a service for Core or change one. The secret is stored apart from the settings and never shown again.',
+    name: 'connections.save', ...own, description: 'Add a service for Atlas or change one. The secret is stored apart from the settings and never shown again.',
     params: {
       type: 'object',
       properties: {
@@ -212,7 +212,7 @@ function create(ctx: ModuleContext) {
     },
   });
   ctx.action({
-    name: 'connections.remove', ...own, description: 'Remove a connection with its secret; Core loses its tools at once.',
+    name: 'connections.remove', ...own, description: 'Remove a connection with its secret; Atlas loses its tools at once.',
     params: { type: 'object', properties: id, required: ['id'] },
     handler: (p) => {
       const e = need(p.id);
@@ -253,7 +253,7 @@ function create(ctx: ModuleContext) {
     },
   });
   ctx.action({
-    name: 'connections.tool', ...own, description: 'Decide how far Core may use a tool of a connection: off, ask (every use waits for the owner) or yes.',
+    name: 'connections.tool', ...own, description: 'Decide how far Atlas may use a tool of a connection: off, ask (every use waits for the owner) or yes.',
     params: {
       type: 'object',
       properties: { ...id, tool: { type: 'string', description: 'tool name' }, level: { type: 'string', enum: ['off', 'ask', 'yes'], description: 'off, ask or yes' } },
@@ -278,7 +278,7 @@ const made = new WeakMap<ModuleContext, ReturnType<typeof create>>();
 export default defineModule({
   id: 'connections',
   name: 'Connections',
-  description: 'Services Core can use: MCP servers and simple HTTP requests, each tool only as far as you allow.',
+  description: 'Services Atlas can use: MCP servers and simple HTTP requests, each tool only as far as you allow.',
   order: 190,
   setup(ctx) { made.set(ctx, create(ctx)); },
   ready(ctx) { made.get(ctx)?.sync(); },

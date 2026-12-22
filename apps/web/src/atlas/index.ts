@@ -1,4 +1,4 @@
-// The Atlas: a plain canvas map of things and relations, with HTML labels on top. See api.ts for the contract.
+// The map: a plain canvas map of things and relations, with HTML labels on top. See api.ts for the contract.
 import type { AtlasView, CreateAtlas, Crumb } from './api.ts';
 import { AtlasRenderer, type ZoomLevel } from './render.ts';
 

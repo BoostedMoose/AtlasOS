@@ -1,4 +1,4 @@
-// Other services use Core: the main switch, one key per service, how to connect, and what services asked.
+// Other services use Atlas: the main switch, one key per service, how to connect, and what services asked.
 import { useMemo, useState } from 'react';
 import type { ServiceLevel } from '@atlas/protocol';
 import { useAtlas } from '../../../state.ts';
@@ -27,7 +27,7 @@ interface Made { id: string; name: string; key: string }
 type Test = { ok: boolean; message: string };
 
 const LEVELS: Option<ServiceLevel>[] = [
-  { value: 'talk', label: LEVEL_NAMES.talk, help: 'It gets answers, but nothing in AtlasOS is looked up or done for it. Core can still use tools the service brings along for its own system.' },
+  { value: 'talk', label: LEVEL_NAMES.talk, help: 'It gets answers, but nothing in AtlasOS is looked up or done for it. Atlas can still use tools the service brings along for its own system.' },
   { value: 'read', label: LEVEL_NAMES.read, help: 'Projects with their briefings and sheets, apps, names of files, todos, reminders, the encyclopedia and this computer. Nothing is changed.' },
   { value: 'act', label: LEVEL_NAMES.act, help: 'Additionally start and stop apps (the local model too), add and tick off todos.' },
 ];
@@ -59,13 +59,13 @@ function AccessCard({ status: s, reload }: { status: Status; reload: () => void 
         onChange={async (on) => { await enable.run({ on }); reload(); }} />
       {enable.error && <Note level="bad">{enable.error}</Note>}
       <p className="m-0 text-[12.5px] leading-snug text-muted">
-        Only devices in your own network and your VPN get in, never the internet, and nobody without a key. Do not forward this port in your router: to reach Core from outside, use the VPN.
+        Only devices in your own network and your VPN get in, never the internet, and nobody without a key. Do not forward this port in your router: to reach Atlas from outside, use the VPN.
       </p>
       {s.enabled && s.local && (
         <Note level="warn">AtlasOS is reachable from this computer only, so services on other devices do not get in. <Link onClick={() => go('access', null, 'access.connection')}>Change it under Access ›</Link></Note>
       )}
-      {s.enabled && !s.core && <Note>Core itself is not open to services on this server yet. Until then a service finds only the plain models its key allows.</Note>}
-      {s.enabled && s.core && !s.core.ok && <Note level="warn">Core cannot answer services right now: {s.core.reason ?? 'no reason given'}</Note>}
+      {s.enabled && !s.core && <Note>Atlas itself is not open to services on this server yet. Until then a service finds only the plain models its key allows.</Note>}
+      {s.enabled && s.core && !s.core.ok && <Note level="warn">Atlas cannot answer services right now: {s.core.reason ?? 'no reason given'}</Note>}
     </Card>
   );
 }
@@ -193,8 +193,8 @@ function KeyEditor({ initial, status, onCancel, onDone, onGone }: { initial?: Ke
             </Field>
           )}
           {lost.length > 0 && <Note>With a limit to projects, these are closed because they cannot be limited: <span className="font-mono text-[12px]">{lost.map((a) => a.name).join(', ')}</span></Note>}
-          <Switch checked={local} onChange={setLocal} label="May use the plain local model" help="As “local”, next to “core”: the bare model, without Core, its rules and its abilities. Most services do not need it." />
-          <Switch checked={claude} onChange={setClaude} label="May use Claude" help="As a plain model, and for Core when Core runs on Claude. It counts against your subscription." />
+          <Switch checked={local} onChange={setLocal} label="May use the plain local model" help="As “local”, next to “atlas”: the bare model, without Atlas, its rules and its abilities. Most services do not need it." />
+          <Switch checked={claude} onChange={setClaude} label="May use Claude" help="As a plain model, and for Atlas when Atlas runs on Claude. It counts against your subscription." />
           <Switch checked={codex} onChange={setCodex} label="May use Codex" help="As a plain model. It counts against your subscription." />
           <Field label="Requests per minute"><NumberInput value={perMinute} onChange={setPerMinute} min={1} max={600} /></Field>
         </>
@@ -236,7 +236,7 @@ function HowCard({ status: s, made }: { status: Status; made: Made | null }) {
   const options = [...plain, ...secure];
   const [base, setBase] = useState(options[0].value);
   const [client, setClient] = useState(CLIENTS[0].id);
-  const [model, setModel] = useState(s.core ? 'core' : 'local');
+  const [model, setModel] = useState(s.core ? 'atlas' : 'local');
   const guide = CLIENTS.find((c) => c.id === client)!;
   const target = { base, model, key: made?.key ?? 'YOUR-KEY' };
   const open = base.startsWith('http://') && !base.includes('//localhost');
@@ -245,7 +245,7 @@ function HowCard({ status: s, made }: { status: Status; made: Made | null }) {
       <div className="grid gap-3 @xl:grid-cols-2">
         <Field label="Address"><Select value={base} onChange={setBase} options={options} /></Field>
         <Field label="Model"><Select value={model} onChange={setModel} options={[
-          ...(s.core ? [{ value: 'core', label: 'core — Core with its abilities' }] : []), { value: 'local', label: 'local — the plain local model, if the key allows it' },
+          ...(s.core ? [{ value: 'atlas', label: 'atlas — Atlas with its abilities' }] : []), { value: 'local', label: 'local — the plain local model, if the key allows it' },
           { value: 'claude', label: 'claude — if the key allows it' }, { value: 'codex', label: 'codex — if the key allows it' },
         ]} /></Field>
       </div>
@@ -264,8 +264,8 @@ function HowCard({ status: s, made }: { status: Status; made: Made | null }) {
       {guide.code && <Copy label="Example" value={guide.code(target)} block />}
       <div className="flex flex-col gap-1.5 text-[12.5px] leading-snug text-muted">
         <p className="m-0">
-          Core takes its time on the local model: expect up to a minute for a short answer and several minutes when it looks things up or the computer is busy. You always go first; a service waits up to five minutes for its turn.
-          Switch streaming on in the other program if you can, and give it a time limit of at least ten minutes. Core never reasons at length for services, because that makes it several times slower.
+          Atlas takes its time on the local model: expect up to a minute for a short answer and several minutes when it looks things up or the computer is busy. You always go first; a service waits up to five minutes for its turn.
+          Switch streaming on in the other program if you can, and give it a time limit of at least ten minutes. Atlas never reasons at length for services, because that makes it several times slower.
         </p>
         <p className="m-0">
           A program in a Docker container on this computer uses <span className="font-mono text-text-2">host.docker.internal</span> in place of localhost. AtlasOS answers only to names it knows, so add that name first. <Link onClick={() => go('access', null, 'access.connection')}>Further names under Access ›</Link>
@@ -282,7 +282,7 @@ function TalksCard() {
   const list = Object.values(talks).sort((a, b) => b.updatedAt - a.updatedAt);
   return (
     <Card title="What services asked" anchor="connections.talks" right={list.length > 0 && <Link onClick={() => { useTalk.setState({ filter: 'services' }); openConversation({ kind: 'service', id: list[0].id }); }}>All in Chats ›</Link>}>
-      <p className="m-0 text-[12.5px] leading-snug text-muted">You can read along in Chats under “Services” and stop an answer there. Core does not know about them when it talks to you, and services never see your conversations. The newest 300 are kept.</p>
+      <p className="m-0 text-[12.5px] leading-snug text-muted">You can read along in Chats under “Services” and stop an answer there. Atlas does not know about them when it talks to you, and services never see your conversations. The newest 300 are kept.</p>
       {!list.length && <p className="m-0 text-[13px] text-muted">Nothing yet.</p>}
       <div className="flex flex-col gap-1.5">
         {list.slice(0, 5).map((t) => (

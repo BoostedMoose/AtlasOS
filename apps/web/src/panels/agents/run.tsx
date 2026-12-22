@@ -1,7 +1,7 @@
 // The run of one session as a workflow: what the owner asked, what the agent thought, said and did (tool calls with
 // input, output and state), permissions, errors. Follow-up, interrupt and stop for sessions AtlasOS controls.
 import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react';
-import type { AttentionItem, Item, Json, Session } from '@atlas/protocol';
+import type { Item, Json, Session } from '@atlas/protocol';
 import { levelOf } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
 import { Btn, call, Chevron, cx, Dot, Empty, fire, fmtDur, fmtTok, Icon, Kind, Md, sessionName, useNow } from '../../ui/index.tsx';
@@ -11,6 +11,8 @@ import { PROVIDER_NAMES } from '../../ui/marks.tsx';
 import { useStickToEnd } from '../../ui/scroll.ts';
 import { authorName, isLive, openRun, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
 import { Attachments, draftFiles, filesReady, takeFiles } from '../../ui/attachments.tsx';
+import { ApprovalPop } from '../../ui/approval.tsx';
+import { FreeHandRow } from '../../ui/freehand.tsx';
 import { readFileOf, showFile, ToolFileCard } from './toolfile.tsx';
 import { Where } from './where.tsx';
 
@@ -73,7 +75,7 @@ function Subagent({ start, steps, nested, running }: { start: Item; steps: Item[
         </button>
         {openSub && <button type="button" className="ro" onClick={() => openSub(start.id)} title="Show this subagent on its own">open</button>}
       </div>
-      {open && steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} controllable={false} nested={nested.has(it.id) ? nested : undefined} live={running && it === last} inner />)}
+      {open && steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} nested={nested.has(it.id) ? nested : undefined} live={running && it === last} inner />)}
     </div>
   );
 }
@@ -121,7 +123,7 @@ function SubView({ start, steps, nested, back }: { start: Item; steps: Item[]; n
         <b>{info.kind}</b>{info.desc && <span className="sd">{info.desc}</span>}<span className="sf">{info.facts}</span>
         {info.prompt && info.prompt !== info.desc && <FullPrompt text={info.prompt} />}
       </div>
-      {steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} controllable={false} nested={nested.has(it.id) ? nested : undefined} live={running && i === steps.length - 1} inner />)}
+      {steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} nested={nested.has(it.id) ? nested : undefined} live={running && i === steps.length - 1} inner />)}
     </>
   );
 }
@@ -137,8 +139,8 @@ function FullPrompt({ text }: { text: string }) {
   );
 }
 
-const Step = memo(function Step({ item, n, attention, controllable, nested, live = false, inner = false }: {
-  item: Item; n: number; attention?: AttentionItem; controllable: boolean; nested?: Nested; live?: boolean; inner?: boolean;
+const Step = memo(function Step({ item, n, nested, live = false, inner = false }: {
+  item: Item; n: number; nested?: Nested; live?: boolean; inner?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const time = new Date(item.ts).toTimeString().slice(0, 8);
@@ -193,20 +195,9 @@ const Step = memo(function Step({ item, n, attention, controllable, nested, live
       break;
     }
     case 'permission':
-      cls = attention ? 's-wait' : 's-done'; lane = 'var(--color-warn)';
-      title = <>Permission <span className={cx('st', attention ? 'wait' : 'done')}>{attention ? 'NEEDS YOU' : 'ANSWERED'}</span></>;
-      body = (
-        <>
-          <div className="body">{item.text}</div>
-          {attention && controllable && (
-            <div className="acts" style={{ marginTop: 6 }}>
-              {attention.options.map((o, i) => (
-                <Btn key={o.id} sm kind={o.style === 'primary' || (!o.style && i === 0) ? 'pri' : o.style === 'danger' ? 'danger' : 'plain'} onClick={() => fire('attention.resolve', { id: attention.id, option: o.id })}>{o.label}</Btn>
-              ))}
-            </div>
-          )}
-        </>
-      );
+      cls = 's-done'; lane = 'var(--color-warn)';
+      title = 'Permission';
+      body = <div className="body">{item.text}</div>;
       break;
     case 'error':
       cls = 's-error'; lane = 'var(--color-bad)';
@@ -275,6 +266,7 @@ function Steer({ s, bare, away, jump }: { s: Session; bare: boolean; away: boole
   const name = bare ? 'the agent' : sessionName(s);
   return (
     <div className="runbar">
+      <ApprovalPop session={s.id} />
       {away && <JumpToEnd onClick={jump} writing={live} />}
       <Composer draft={`run:${s.id}`} label="Message to the agent" placeholder={live ? `Steer ${name}…` : `Write to ${name}; it resumes where it stopped…`}
         onSend={(text, attachments) => { jump(); return call('agent.send', { session: s.id, text, ...(attachments.length ? { attachments } : {}) }); }}
@@ -306,8 +298,8 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
   const [sub, setSub] = useState<string | null>(null);
   useEffect(() => setSub(null), [session]);
 
-  const open = useMemo(() => attention.filter((a) => a.session === session && a.state === 'open'), [attention, session]);
-  const approval = open.find((a) => a.kind === 'permission');
+  // approvals pop up above the text field and are no part of the conversation
+  const open = useMemo(() => attention.filter((a) => a.session === session && a.state === 'open' && a.kind !== 'permission'), [attention, session]);
   const { list, nested, starts } = useMemo(() => {
     const all = items ?? NO_ITEMS;
     const ids = new Map(all.map((i) => [i.id, i]));
@@ -336,7 +328,6 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
   // between two steps nothing arrives, sometimes for minutes
   const quiet = live && s.state !== 'waiting' && !!last && (last.type === 'user' || last.type === 'system' || (last.type === 'tool' && last.tool?.status !== 'running'));
   const noReasoning = !live && reasons && list.some((i) => i.type === 'assistant') && !list.some((i) => i.type === 'thinking');
-  const lastPermission = [...list].reverse().find((i) => i.type === 'permission');
   const state = s.state === 'waiting' ? ['WAITING ON YOU', 'warn'] : live ? [s.state.toUpperCase(), 'teal'] : [s.state.toUpperCase(), s.state === 'failed' ? 'bad' : undefined];
 
   return (
@@ -369,6 +360,7 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
           <span>elapsed <b>{fmtDur(elapsed)}</b></span>
           {live && s.step && <span>now <b>{s.step}</b></span>}
         </div>
+        <FreeHandRow s={s} />
       </div>
       {starts.length > 0 && <Subagents starts={starts} nested={nested} current={subStart ? sub : null} onOpen={setSub} />}
       <div className="sec"><span className="cap">{subStart ? 'Steps of the subagent' : 'Steps'}</span><span className="r">time</span></div>
@@ -379,10 +371,9 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
         {items !== null && !list.length && <Empty>No steps yet. They appear here as the agent works.</Empty>}
         {from > 0 && <button className="more" onClick={() => setShown(shown + WINDOW)}>Show {Math.min(WINDOW, from)} earlier steps ({from} hidden)</button>}
         {list.slice(from).map((it, i) => (
-          <Step key={it.id} item={it} n={from + i + 1} controllable={s.controllable} live={live && from + i === list.length - 1} nested={nested.has(it.id) ? nested : undefined}
-            attention={it === lastPermission ? approval : undefined} />
+          <Step key={it.id} item={it} n={from + i + 1} live={live && from + i === list.length - 1} nested={nested.has(it.id) ? nested : undefined} />
         ))}
-        {open.filter((a) => !lastPermission || a !== approval).map((a) => (
+        {open.map((a) => (
           <div key={a.id} className="step s-wait" style={{ '--lane': 'var(--color-warn)' } as React.CSSProperties}>
             <span className="no">·</span>
             <div style={{ minWidth: 0 }}>

@@ -129,21 +129,26 @@
     },
     "core": {
       "type": "object",
-      "description": "Core, the resident assistant that operates AtlasOS for you.",
+      "description": "Atlas, the resident assistant that operates AtlasOS for you.",
       "properties": {
-        "provider": { "enum": ["local", "claude"], "default": "local", "description": "What Core runs on." },
-        "fallback": { "enum": ["claude", "none"], "default": "claude", "description": "What Core uses while the local model is unavailable (e.g. ComfyUI holds the GPU)." },
-        "language": { "type": "string", "default": "de", "description": "Language Core answers in (e.g. de, en)." },
-        "fallbackModel": { "type": "string", "default": "haiku", "description": "Claude model Core uses on Claude (and background jobs that opt in): an alias such as haiku or sonnet, or a full model id." },
-        "think": { "type": "boolean", "default": false, "description": "Let Core reason before it answers and show the reasoning in the conversation. Slower, and it counts against the output." }
+        "provider": { "enum": ["local", "claude"], "default": "local", "description": "What Atlas runs on." },
+        "fallback": { "enum": ["claude", "none"], "default": "claude", "description": "What Atlas uses while the local model is unavailable (e.g. ComfyUI holds the GPU)." },
+        "language": { "type": "string", "default": "de", "description": "Language Atlas answers in (e.g. de, en)." },
+        "fallbackModel": { "type": "string", "default": "haiku", "description": "Claude model Atlas uses on Claude (and background jobs that opt in): an alias such as haiku or sonnet, or a full model id." },
+        "think": { "type": "boolean", "default": false, "description": "Let Atlas reason before it answers and show the reasoning in the conversation. Slower, and it counts against the output." },
+        "allow": {
+          "type": "object",
+          "description": "How far Atlas may go with single actions: yes (always), ask (you are asked each time) or no (off). Without an entry it asks before it sets something going, and what belongs to you alone stays yours. Set in Settings > Atlas or with \"Always allow\" on a request.",
+          "additionalProperties": { "enum": ["yes", "ask", "no"] }
+        }
       },
       "additionalProperties": false
     },
     "web": {
       "type": "object",
-      "description": "Core searches the internet and reads public web pages. It never reaches the home network this way.",
+      "description": "Atlas searches the internet and reads public web pages. It never reaches the home network this way.",
       "properties": {
-        "enabled": { "type": "boolean", "default": true, "description": "Core may use the web. The words it searches for go to the search engine." },
+        "enabled": { "type": "boolean", "default": true, "description": "Atlas may use the web. The words it searches for go to the search engine." },
         "engine": { "type": "string", "enum": ["duckduckgo", "searxng"], "default": "duckduckgo", "description": "DuckDuckGo needs no account; SearXNG is a search server of your own." },
         "searxngUrl": { "type": "string", "default": "", "description": "Address of your SearXNG, e.g. http://192.168.1.10:8888. It has to allow JSON answers." }
       },
@@ -151,7 +156,7 @@
     },
     "gateway": {
       "type": "object",
-      "description": "Other services may use Core and the models, each with a key made under Settings > Connections. Keys are not kept here.",
+      "description": "Other services may use Atlas and the models, each with a key made under Settings > Connections. Keys are not kept here.",
       "properties": {
         "enabled": { "type": "boolean", "default": false, "description": "Let services with a key in. Only from private and VPN addresses." }
       },
@@ -160,7 +165,7 @@
     "connections": {
       "type": "array",
       "default": [],
-      "description": "Services Core can use. Change them under Settings > Connections: what is written here by hand stays off until you confirm it there. Secrets are not kept here.",
+      "description": "Services Atlas can use. Change them under Settings > Connections: what is written here by hand stays off until you confirm it there. Secrets are not kept here.",
       "items": {
         "type": "object",
         "required": ["id", "name", "kind"],
@@ -201,7 +206,7 @@
           },
           "tools": {
             "type": "object",
-            "description": "How far Core may use each tool, and which version of it you saw.",
+            "description": "How far Atlas may use each tool, and which version of it you saw.",
             "additionalProperties": { "type": "object", "properties": { "level": { "enum": ["off", "ask", "yes"] }, "seen": { "type": "string" } }, "additionalProperties": false }
           }
         },

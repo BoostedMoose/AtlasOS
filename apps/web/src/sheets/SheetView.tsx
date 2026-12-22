@@ -34,7 +34,7 @@ export function SheetView({ sheet, onClose, onNavigate, tools }: SheetViewProps)
   const ctx: SheetCtx = useMemo(() => ({ thing: sheet.thing, onNavigate }), [sheet.thing, onNavigate]);
   const warnings = result?.warnings ?? [];
   const error = !template
-    ? `Atlas has no template called "${String(sheet.template)}". Templates: notes, table, timeline, flowchart, block, structure, chart, decision.`
+    ? `AtlasOS has no template called "${String(sheet.template)}". Templates: notes, table, timeline, flowchart, block, structure, chart, decision.`
     : result && !result.ok ? result.error : null;
 
   return (
@@ -70,11 +70,11 @@ export function SheetView({ sheet, onClose, onNavigate, tools }: SheetViewProps)
             )}
           {showRaw && (
             <div className="sh-raw">
-              {warnings.length > 0 && <div className="sh-quiet">Atlas adjusted {warnings.length === 1 ? 'one thing' : `${warnings.length} things`} to draw this: {warnings.join('; ')}.</div>}
+              {warnings.length > 0 && <div className="sh-quiet">AtlasOS adjusted {warnings.length === 1 ? 'one thing' : `${warnings.length} things`} to draw this: {warnings.join('; ')}.</div>}
               <pre>{rawText(sheet)}</pre>
             </div>
           )}
-          <div className="sh-foot">Rendered by Atlas from template <span className="mono">{template ?? String(sheet.template)}</span>{sheet.author ? `; ${sheet.author} supplied only the content.` : '.'}</div>
+          <div className="sh-foot">Rendered by AtlasOS from template <span className="mono">{template ?? String(sheet.template)}</span>{sheet.author ? `; ${sheet.author} supplied only the content.` : '.'}</div>
         </div>
       </article>
     </SheetContext.Provider>
@@ -131,7 +131,7 @@ function AskUpdate({ sheet }: { sheet: Sheet }) {
   const ask = async () => {
     setState('busy');
     try {
-      await source.dispatch(project, `Update the Atlas sheet "${sheet.title}" (.atlas/sheets/${sheet.id}.json, template ${sheet.template}) so it matches the project as it is now. Keep its id and template; change only the content. Format: harness/sheets/README.md.`);
+      await source.dispatch(project, `Update the AtlasOS sheet "${sheet.title}" (.atlas/sheets/${sheet.id}.json, template ${sheet.template}) so it matches the project as it is now. Keep its id and template; change only the content. Format: harness/sheets/README.md.`);
       setState('sent');
       useAtlas.getState().toast(`Asked an agent to update “${sheet.title}”`, 'ok');
     } catch (e) {

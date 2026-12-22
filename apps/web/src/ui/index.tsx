@@ -197,7 +197,7 @@ export const CloseIcon = () => (
   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.4" /></svg>
 );
 
-/** Markdown from agents and Core: rendered with marked, cleaned with DOMPurify. */
+/** Markdown from agents and Atlas: rendered with marked, cleaned with DOMPurify. */
 export function Md({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => DOMPurify.sanitize(marked.parse(text ?? '', { async: false, gfm: true, breaks: true }) as string), [text]);
   // each block of code gets a copy button; the button is ours, added after the cleaning

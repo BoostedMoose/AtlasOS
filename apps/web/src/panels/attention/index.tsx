@@ -6,6 +6,7 @@ import { isShown, levelOf, needsYou, rankAttention } from '@atlas/protocol';
 import { definePanel } from '../../panels.ts';
 import { useAtlas } from '../../state.ts';
 import { Badge, Btn, CodeText, cx, Empty, fire, fmtDur, go, Kind, Panel, sessionName, useNow, useSlot } from '../../ui/index.tsx';
+import { ApprovalCard } from '../../ui/approval.tsx';
 import { KIND_LABEL, useLinked } from '../../ui/attention.ts';
 import { openRun } from '../../ui/talk.ts';
 
@@ -15,7 +16,6 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
   const thing = useAtlas((s) => (item.thing ? s.things[item.thing] : undefined));
   const session = useAtlas((s) => (item.session ? s.sessions[item.session] : undefined));
   const project = useAtlas((s) => (session?.project ? s.things[session.project] : undefined));
-  const command = typeof item.data?.command === 'string' ? item.data.command : null;
   const where = [project?.name ?? (thing && thing.kind !== 'agent' ? thing.name : undefined), session ? sessionName(session) : thing?.kind === 'agent' ? thing.name : undefined].filter(Boolean).join(' · ');
   const agentThing = session ? `agent:${session.id}` : thing?.kind === 'agent' ? thing.id : undefined;
   const slot = useSlot();
@@ -23,8 +23,8 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
   const linkedAt = useLinked((s) => (s.id === item.id ? s.at : 0));
   useEffect(() => { if (linkedAt) box.current?.scrollIntoView({ block: 'center' }); }, [linkedAt]);
   const recommended = item.options.find((o) => o.style === 'primary') ?? item.options[0];
-  // in the narrow rail a many-option decision shows its recommendation; the rest are one click away. An approval always shows all it can be answered with.
-  const compact = slot === 'rail' && item.kind !== 'permission' && item.options.length > 2 && !!(item.session || item.thing);
+  // in the narrow rail a many-option decision shows its recommendation; the rest are one click away
+  const compact = slot === 'rail' && item.options.length > 2 && !!(item.session || item.thing);
   const watch = () => { if (item.session) openRun(item.session); };
   return (
     <div ref={box} className={cx('att', `k-${item.kind}`, fresh && 'new', linkedAt > 0 && 'linked')}>
@@ -37,8 +37,6 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
       </div>
       <div className="t"><CodeText text={item.title} /></div>
       {item.detail && <div className="m"><CodeText text={item.detail} /></div>}
-      {command && !item.title.includes(command) && <pre>{command}</pre>}
-      {typeof item.data?.cwd === 'string' && <div className="m mono" style={{ fontSize: 11 }}>in {item.data.cwd}</div>}
       {compact ? (
         <div className="acts">
           <Btn kind="pri" onClick={() => (item.thing && item.thing !== agentThing ? go(item.thing) : watch())}>Open {(KIND_LABEL[item.kind] ?? item.kind).toLowerCase()}</Btn>
@@ -60,6 +58,14 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
   );
 }
 
+/** The same card as above the text field, brought into view when a notification or a toast led here. */
+function Approval({ item, fresh }: { item: AttentionItem; fresh: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const linkedAt = useLinked((s) => (s.id === item.id ? s.at : 0));
+  useEffect(() => { if (linkedAt) box.current?.scrollIntoView({ block: 'center' }); }, [linkedAt]);
+  return <div ref={box} className={cx('att', 'k-permission', fresh && 'new', linkedAt > 0 && 'linked')}><ApprovalCard item={item} /></div>;
+}
+
 function AttentionList() {
   const attention = useAtlas((s) => s.attention);
   const now = useNow(1000);
@@ -72,7 +78,7 @@ function AttentionList() {
   const fresh = new Set<string>();
   if (seen.current) for (const a of list) if (!seen.current.has(a.id)) fresh.add(a.id);
   useEffect(() => { seen.current = new Set(list.map((a) => a.id)); }, [list]);
-  const items = (of: AttentionItem[]) => of.map((a) => <Item key={a.id} item={a} now={now} fresh={fresh.has(a.id)} />);
+  const items = (of: AttentionItem[]) => of.map((a) => a.kind === 'permission' ? <Approval key={a.id} item={a} fresh={fresh.has(a.id)} /> : <Item key={a.id} item={a} now={now} fresh={fresh.has(a.id)} />);
   return (
     <div>
       {urgent.length ? items(urgent) : <div className="pb"><Empty>Nothing needs you. Agents ask here when they need an approval or a decision.</Empty></div>}

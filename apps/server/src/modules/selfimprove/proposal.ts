@@ -273,7 +273,7 @@ export function reviewText(r: Review): string {
   return lines.join('\n');
 }
 
-/** what the panel and Core get */
+/** what the panel and Atlas get */
 export function toPublic(p: Proposal) {
   return {
     id: p.id, title: p.title, status: p.status, statusLabel: STATUS_LABEL[p.status], kind: p.kind, size: p.size, source: p.source,

@@ -1,4 +1,4 @@
-// Core uses other services: MCP servers and plain HTTP requests, each tool only as far as the owner allows.
+// Atlas uses other services: MCP servers and plain HTTP requests, each tool only as far as the owner allows.
 import { useEffect, useState } from 'react';
 import { onEvent } from '../../../state.ts';
 import { useAction } from '../model.ts';
@@ -22,9 +22,9 @@ interface List { connections: View[]; tokens: number; contextTokens: number }
 const KINDS: { value: Kind; label: string; help: string }[] = [
   { value: 'mcp', label: 'MCP server at an address', help: 'The service offers its tools itself. Its documentation gives an address, often ending in /mcp.' },
   { value: 'command', label: 'MCP server as a program on this computer', help: 'AtlasOS starts the program with your user rights. Only use programs you trust.' },
-  { value: 'http', label: 'Simple HTTP requests', help: 'For services without MCP: you write down each request Core may send.' },
+  { value: 'http', label: 'Simple HTTP requests', help: 'For services without MCP: you write down each request Atlas may send.' },
 ];
-const LEVELS: { value: Level; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'ask', label: 'Core asks first' }, { value: 'yes', label: 'Core may do it' }];
+const LEVELS: { value: Level; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'ask', label: 'Atlas asks first' }, { value: 'yes', label: 'Atlas may do it' }];
 const share = (tokens: number, of: number) => (of ? `${Math.max(tokens ? 1 : 0, Math.round((tokens / of) * 100))} %` : '');
 
 export function CoreServices() {
@@ -33,7 +33,7 @@ export function CoreServices() {
   const [note, setNote] = useState('');
   const { run } = list;
   useEffect(() => onEvent((e) => { if (e.type === 'connections.changed' || e.type === 'config.changed') void run(); }), [run]);
-  if (!list.available) return <Card title="Services Core can use" anchor="connections.services"><Unavailable /></Card>;
+  if (!list.available) return <Card title="Services Atlas can use" anchor="connections.services"><Unavailable /></Card>;
   const all = list.result;
   const done = (secretDropped?: boolean) => {
     setEditing(null);
@@ -41,14 +41,14 @@ export function CoreServices() {
     void run();
   };
   return (
-    <Card title="Services Core can use" anchor="connections.services" right={editing !== 'new' && <Button kind="pri" small onClick={() => setEditing('new')}>Add service</Button>}>
+    <Card title="Services Atlas can use" anchor="connections.services" right={editing !== 'new' && <Button kind="pri" small onClick={() => setEditing('new')}>Add service</Button>}>
       {list.error && <Note level="bad">{list.error}</Note>}
       {note && <Note level="warn">{note}</Note>}
       {editing === 'new' && <ConnEditor onCancel={() => setEditing(null)} onDone={done} />}
       {all && !all.connections.length && editing !== 'new' && <p className="m-0 text-[13px] text-muted">No services yet.</p>}
       {all && all.tokens > 0 && (
         <p className="m-0 text-[12.5px] leading-snug text-muted">
-          What is switched on takes about {all.tokens.toLocaleString()} tokens of every request to Core, {share(all.tokens, all.contextTokens)} of the {all.contextTokens.toLocaleString()} the local model can hold. {all.tokens > all.contextTokens / 6 ? 'That is a lot: switch off what Core does not need, or it will answer more slowly and forget sooner.' : ''}
+          What is switched on takes about {all.tokens.toLocaleString()} tokens of every request to Atlas, {share(all.tokens, all.contextTokens)} of the {all.contextTokens.toLocaleString()} the local model can hold. {all.tokens > all.contextTokens / 6 ? 'That is a lot: switch off what Atlas does not need, or it will answer more slowly and forget sooner.' : ''}
         </p>
       )}
       <div className="flex flex-col gap-2">
@@ -56,13 +56,13 @@ export function CoreServices() {
           ? <ConnEditor key={c.id} view={c} onCancel={() => setEditing(null)} onDone={done} />
           : <ConnRow key={c.id} c={c} contextTokens={all.contextTokens} reload={() => void run()} onEdit={() => setEditing(c.id)} />)}
       </div>
-      <p className="m-0 text-[12px] leading-snug text-muted">Tools are described and answered by the service itself. Core is told that this is not your voice, but a service can still try to mislead it, so let Core ask first wherever something matters.</p>
+      <p className="m-0 text-[12px] leading-snug text-muted">Tools are described and answered by the service itself. Atlas is told that this is not your voice, but a service can still try to mislead it, so let Atlas ask first wherever something matters.</p>
     </Card>
   );
 }
 
 const STATE = {
-  off: ['idle', 'off'], idle: ['idle', 'connects when Core needs it'], connecting: ['warn', 'connecting…'], on: ['ok', 'connected'], failed: ['bad', 'not connected'],
+  off: ['idle', 'off'], idle: ['idle', 'connects when Atlas needs it'], connecting: ['warn', 'connecting…'], on: ['ok', 'connected'], failed: ['bad', 'not connected'],
 } as const;
 
 function ConnRow({ c, contextTokens, reload, onEdit }: { c: View; contextTokens: number; reload: () => void; onEdit: () => void }) {
@@ -123,7 +123,7 @@ function ToolRow({ id, t, kind, locked, contextTokens, reload }: { id: string; t
       </div>
       <div className="max-h-28 overflow-y-auto text-[12px] leading-snug break-words text-muted">{t.description || t.title || 'The service gives no description.'}</div>
       {t.params.length > 0 && <div className="font-mono text-[11.5px] break-words text-muted">{t.params.join(', ')}</div>}
-      <div role="radiogroup" aria-label={`May Core use ${t.name}`} className="flex flex-wrap gap-1.5">
+      <div role="radiogroup" aria-label={`May Atlas use ${t.name}`} className="flex flex-wrap gap-1.5">
         {LEVELS.map((o) => {
           const on = o.value === t.level;
           return (
@@ -166,13 +166,13 @@ function ConnEditor({ view, onCancel, onDone }: { view?: View; onCancel: () => v
   };
 
   return (
-    <Editor title={view ? `Edit ${view.name}` : 'Add a service for Core'} footer={<>
+    <Editor title={view ? `Edit ${view.name}` : 'Add a service for Atlas'} footer={<>
       <Button kind="pri" busy={save.busy} disabled={!c.name.trim() || !where} onClick={() => void submit()}>{view ? 'Save' : 'Add and connect'}</Button>
       <Button kind="ghost" onClick={onCancel}>Cancel</Button>
       {(save.error || remove.error) && <span className="min-w-0 text-[12.5px] text-bad">{save.error ?? remove.error}</span>}
       {view && <span className="ml-auto"><ConfirmButton label="Remove" confirm="Remove it and its secret?" busy={remove.busy} onConfirm={async () => { if (await remove.run({ id: view.id })) onDone(); }} /></span>}
     </>}>
-      <Field label="Name" help="Core and you see its tools under this name."><TextInput value={c.name} onChange={(v) => set('name', v)} placeholder="e.g. Home Assistant" maxLength={60} /></Field>
+      <Field label="Name" help="Atlas and you see its tools under this name."><TextInput value={c.name} onChange={(v) => set('name', v)} placeholder="e.g. Home Assistant" maxLength={60} /></Field>
       {!view && <Field label="How it is reached"><Choice value={c.kind} onChange={(v) => { set('kind', v); if (v === 'http' && !requests.length) set('requests', [emptyRequest()]); }} options={KINDS} /></Field>}
       {c.kind !== 'command' ? (
         <Field label="Address" help={c.kind === 'http' ? 'What all requests start with. Each request below adds its path.' : undefined}>
@@ -204,14 +204,14 @@ function ConnEditor({ view, onCancel, onDone }: { view?: View; onCancel: () => v
       )}
       {c.kind === 'http' && (
         <div className="flex flex-col gap-2">
-          <span className="text-[12px] font-semibold text-text-2">Requests Core may send</span>
+          <span className="text-[12px] font-semibold text-text-2">Requests Atlas may send</span>
           {requests.map((r, i) => <RequestEditor key={i} r={r} onChange={(x) => setRequest(i, x)} />)}
           <div><Button small onClick={() => set('requests', [...requests, emptyRequest()])}>Add request</Button></div>
-          <span className="text-[12px] leading-snug text-muted">New and changed requests start with “Core asks first”.</span>
+          <span className="text-[12px] leading-snug text-muted">New and changed requests start with “Atlas asks first”.</span>
         </div>
       )}
-      <Switch checked={c.enabled} onChange={(v) => set('enabled', v)} label="On" help="Off: Core loses all its tools; your choices are kept." />
-      {c.kind !== 'http' && !view && <Note>All its tools start switched off. After connecting, choose which ones Core may use.</Note>}
+      <Switch checked={c.enabled} onChange={(v) => set('enabled', v)} label="On" help="Off: Atlas loses all its tools; your choices are kept." />
+      {c.kind !== 'http' && !view && <Note>All its tools start switched off. After connecting, choose which ones Atlas may use.</Note>}
     </Editor>
   );
 }
@@ -225,7 +225,7 @@ function RequestEditor({ r, onChange }: { r: Req; onChange: (r: Req | null) => v
   return (
     <div className="flex flex-col gap-2.5 rounded-[10px] border border-line bg-ground px-3 py-2.5">
       <Field label="Name"><TextInput value={r.name} onChange={(v) => set('name', v)} mono placeholder="e.g. turn_on_light" /></Field>
-      <Field label="What it does" help="Core chooses by this sentence."><TextInput value={r.description} onChange={(v) => set('description', v)} placeholder="Turns on the light in a room" /></Field>
+      <Field label="What it does" help="Atlas chooses by this sentence."><TextInput value={r.description} onChange={(v) => set('description', v)} placeholder="Turns on the light in a room" /></Field>
       <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-2">
         <Field label="Method"><Select value={r.method} onChange={(v) => set('method', v)} options={METHODS} /></Field>
         <Field label="Path"><TextInput value={r.path} onChange={(v) => set('path', v)} mono placeholder="/lights/{room}" /></Field>

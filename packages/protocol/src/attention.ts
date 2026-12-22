@@ -1,5 +1,5 @@
 // How important an attention item is, in what order the owner sees it, and what a button does. One rule for the
-// server (push, Core, lists) and the web app (panel, badges, phone bar). Items from before these fields existed
+// server (push, Atlas, lists) and the web app (panel, badges, phone bar). Items from before these fields existed
 // carry none of them: everything here works from their kind then.
 import type { AttentionItem } from './index.ts';
 

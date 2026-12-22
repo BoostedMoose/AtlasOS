@@ -1,4 +1,4 @@
-// Loops: Core uses a service that uses Core that uses a service … Every call out of AtlasOS carries how many hops led
+// Loops: Atlas uses a service that uses Atlas that uses a service … Every call out of AtlasOS carries how many hops led
 // to it, and a request that has come too far is refused. Services do not pass the header on, so a request that comes in
 // while a call to a service is still running is taken as caused by it.
 export const DEPTH_HEADER = 'x-atlas-depth';

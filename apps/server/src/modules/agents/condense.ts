@@ -3,7 +3,7 @@
 import type { Item, Session } from '@atlas/protocol';
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more characters)` : s);
-const NAMES: Record<string, string> = { owner: 'Owner', core: 'Core', system: 'AtlasOS' };
+const NAMES: Record<string, string> = { owner: 'Owner', core: 'Atlas', system: 'AtlasOS' };
 
 export async function condense(s: Session, items: Item[], maxChars: number): Promise<string> {
   // loaded when needed: the harness reads its folders on import

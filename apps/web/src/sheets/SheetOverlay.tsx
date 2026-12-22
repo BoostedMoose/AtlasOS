@@ -121,12 +121,12 @@ function Gallery({ project }: { project: string }) {
     setNote(null);
     const t = TEMPLATE_INFO[pick].name.toLowerCase();
     try {
-      await source.dispatch(project, `Publish a ${t} sheet into Atlas${what.trim() ? `: ${what.trim()}` : ` about ${name}`}. Write only the content as .atlas/sheets/<id>.json with template "${pick}"; the format is in harness/sheets/README.md.`);
+      await source.dispatch(project, `Publish a ${t} sheet into AtlasOS${what.trim() ? `: ${what.trim()}` : ` about ${name}`}. Write only the content as .atlas/sheets/<id>.json with template "${pick}"; the format is in harness/sheets/README.md.`);
       useAtlas.getState().toast(`Asked an agent for a ${t}`, 'ok');
       setPick(null);
       setWhat('');
     } catch (e) {
-      setNote(isMissingAction(e) ? 'Agents cannot be asked from here yet. Ask Core, or tell an agent in a session: "publish a sheet into Atlas".' : errorText(e));
+      setNote(isMissingAction(e) ? 'Agents cannot be asked from here yet. Ask Atlas, or tell an agent in a session: "publish a sheet into AtlasOS".' : errorText(e));
     } finally { setBusy(false); }
   };
 
@@ -135,7 +135,7 @@ function Gallery({ project }: { project: string }) {
       <header className="sh-head">
         <span className="sh-type">New sheet</span>
         <h2 className="sh-title">What should an agent draw for {name}?</h2>
-        <div className="sh-meta">An agent supplies the content; Atlas renders it from a template, so every sheet looks the same way.</div>
+        <div className="sh-meta">An agent supplies the content; AtlasOS renders it from a template, so every sheet looks the same way.</div>
         <button type="button" className="sh-x" onClick={closeSheet} aria-label="Close">
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.4" /></svg>
         </button>
@@ -156,7 +156,7 @@ function Gallery({ project }: { project: string }) {
             <button type="submit" className="sh-btn pri" disabled={busy}>{busy ? 'Asking…' : 'Ask an agent'}</button>
           </form>
         ) : (
-          <div className="sh-quiet">Pick a template, or ask Core: “explain {name}’s structure as a block diagram”.</div>
+          <div className="sh-quiet">Pick a template, or ask Atlas: “explain {name}’s structure as a block diagram”.</div>
         )}
         {note && <div className="sh-quiet">{note}</div>}
         {sheets && sheets.length > 0 && (

@@ -99,7 +99,7 @@ export function Estate() {
           </div>
         ))}
         {loosePlaces.map((p) => <PlaceRow key={p.id} p={p} />)}
-        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>No places yet. Register a folder (Development, Documents, a share) and Atlas maps what is in it.</Empty>}
+        {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>No places yet. Register a folder (Development, Documents, a share) and AtlasOS maps what is in it.</Empty>}
 
         <Sec label="Projects" right="place · agents" />
         {projects.map((p) => <ProjectRow key={p.id} p={p} now={now} />)}
@@ -108,7 +108,7 @@ export function Estate() {
         <Sec label="Relations" right={originCounts(rels) || undefined} />
         {pending.map((r) => <RelRow key={r.id} r={r} />)}
         {!pending.length && <Empty>No suggestions waiting.</Empty>}
-        <div className="sub" style={{ marginTop: 8 }}>Atlas detects relations from files and agent activity; the local model suggests the rest.</div>
+        <div className="sub" style={{ marginTop: 8 }}>AtlasOS detects relations from files and agent activity; the local model suggests the rest.</div>
       </div>
     </>
   );
@@ -256,7 +256,7 @@ function Place({ t }: { t: Thing }) {
         </div>
         <div className="mission">{isProjects
           ? 'A parent folder: every subfolder with git, a build or a package file became a project. Plain subfolders stay folders.'
-          : 'A folder place: Atlas indexes names, sizes and dates so you can search and browse down to any file. No agents or briefings here.'}</div>
+          : 'A folder place: AtlasOS indexes names, sizes and dates so you can search and browse down to any file. No agents or briefings here.'}</div>
         {isProjects ? (
           <>
             <Sec label="Detected projects" right="agents" />
@@ -311,11 +311,11 @@ function Project({ t }: { t: Thing }) {
           ['agents', String(live.length), live.some((s) => s.state === 'waiting') ? 'warn' : undefined],
         ]} />
         {attr<boolean>(t, 'truncated') === true && (
-          <div className="mission"><span className="warn">Scan truncated.</span> Atlas stopped counting this project early (depth 12, 20,000 files or its time limit): its file counts are lower than the real ones. The map lists deeper folders when you open them.</div>
+          <div className="mission"><span className="warn">Scan truncated.</span> AtlasOS stopped counting this project early (depth 12, 20,000 files or its time limit): its file counts are lower than the real ones. The map lists deeper folders when you open them.</div>
         )}
 
         <div className="expo">
-          <div className="hd"><span className="cap">How Atlas sees this project</span><span className="r">{attr(t, 'hasAtlas') ? '.atlas/ pins' : 'all detected'}</span></div>
+          <div className="hd"><span className="cap">How AtlasOS sees this project</span><span className="r">{attr(t, 'hasAtlas') ? '.atlas/ pins' : 'all detected'}</span></div>
           <div className="erow">
             <span className="k">Areas</span>
             <div>
@@ -436,7 +436,7 @@ function App({ t }: { t: Thing }) {
           <AppButtons app={t} full />
           {st === 'running' && startable && <Btn kind="ghost" sm onClick={restart}>Restart</Btn>}
         </div>
-        {!startable && st !== 'running' && <div className="sub" style={{ marginTop: 6 }}>No start command configured: Atlas can only open it. Add one in Settings → Apps.</div>}
+        {!startable && st !== 'running' && <div className="sub" style={{ marginTop: 6 }}>No start command configured: AtlasOS can only open it. Add one in Settings → Apps.</div>}
         <Sec label="Resource draw" right={stats ? 'live' : undefined} />
         {stats ? (
           gpu && stats.gpu ? (
@@ -508,7 +508,7 @@ function Model({ t }: { t: Thing }) {
           ['cap', 'none', 'tt'],
         ]} />
         {nap && <div className="mission">{napText(nap)}.</div>}
-        <div className="mission">Runs on {machine?.name ?? 'this machine'}'s GPU: costs no subscription limit and keeps Core working offline.{holder && holder !== t.id ? ` The GPU is held by ${things[holder]?.name ?? holder} right now.` : ''}</div>
+        <div className="mission">Runs on {machine?.name ?? 'this machine'}'s GPU: costs no subscription limit and keeps Atlas working offline.{holder && holder !== t.id ? ` The GPU is held by ${things[holder]?.name ?? holder} right now.` : ''}</div>
         <Facts rows={[['Endpoint', attr<string>(t, 'baseUrl')]]} />
         <div className="acts" style={{ marginTop: 10 }}><Btn onClick={() => run().catch(() => undefined)}>Test</Btn><NapButton />{test && <span className="sub" style={{ alignSelf: 'center' }}>{test}</span>}</div>
         <Sec label="Recent" />

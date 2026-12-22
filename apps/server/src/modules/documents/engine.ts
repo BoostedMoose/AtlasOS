@@ -1,5 +1,5 @@
 // Background indexing per place: walk, compare with what is known by size and modified time, read what changed
-// in small ticks, and wait while an agent run or a Core answer needs the machine.
+// in small ticks, and wait while an agent run or an Atlas answer needs the machine.
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { ModuleContext } from '../../kernel/module.ts';
@@ -78,7 +78,7 @@ export class Busy {
     const now = Date.now();
     for (const [s, at] of this.agents) if (now - at > STALE_RUN_MS) this.agents.delete(s);
     if (this.agents.size) return 'an agent is working';
-    if (now < this.coreUntil) return 'Core is answering';
+    if (now < this.coreUntil) return 'Atlas is answering';
     if (now - this.lastPoll > 2000) {
       this.lastPoll = now;
       this.polled = false;
@@ -87,7 +87,7 @@ export class Busy {
         this.polled = !!last && last.done === false && last.role === 'core';
       }).catch(() => { this.polled = false; });
     }
-    return this.polled ? 'Core is answering' : undefined;
+    return this.polled ? 'Atlas is answering' : undefined;
   }
 }
 

@@ -204,7 +204,7 @@ function Files({ thing }: { thing?: string }) {
   const [tick, setTick] = useState(0);
   const now = useNow(60_000);
 
-  // a file handed over from Core's input or elsewhere
+  // a file handed over from Atlas's input or elsewhere
   useEffect(() => {
     if (!handoff) return;
     setPath(dirname(handoff));
@@ -325,7 +325,7 @@ function Files({ thing }: { thing?: string }) {
               <span className="ag">{attr<number>(p, 'files') != null ? `${Number(attr(p, 'files')).toLocaleString('en')} files` : ''}</span>
             </button>
           ))}
-          {!places.length && <Empty>No places yet. Add folders in Settings → Folders; Atlas indexes their names so you can search and browse them.</Empty>}
+          {!places.length && <Empty>No places yet. Add folders in Settings → Folders; AtlasOS indexes their names so you can search and browse them.</Empty>}
         </>
       )}
 

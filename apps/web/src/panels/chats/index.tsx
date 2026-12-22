@@ -1,4 +1,4 @@
-// The Chats workspace: every conversation with a model in one place, whoever started it. Core, chats, agent runs, and
+// The Chats workspace: every conversation with a model in one place, whoever started it. Atlas, chats, agent runs, and
 // (kept apart) what AtlasOS asks models on its own. Left the list, right the open conversation; where there is no room
 // for both, one after the other.
 import { useEffect } from 'react';
@@ -21,7 +21,7 @@ function Pane({ c }: { c: Conversation }) {
     case 'core':
       return (
         <>
-          <Head title="Core" mark={<CoreMark />} meta="Your point of contact: acts through the same buttons you have" actions={<><CoreThinkToggle /><ClearCore /></>} />
+          <Head title="Atlas" mark={<CoreMark />} meta="Your point of contact: acts through the same buttons you have" actions={<><CoreThinkToggle /><ClearCore /></>} />
           <div className="convscroll"><div className="convcol"><CoreThread head={false} /></div></div>
         </>
       );

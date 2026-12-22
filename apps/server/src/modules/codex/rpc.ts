@@ -4,6 +4,7 @@ import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
+import { withNode } from '../../kernel/nodepath.ts';
 
 export type RpcId = number | string;
 export interface RpcMessage {
@@ -59,7 +60,7 @@ export function childEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
     env[k] = v;
   }
   env.CODEX_MANAGED_BY_NPM = '1';
-  return env;
+  return withNode(env);
 }
 
 const quote = (s: string) => (/[\s"&|<>^]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);

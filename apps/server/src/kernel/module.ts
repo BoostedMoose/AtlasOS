@@ -24,7 +24,7 @@ export interface ModuleContext {
   store: Store;
   http: Http;
   log: Log;
-  /** register an action (UI, HTTP and Core tool at once) */
+  /** register an action (UI, HTTP and Atlas tool at once) */
   action(def: ActionDef): void;
   /** call any action as the server itself */
   call: Actions['call'];

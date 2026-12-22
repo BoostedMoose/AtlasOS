@@ -1,4 +1,4 @@
-// How Core answers: on which model, and whether it reasons first. The server's settings, shared by every view of the conversation.
+// How Atlas answers: on which model, and whether it reasons first. The server's settings, shared by every view of the conversation.
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { act, onEvent, useAtlas } from '../../state.ts';

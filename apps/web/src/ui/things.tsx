@@ -37,7 +37,7 @@ export function AppButtons({ app, full }: { app: Thing; full?: boolean }) {
   );
 }
 
-/** Recent events of one thing (its log as Atlas sees it); app.logs when the app module offers it. */
+/** Recent events of one thing (its log as AtlasOS sees it); app.logs when the app module offers it. */
 export function ThingLog({ thing, limit = 30 }: { thing: string; limit?: number }) {
   const live = useAtlas((s) => s.events);
   const hasLogs = useAtlas((s) => s.actions.some((a) => a.name === 'app.logs'));

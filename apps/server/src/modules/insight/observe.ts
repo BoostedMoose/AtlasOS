@@ -70,7 +70,7 @@ export interface AppTarget {
 export interface Resolver {
   /** project thing id of an absolute path */
   project(path: string): string | undefined;
-  /** project thing id of a name the owner or an agent used (Atlas tool parameters) */
+  /** project thing id of a name the owner or an agent used (AtlasOS tool parameters) */
   named(ref: string): string | undefined;
   /** projects whose distinctive names appear in a text */
   mentioned(text: string): string[];
@@ -156,7 +156,7 @@ export function signalsOf(call: ToolCall, home: string | undefined, cwd: string 
   if (ATLAS_WORK.test(bare) && isObj(call.input)) {
     const target = str(call.input.project);
     const p = target ? r.named(target) : undefined;
-    if (p && p !== home) handoff(p, true, /dispatch/i.test(bare) ? 'dispatched an agent there' : 'gave it work through Atlas');
+    if (p && p !== home) handoff(p, true, /dispatch/i.test(bare) ? 'dispatched an agent there' : 'gave it work through AtlasOS');
   }
   if (ATLAS_APP.test(bare) && isObj(call.input)) {
     const ref = (str(call.input.app) ?? '').toLowerCase();
