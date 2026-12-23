@@ -236,6 +236,14 @@
       },
       "additionalProperties": false
     },
+    "resources": {
+      "type": "object",
+      "description": "Models and archives. AtlasOS's own folder resources/ (models/ and knowledge/ in it) always counts.",
+      "properties": {
+        "folders": { "type": "array", "default": [], "items": { "type": "string" }, "description": "More resources folders with the same layout, for example on a drive with more space. Absolute paths." }
+      },
+      "additionalProperties": false
+    },
     "editor": { "type": "string", "default": "code \"{path}\"", "description": "Command that opens a path in your editor; {path} is replaced." },
     "desktop": {
       "type": "object",

@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { openPanel } from '../../ui/actions.ts';
 
 export type PageId =
-  | 'start' | 'core' | 'models' | 'agents' | 'connections' | 'rules' | 'places' | 'apps' | 'knowledge' | 'machines'
+  | 'start' | 'core' | 'models' | 'agents' | 'connections' | 'rules' | 'places' | 'apps' | 'resources' | 'knowledge' | 'machines'
   | 'access' | 'notifications' | 'storage' | 'advanced';
 
 /** ids of pages that are now part of another one; they still lead there */

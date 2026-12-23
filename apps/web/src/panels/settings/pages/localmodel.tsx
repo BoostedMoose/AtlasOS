@@ -5,6 +5,7 @@ import { NapButton, napText, useNap } from '../../../ui/nap.tsx';
 import { modelFileName } from '../../../ui/talk.ts';
 import { useAction } from '../model.ts';
 import type { FieldState } from '../model.ts';
+import { useNav } from '../nav.ts';
 import { FolderPicker } from '../picker.tsx';
 import { ActionButton, Button, Card, Choice, Field, Note, NumberInput, Outcome, Switch, Tag, TextInput } from '../ui.tsx';
 
@@ -148,6 +149,7 @@ function OwnFields({ f, rt, refresh }: { f: FieldOf; rt: Runtime | undefined; re
             </button>
           );
         })}
+        <div><Button small kind={files.result && !files.result.length ? 'pri' : 'default'} onClick={() => useNav.getState().go('resources', null, 'resources.models')}>Download a model</Button></div>
         <FolderPicker value={file.value ?? ''} files=".gguf" placeholder="Choose a .gguf file, or paste its path" onChange={file.change} />
       </Field>
       <Switch checked={autostart.value !== false} onChange={autostart.change} label="Start with AtlasOS"

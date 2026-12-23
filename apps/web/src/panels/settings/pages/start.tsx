@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAction, useSettings } from '../model.ts';
 import { modelFileName } from '../../../ui/talk.ts';
+import { gb, useResources } from './resources.tsx';
 import { useNav } from '../nav.ts';
 import { enablePush, pushState } from '../push.ts';
 import type { PushState } from '../push.ts';
@@ -47,6 +48,12 @@ export function StartPage() {
   const hooksInstall = useAction('hooks.install');
   const pointers = useAction<{ ok?: boolean; installed?: boolean }>('harness.installPointers');
   const knowledge = useAction<KnowledgeStatus>('knowledge.status', true);
+
+  const resources = useResources();
+  const getModel = useAction('resources.download');
+  const standard = resources.result?.standard;
+  const coming = (kind: string) => resources.result?.downloads.find((d) => d.kind === kind && d.state !== 'done');
+  const progress = (kind: string) => { const d = coming(kind); return d && `${d.title}: ${gb(d.got)} of ${gb(d.bytes)}${d.state === 'running' ? '' : ', stopped'}.`; };
 
   const [push, setPush] = useState<PushState | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -122,12 +129,16 @@ export function StartPage() {
               : modelTest.result.reason ?? 'It did not answer.'
             : modelTest.error ?? (model.result?.ok
               ? `${modelFileName(model.result.model ?? '') || 'A model'} is loaded${model.result.tokensPerSec ? ` · ${Math.round(model.result.tokensPerSec)} tokens/s` : ''}.`
-              : failText(model) ?? (model.available ? 'Atlas and background jobs run on it, without subscription limits.' : undefined))}
+              : getModel.error ?? progress('model') ?? failText(model) ?? (model.available ? 'Atlas and background jobs run on it, without subscription limits.' : undefined))}
         >
           {modelTest.available || model.available
             ? <Button onClick={() => void (modelTest.available ? modelTest.run() : model.run())} busy={modelTest.busy || model.busy}>Test</Button>
             : <Unavailable />}
           {modelState === 'fail' && <Button kind="ghost" onClick={() => go('models', null, 'models.local')}>Settings</Button>}
+          {coming('model') ? <Button onClick={() => go('resources', null, 'resources.downloads')}>Downloads</Button>
+            : modelState === 'fail' && standard && !standard.there && (
+              <Button kind="pri" busy={getModel.busy} onClick={() => void getModel.run({ kind: 'model' }).then(() => resources.run())}>Get {standard.title} ({gb(standard.bytes)})</Button>
+            )}
         </Line>
 
         <Line
@@ -162,8 +173,9 @@ export function StartPage() {
           title="Offline Wikipedia"
           detail={knowledgeState === 'done'
             ? `${knowledge.result?.sources?.length} ${knowledge.result?.sources?.length === 1 ? 'archive' : 'archives'} ready: ${knowledge.result?.sources?.map((s) => s.name).join(', ')}`
-            : failText(knowledge) ?? (knowledge.available ? 'Atlas can look things up without the internet, from a Kiwix archive.' : undefined)}
+            : progress('knowledge') ?? failText(knowledge) ?? (knowledge.available ? 'Atlas can look things up without the internet, from a Kiwix archive.' : undefined)}
         >
+          {knowledgeState !== 'done' && resources.available && <Button kind="pri" onClick={() => go('resources', null, coming('knowledge') ? 'resources.downloads' : 'resources.archives')}>{coming('knowledge') ? 'Downloads' : 'Download Wikipedia'}</Button>}
           {knowledge.available ? <Button onClick={() => go('knowledge', knowledgeState === 'done' ? null : 'detect')}>{knowledgeState === 'done' ? 'Knowledge' : 'Find archives'}</Button> : <Unavailable />}
         </Line>
 

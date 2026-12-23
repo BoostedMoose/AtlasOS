@@ -1,5 +1,7 @@
 // The local model as a part of AtlasOS: fetches llama.cpp when it is missing and starts the model with the server.
 // Starting, health, crashes and the GPU stay with the app supervisor, where the model is the app "local-model".
+import { join } from 'node:path';
+import { resourceFolders } from '../../kernel/config.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { findModels, launchOf, modelFolders } from './managed.ts';
 import type { ModelFile } from './managed.ts';
@@ -132,7 +134,7 @@ export function createOwn(ctx: ModuleContext, deps: Deps): Own {
         problem: l.problem ?? null,
       };
     },
-    files: () => findModels(modelFolders(cfg().file)),
+    files: () => findModels(modelFolders(cfg().file, resourceFolders(ctx.config.value).map((d) => join(d, 'models')))),
     why() {
       const l = launch();
       if (!l.managed) return undefined;

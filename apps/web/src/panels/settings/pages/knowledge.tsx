@@ -87,7 +87,8 @@ export function KnowledgePage() {
       )}
 
       <Card title="Archives" anchor="knowledge.list">
-        {!sources.length && <p className="m-0 text-[13px] text-muted">None yet. Detect looks for .zim files on this machine; or add one you downloaded from library.kiwix.org.</p>}
+        {!sources.length && <p className="m-0 text-[13px] text-muted">None yet. Download one, or let Detect look for .zim files on this machine.</p>}
+        <div><Button small kind={sources.length ? 'default' : 'pri'} onClick={() => useNav.getState().go('resources', null, 'resources.archives')}>Download an archive</Button></div>
         <div className="flex flex-col gap-1.5">
           {sources.map((s) => editing === s.id ? (
             <SourceEditor key={s.id} initial={s} sources={sources} saving={saving} onCancel={() => setEditing(null)}

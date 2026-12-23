@@ -110,8 +110,9 @@ function desktopFiles(): { library: string[]; downloadDirs: string[] } {
 /**
  * Look for .zim files. `budgetMs` bounds the whole search; what was found by then is returned.
  * Folders are listed to a depth of three below each drive; folders named Kiwix are searched further.
+ * `first`: folders to look into in any case, however deep they lie.
  */
-export async function detectZims(perRootMs = 8000): Promise<{ found: FoundZim[]; incomplete: string[] }> {
+export async function detectZims(perRootMs = 8000, first: string[] = []): Promise<{ found: FoundZim[]; incomplete: string[] }> {
   const found = new Map<string, FoundZim>();
   const incomplete = new Set<string>();
 
@@ -151,7 +152,7 @@ export async function detectZims(perRootMs = 8000): Promise<{ found: FoundZim[];
       for (const b of parseLibrary(readFileSync(lib, 'utf8'))) await add(b.path, 'kiwix-desktop', b.title ? `${b.title} · ${basename(b.path).replace(/\.zim$/i, '')}` : undefined);
     } catch { /* unreadable library */ }
   }
-  for (const d of downloadDirs) await walk(d, 0, 1, d, Date.now() + perRootMs);
+  for (const d of [...first, ...downloadDirs]) await walk(d, 0, 1, d, Date.now() + perRootMs);
   // each drive gets its own time limit, so a slow network share cannot hold up the local disks
   await Promise.all((await roots()).map((r) => walk(r, 0, MAX_DEPTH, r, Date.now() + perRootMs)));
   return { found: [...found.values()].sort((a, b) => b.sizeGb - a.sizeGb), incomplete: [...incomplete] };

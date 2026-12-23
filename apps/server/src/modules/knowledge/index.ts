@@ -13,6 +13,7 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import { slug } from '../../kernel/store.ts';
+import { resourceFolders } from '../../kernel/config.ts';
 import type { KnowledgeSource } from '../../kernel/config.ts';
 import type { Knowledge } from '../../kernel/services.ts';
 import { cleanArticle, decodeEntities, fit } from './clean.ts';
@@ -482,7 +483,7 @@ export default defineModule({
         const anyOn = (config.value.knowledge.sources ?? []).some((s) => s.enabled !== false);
         throw new ActionError(anyOn
           ? `The knowledge archives are not available right now: ${phaseReason || sources.find((s) => s.problem)?.problem?.text || 'see Settings → Knowledge'}`
-          : 'No knowledge archive is switched on. Add a Kiwix .zim file in Settings → Knowledge (the Detect button finds them).');
+          : 'No knowledge archive is switched on. Get one in Settings → Resources, or add a Kiwix .zim file in Settings → Knowledge.');
       }
       try {
         await Promise.race([ready, new Promise((_, rej) => setTimeout(() => rej(new Error('still opening')), 120_000))]);
@@ -689,7 +690,7 @@ export default defineModule({
       audience: 'owner',
       handler: async () => {
         const have = new Set((config.value.knowledge.sources ?? []).map((s) => tidy(s.path ?? '').toLowerCase()));
-        const { found, incomplete } = await detectZims();
+        const { found, incomplete } = await detectZims(undefined, resourceFolders(config.value).map((d) => join(d, 'knowledge')));
         return {
           incomplete,
           note: incomplete.length ? `Only part of ${incomplete.join(', ')} was searched (slow drive). Add a file by its path if it is missing.` : undefined,

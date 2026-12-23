@@ -16,6 +16,7 @@ import { ConnectionsPage } from './pages/connections.tsx';
 import { RulesPage } from './pages/rules.tsx';
 import { PlacesPage } from './pages/places.tsx';
 import { AppsPage } from './pages/apps.tsx';
+import { ResourcesPage } from './pages/resources.tsx';
 import { KnowledgePage } from './pages/knowledge.tsx';
 import { MachinesPage } from './pages/machines.tsx';
 import { AccessPage } from './pages/access.tsx';
@@ -42,6 +43,7 @@ export const GROUPS: { title?: string; pages: PageDef[] }[] = [
     pages: [
       { id: 'places', title: 'Folders', hint: 'Your projects and files; editor and git', component: PlacesPage },
       { id: 'apps', title: 'Apps', hint: 'Apps to start, stop and open', component: AppsPage },
+      { id: 'resources', title: 'Resources', hint: 'Download models and Wikipedia; where they lie', component: ResourcesPage },
       { id: 'knowledge', title: 'Knowledge', hint: 'Offline Wikipedia and other archives', component: KnowledgePage },
       { id: 'machines', title: 'Machines', hint: 'This computer and others', component: MachinesPage },
     ],

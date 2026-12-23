@@ -22,6 +22,8 @@ On the first start the server prints a setup code in its console and writes it t
 
 ## The local model
 
+No model yet? Settings → Start here offers the recommended one, Qwen4 35B A3B (36 GB). Settings → Resources has it too, finds others at Hugging Face, and shows what is there.
+
 Settings → Models → Local model: choose a model file (`.gguf`), and AtlasOS does the rest. It runs the model with its own copy of llama.cpp, starts it with the server, brings it back after a crash and ends it when AtlasOS is stopped (a restart leaves it running). Atlas reads its instructions and the conversation ahead, so it answers at once.
 
 The model gives the GPU back when something else needs it: it goes to sleep when you start an app that needs the GPU, such as ComfyUI, or when another program, such as a game, keeps the GPU busy for about 15 seconds. Browsers and video don't count. It wakes about 30 seconds after that program has ended. The moon button in Atlas's header puts it to sleep by hand for one hour, three hours or until you wake it. While it sleeps, Atlas answers with Claude, which counts towards your plan's limits. The automatic part can be turned off in the same settings page.
@@ -29,6 +31,12 @@ The model gives the GPU back when something else needs it: it goes to sleep when
 llama.cpp and kiwix-serve (for the offline archives) are never taken from the system. When one is missing, AtlasOS downloads the official build for this machine into `.tools/` and checks it against the published checksum; without internet it tries again every ten minutes. On an NVIDIA card it takes the newest CUDA build the driver supports (about 760 MB), otherwise Vulkan. Update in Settings fetches the current llama.cpp and keeps the version before.
 
 Ollama, LM Studio or another server can be used instead: choose "Another model server" there.
+
+## Resources: models and offline Wikipedia
+
+Large files lie in `resources/`: local models in `models/`, Kiwix archives such as Wikipedia in `knowledge/`. You can keep several of each. Settings → Resources downloads more, from Hugging Face and the Kiwix library; Atlas can do it too and asks you first. A download goes on after a break or a restart, can be paused, and counts only when its SHA-256 matches the published one. The first model and every new archive are put to use at once; between several models you choose under Models.
+
+Files you copy there yourself show up as well. When the drive is too small, add a folder on another one under Settings → Resources → Folders; it gets the same layout.
 
 ## What Atlas and agents may do
 
@@ -42,7 +50,7 @@ Ollama, LM Studio or another server can be used instead: choose "Another model s
 
 Everything that can be set lives in one file, `atlas.config.json`, next to this readme. The Settings panel edits the same file, and changes apply while the server runs. With no file, AtlasOS detects places, the Claude and Codex programs, the local model server and apps on its own.
 
-Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `web` (web search for Atlas and chats), `gateway` and `connections` (other services), `editor`, `limits`.
+Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `resources` (folders for models and archives), `web` (web search for Atlas and chats), `gateway` and `connections` (other services), `editor`, `limits`.
 
 ## Reaching it from other devices
 
@@ -74,6 +82,7 @@ Under Settings → Connections, in two directions:
 | `memory/` | Atlas memory (orientation notes for agents; not in git) |
 | `proposals/` | proposals for changes to AtlasOS itself, one file each (not in git) |
 | `.tools/` | programs AtlasOS brings along: Node, llama.cpp, kiwix-serve (not in git) |
+| `resources/` | models and offline archives (not in git) |
 | `data/` | database, sign-in data, logs, agent worktrees (not in git) |
 
 ## AtlasOS improving itself

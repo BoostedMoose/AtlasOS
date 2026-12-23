@@ -1,5 +1,6 @@
 // Chats with any model, beside Atlas: see chats.ts for the rules and tree.ts for how versions are kept.
 import type { Json, ParamSchema } from '@atlas/protocol';
+import { fitModel } from '../../kernel/modelname.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { Chats, PROVIDERS } from './chats.ts';
@@ -45,7 +46,11 @@ export default defineModule({
       asks: true,
       description: 'Open a chat with a model (it can search the web, but has no files and no other tools), for a second opinion or a text. Then use chat.send.',
       params: params({ provider, model, title: { type: 'string', description: 'short title' }, think, web, system }, 'provider'),
-      handler: (p, c) => json(chats.create(p, c)),
+      handler: async (p, c) => {
+        // a name from Atlas may be outdated; the owner picks from the list
+        const model = c.kind !== 'owner' && p.provider && p.model ? (await fitModel(ctx.use, String(p.provider), String(p.model))).model ?? '' : p.model;
+        return json(chats.create({ ...p, ...(model === undefined ? {} : { model }) }, c));
+      },
     });
     ctx.action({
       name: 'chat.send',

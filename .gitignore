@@ -5,6 +5,8 @@ coverage/
 *.tsbuildinfo
 .tools/
 /models/
+/resources/*
+!/resources/README.md
 
 # --- made while AtlasOS runs: database, sign-in data, settings, memory, logs ---
 data/

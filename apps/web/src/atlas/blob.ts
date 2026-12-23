@@ -127,26 +127,22 @@ export class Body {
   }
 }
 
-type Tone = 'teal' | 'pale';
 const STEPS = 24;
 /** from the shadow to the light */
-const RAMPS: Record<Tone, readonly (readonly [number, number, number])[]> = {
-  teal: [[9, 62, 58], [16, 148, 130], [97, 209, 194], [232, 255, 250]],
-  pale: [[126, 205, 194], [190, 236, 229], [242, 241, 244], [255, 255, 255]],
-};
-const shades = Object.fromEntries(Object.entries(RAMPS).map(([tone, ramp]) => [tone, Array.from({ length: STEPS }, (_, i) => {
-  const at = (i / (STEPS - 1)) * (ramp.length - 1), k = Math.min(ramp.length - 2, Math.floor(at)), f = at - k;
-  return `rgb(${ramp[k].map((c, j) => Math.round(c + (ramp[k + 1][j] - c) * f)).join(',')})`;
-})])) as Record<Tone, string[]>;
+const RAMP: readonly (readonly [number, number, number])[] = [[9, 62, 58], [16, 148, 130], [97, 209, 194], [232, 255, 250]];
+const shades = Array.from({ length: STEPS }, (_, i) => {
+  const at = (i / (STEPS - 1)) * (RAMP.length - 1), k = Math.min(RAMP.length - 2, Math.floor(at)), f = at - k;
+  return `rgb(${RAMP[k].map((c, j) => Math.round(c + (RAMP[k + 1][j] - c) * f)).join(',')})`;
+});
 
 /** Draws the voxels into a square of 2 × r around (x, y): the far side first, small and dim, then the near one. */
-export function paintBody(ctx: CanvasRenderingContext2D, body: Body, x: number, y: number, r: number, tone: Tone = 'teal') {
-  const colours = shades[tone], alpha = ctx.globalAlpha;
+export function paintBody(ctx: CanvasRenderingContext2D, body: Body, x: number, y: number, r: number) {
+  const alpha = ctx.globalAlpha;
   for (const front of [false, true]) for (const v of body.voxels) {
     if (v.z >= 0 !== front) continue;
     const s = Math.max(1, v.size * r * (front ? 1 : 0.72));
     ctx.globalAlpha = alpha * (front ? 0.62 + 0.38 * Math.min(1, v.z * 2.5) : 0.6 + 0.25 * v.z);
-    ctx.fillStyle = colours[Math.round((front ? v.light : v.light * 0.35 + 0.14) * (STEPS - 1))];
+    ctx.fillStyle = shades[Math.round((front ? v.light : v.light * 0.35 + 0.14) * (STEPS - 1))];
     ctx.fillRect(x + v.x * r - s / 2, y + v.y * r - s / 2, s, s);
   }
   ctx.globalAlpha = alpha;
@@ -159,8 +155,7 @@ export function countFor(side: number, dpr: number): number {
 }
 
 export interface BlobHandle {
-  /** pale: for a coloured ground */
-  set(working: boolean, tone?: Tone): void;
+  set(working: boolean): void;
   /** nobody sees it although it is on the page: it stands still */
   rest(on: boolean): void;
   stop(): void;
@@ -169,14 +164,14 @@ export interface BlobHandle {
 /** Keeps a body moving on a square canvas until stopped. It feels the pointer everywhere on the page. */
 export function runBlob(canvas: HTMLCanvasElement): BlobHandle {
   const ctx = canvas.getContext('2d'), motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let body: Body | null = null, side = 0, frame = 0, last = 0, seen = false, resting = false, working = false, tone: Tone = 'teal';
+  let body: Body | null = null, side = 0, frame = 0, last = 0, seen = false, resting = false, working = false;
   /** the pointer on the page, until the next frame has looked at it */
   let at: { x: number; y: number } | null = null, moved = false;
 
   const paint = () => {
     if (!ctx || !body) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    paintBody(ctx, body, canvas.width / 2, canvas.height / 2, canvas.width / 2, tone);
+    paintBody(ctx, body, canvas.width / 2, canvas.height / 2, canvas.width / 2);
   };
   const place = (p: { x: number; y: number }) => {
     const b = canvas.getBoundingClientRect(), r = b.width / 2 || 1;
@@ -232,7 +227,7 @@ export function runBlob(canvas: HTMLCanvasElement): BlobHandle {
   measure();
 
   return {
-    set(on, to = 'teal') { working = on; tone = to; body?.working(on); if (!frame) paint(); },
+    set(on) { working = on; body?.working(on); if (!frame) paint(); },
     rest(on) { if (on !== resting) { resting = on; look(); } },
     stop() {
       cancelAnimationFrame(frame);

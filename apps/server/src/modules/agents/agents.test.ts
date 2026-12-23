@@ -172,6 +172,23 @@ test('Atlas cannot start an agent in a folder that is not a registered project; 
   } finally { await w.stop(); }
 });
 
+test('a model Atlas made up is replaced by one that exists; the owner\'s choice stays', async () => {
+  const w = await world();
+  try {
+    w.provide('localModel', { claudeModels: async () => [{ id: 'opus', name: 'Opus 5.6' }, { id: 'sonnet', name: 'Sonnet 5.6' }] });
+    const start = (model: string, by: Caller) => w.call('agent.dispatch', { project: 'proj', provider: 'claude', task: 'fix the parser', model }, by) as Promise<{ modelNote?: string }>;
+    const r = await start('claude-3-7-sonnet-latest', core);
+    assert.equal(w.runs[0].model, 'sonnet');
+    assert.match(r.modelNote ?? '', /no model "claude-3-7-sonnet-latest"/);
+    assert.equal((await start('claude-opus-5-6', core)).modelNote, undefined);
+    assert.equal(w.runs[1].model, 'opus');
+    await start('claude-opus-4-1', owner);
+    assert.equal(w.runs[2].model, 'claude-opus-4-1');
+    const [p] = await w.call('agent.providers', { models: true }, core) as { models: { id: string }[] }[];
+    assert.deepEqual(p.models.map((m) => m.id), ['opus', 'sonnet']);
+  } finally { await w.stop(); }
+});
+
 test('Atlas cannot start an agent in a project that lies in an "on request" place', async () => {
   const w = await world({ harness: true });
   try {
@@ -711,7 +728,12 @@ test('a deleted run is gone for good: its process, its observer and its transcri
 async function ruled(freeHand: Record<string, unknown>) {
   const policy = join(base, 'harness', 'policy.json');
   writeFileSync(policy, JSON.stringify({ version: 1, freeHand }));
-  try { return await world({ harness: true }); } finally { writeFileSync(policy, STEPS); }
+  const back = () => writeFileSync(policy, STEPS);
+  try {
+    // the harness watches this file: put back while the world runs, the test's own rules would be gone in the middle of it
+    const w = await world({ harness: true });
+    return { ...w, stop: async () => { try { await w.stop(); } finally { back(); } } };
+  } catch (err) { back(); throw err; }
 }
 const start = (w: World, by: Caller, more: Record<string, Json> = {}) => w.call('agent.dispatch', { project: 'proj', provider: 'claude', task: 'go', ...more }, by) as Promise<{ session: string; freeHand?: boolean; note?: string }>;
 const rest = (w: World, session: string) => { const s = w.store.sessions.get(session)!; s.state = 'idle'; w.store.saveSession(s); };

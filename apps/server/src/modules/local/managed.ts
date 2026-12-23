@@ -91,13 +91,13 @@ export async function findModels(folders: string[], msPerFolder = 8000): Promise
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Where models usually lie, and the folder of the one in use. */
-export function modelFolders(file: string): string[] {
+/** Where models usually lie, and the folder of the one in use; `first`: AtlasOS's own resources. */
+export function modelFolders(file: string, first: string[] = []): string[] {
   const home = homedir();
   const env = process.env;
   const own = tidy(file);
   const out = [
-    join(ROOT, 'models'), join(home, 'models'),
+    ...first, join(ROOT, 'models'), join(home, 'models'),
     env.HF_HUB_CACHE ?? join(env.HF_HOME ?? join(home, '.cache', 'huggingface'), 'hub'),
     join(home, '.lmstudio', 'models'), join(home, '.cache', 'lm-studio', 'models'),
     join(env.LOCALAPPDATA ?? join(home, '.cache'), 'llama.cpp'),

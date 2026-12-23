@@ -4,6 +4,7 @@
 import type { AtlasEvent, Attachment, AttentionItem, CoreMessage, Json } from '@atlas/protocol';
 import { compareAttention, isQuiet, needsYou } from '@atlas/protocol';
 import { ActionError } from '../../kernel/actions.ts';
+import { fitModel } from '../../kernel/modelname.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { newId, slug } from '../../kernel/store.ts';
@@ -918,8 +919,9 @@ export default defineModule({
         properties: { provider: { type: 'string', description: 'local or claude', enum: ['local', 'claude'] }, model: { type: 'string', description: 'Claude model: alias or id' } },
         required: ['provider'],
       },
-      handler: (p) => {
-        const model = typeof p.model === 'string' ? p.model.trim() : '';
+      handler: async (p, caller) => {
+        const want = typeof p.model === 'string' ? p.model.trim() : '';
+        const model = want && p.provider === 'claude' && caller.via === 'core' ? (await fitModel(ctx.use, 'claude', want)).model ?? '' : want;
         if (model && p.provider === 'local') throw new ActionError('Atlas uses the model the local model server has loaded; choose another one there or under Settings → Models.');
         setCore({ provider: p.provider!, ...(model ? { fallbackModel: model } : {}) });
         const c = ctx.config.value.core;

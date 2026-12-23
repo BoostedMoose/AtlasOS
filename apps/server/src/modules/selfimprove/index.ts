@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { join, resolve } from 'node:path';
 import type { Json, Session } from '@atlas/protocol';
 import { SNOOZE_MS } from '@atlas/protocol';
+import { fitModel } from '../../kernel/modelname.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
@@ -564,12 +565,14 @@ function setup(ctx: ModuleContext) {
       },
       required: ['id'],
     },
-    handler: async (p) => {
+    handler: async (p, caller) => {
       const prop = need(p.id);
       if (prop.status !== 'suggested' && prop.status !== 'failed') throw new ActionError(`"${prop.title}" is ${STATUS_LABEL[prop.status]}; only a suggested or failed proposal can be built.`);
       const minutes = Math.max(5, Math.min(480, Number(p.minutes) || 90));
-      return withSession(await build(prop, String(p.provider ?? 'local') || 'local', minutes, {
-        model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined,
+      const provider = String(p.provider ?? 'local') || 'local';
+      const want = p.model ? String(p.model) : undefined;
+      return withSession(await build(prop, provider, minutes, {
+        model: want && caller.via === 'core' ? (await fitModel(ctx.use, provider, want)).model : want, effort: p.effort ? String(p.effort) : undefined,
         turns: Number(p.turns) > 0 ? Math.min(1000, Math.round(Number(p.turns))) : undefined,
       }));
     },

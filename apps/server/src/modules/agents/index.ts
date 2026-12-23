@@ -9,6 +9,7 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError, WEB_WHY } from '../../kernel/actions.ts';
 import type { Caller } from '../../kernel/actions.ts';
+import { fitModel, offeredModels } from '../../kernel/modelname.ts';
 import { newId } from '../../kernel/store.ts';
 import { actOf } from './act.ts';
 import { activityOf, atWork, Calm, SHOW_MS } from './activity.ts';
@@ -517,6 +518,14 @@ function create(ctx: ModuleContext) {
     return store.sessions.get(s.id) ?? s;
   }
 
+  /** Atlas names models from memory; one that is not offered is replaced before anything is asked or started. */
+  async function fitted(req: Dispatch, by: Author): Promise<{ req: Dispatch; note?: string }> {
+    if (!req.model || by === 'owner') return { req };
+    const { provider } = await settle(req, by);
+    const fit = await fitModel(ctx.use, provider.id, req.model);
+    return { req: { ...req, provider: provider.id, model: fit.model }, note: fit.note };
+  }
+
   /** Start a run for the owner or for Atlas. Atlas's wish is put to the owner first, who also decides about a free hand. */
   async function begin(req: Dispatch, by: Author, opts: { ask?: boolean; free?: boolean; atlas?: boolean }): Promise<{ session: Session; proposal?: string; reused?: boolean; steps?: string }> {
     // the owner's standing choice for what Atlas starts (Settings → Rules)
@@ -821,7 +830,7 @@ function create(ctx: ModuleContext) {
   store.on('project.', showAll);
   store.on('mandate.', showAll);
 
-  return { runtime, erase, close, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
+  return { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
 }
 
 const refresh = new WeakMap<ModuleContext, () => void>();
@@ -832,7 +841,7 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const { runtime, erase, close, begin, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
+    const { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
     ctx.provide('agents', runtime);
     refresh.set(ctx, showAll);
     const { store } = ctx;
@@ -867,7 +876,7 @@ export default defineModule({
           provider: { type: 'string', description: 'which agent: claude, codex, local, or auto (the project\'s own default, else the first available)', enum: ['claude', 'codex', 'local', 'auto'] },
           task: { type: 'string', description: 'the task for the agent, in full sentences' },
           attachments,
-          model: { type: 'string', description: 'optional model name' },
+          model: { type: 'string', description: 'leave it out unless the owner named a model; one that does not exist is replaced by the nearest available one' },
           effort: { type: 'string', description: 'claude, codex: how hard it works', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
           think: { type: 'boolean', description: 'local only: reason before each step' },
           free: { type: 'boolean', description: 'owner only: Autonomous Loop, the agent works in the project without asking for each step' },
@@ -879,12 +888,13 @@ export default defineModule({
         const files = taken(p, caller);
         const task = String(p.task ?? '').trim();
         if (!task && !files.length) throw new ActionError('"agent.dispatch" needs "task".');
-        const { session: s, proposal, reused, steps } = await begin({
+        const { req, note: other } = await fitted({
           project: String(p.project), provider: String(p.provider ?? 'auto'), task: task || `See the attached files: ${files.map((f) => f.name).join(', ')}`, ...(task ? {} : { said: '' }), files, ...(caller.kind === 'agent' && caller.session ? { parent: caller.session } : {}),
           model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined, think: typeof p.think === 'boolean' ? p.think : undefined, mandate: caller.kind === 'owner' ? (p.mandate as never) : undefined,
-        } as Dispatch, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true, atlas: caller.kind === 'core' });
+        } as Dispatch, authorOf(caller.kind));
+        const { session: s, proposal, reused, steps } = await begin(req, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true, atlas: caller.kind === 'core' });
         store.ui({ c: 'focus', thing: `agent:${s.id}` });
-        return { ...started(store.sessions.get(s.id) ?? s), ...(s.free ? { freeHand: true } : {}), ...(reused ? { note: `The owner gave the task to ${s.title}, which was free and knows the project, instead of a new agent.` } : {}), ...(steps ? { note: `It asks the owner for each step: ${steps}` } : {}), ...(proposal ? { proposal, note: 'It works in a copy of AtlasOS. When it is done, the result waits for the owner under Proposals.' } : {}) };
+        return { ...started(store.sessions.get(s.id) ?? s), ...(s.free ? { freeHand: true } : {}), ...(reused ? { note: `The owner gave the task to ${s.title}, which was free and knows the project, instead of a new agent.` } : {}), ...(steps ? { note: `It asks the owner for each step: ${steps}` } : {}), ...(proposal ? { proposal, note: 'It works in a copy of AtlasOS. When it is done, the result waits for the owner under Proposals.' } : {}), ...(other && !reused ? { modelNote: other } : {}) };
       },
     });
     ctx.action({
@@ -937,7 +947,12 @@ export default defineModule({
       description: 'Change the model of an agent session (same provider); it applies from the next step or turn.',
       audience: 'owner',
       params: { type: 'object', properties: { ...sessionParam, model: { type: 'string', description: 'model name; empty: the default' }, think: { type: 'boolean', description: 'local only: reason before each step' } }, required: ['session'] },
-      handler: async (p) => (await setModel(String(p.session), String(p.model ?? ''), typeof p.think === 'boolean' ? p.think : undefined)) as unknown as Json,
+      handler: async (p, caller) => {
+        const at = store.sessions.get(String(p.session))?.provider;
+        const want = String(p.model ?? '');
+        const model = want && at && caller.via === 'core' ? (await fitModel(ctx.use, at, want)).model ?? '' : want;
+        return (await setModel(String(p.session), model, typeof p.think === 'boolean' ? p.think : undefined)) as unknown as Json;
+      },
     });
     ctx.action({
       name: 'agent.continue',
@@ -952,7 +967,9 @@ export default defineModule({
         required: ['session', 'provider'],
       },
       handler: async (p, caller) => {
-        const s = await takeOver(String(p.session), { provider: String(p.provider), model: p.model ? String(p.model) : undefined, text: p.text ? String(p.text) : undefined, files: taken(p, caller) });
+        const want = p.model ? String(p.model) : undefined;
+        const model = want && caller.via === 'core' ? (await fitModel(ctx.use, String(p.provider), want)).model : want;
+        const s = await takeOver(String(p.session), { provider: String(p.provider), model, text: p.text ? String(p.text) : undefined, files: taken(p, caller) });
         store.ui({ c: 'focus', thing: `agent:${s.id}` });
         return started(store.sessions.get(s.id) ?? s);
       },
@@ -1005,8 +1022,12 @@ export default defineModule({
     });
     ctx.action({
       name: 'agent.providers',
-      description: 'Which agent providers are loaded and whether each can start now.',
-      handler: async () => Promise.all(runtime.providers().map(async (p) => ({ id: p.id, name: p.name, ...(await p.available()), options: p.options ?? {} }))),
+      description: 'Which agent providers are loaded and whether each can start now; with `models` also the models each offers.',
+      params: { type: 'object', properties: { models: { type: 'boolean', description: 'list the models too (takes a few seconds)' } } },
+      handler: async (q) => (await Promise.all(runtime.providers().map(async (p) => ({
+        id: p.id, name: p.name, ...(await p.available()), options: p.options ?? {},
+        ...(q.models === true ? { models: (await offeredModels(ctx.use, p.id)).map((m) => ({ id: m.id, name: m.name })) } : {}),
+      })))) as unknown as Json,
     });
     ctx.action({
       name: 'attention.list',

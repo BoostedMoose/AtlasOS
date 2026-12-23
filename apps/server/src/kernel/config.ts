@@ -142,6 +142,8 @@ export interface Config {
     /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */
     contentScripts?: boolean;
   };
+  /** models and archives lie in AtlasOS's own resources folder; folders: more of the same kind, for example on another drive */
+  resources: { folders: string[] };
   /** Atlas searches the internet and reads pages; searxngUrl: a SearXNG of the owner's own, for engine 'searxng' */
   web: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
   /** other services may use Atlas and the models, each with a key the owner made (Settings → Connections) */
@@ -169,6 +171,8 @@ export interface Config {
 
 export const ROOT = resolve(import.meta.dirname, '../../../..');
 export const DATA_DIR = process.env.ATLAS_DATA ?? join(ROOT, 'data');
+/** where AtlasOS keeps what it downloads for itself: models/ and knowledge/ (see resources/README.md) */
+export const RESOURCES_DIR = resolve(process.env.ATLAS_RESOURCES ?? join(ROOT, 'resources'));
 export const CONFIG_FILE = process.env.ATLAS_CONFIG ?? join(ROOT, 'atlas.config.json');
 
 const first = (...paths: string[]) => paths.find((p) => p && existsSync(p)) ?? '';
@@ -206,6 +210,7 @@ export function detect(): Config {
     },
     core: { provider: 'local', fallback: 'claude', language: 'de', fallbackModel: 'haiku', think: false },
     knowledge: { port: 4790, sources: [] },
+    resources: { folders: [] },
     web: { enabled: true, engine: 'duckduckgo', searxngUrl: '' },
     gateway: { enabled: false },
     connections: [],
@@ -293,6 +298,12 @@ export function checkMap(m: unknown): { value: Config['map']; issues: ConfigIssu
     value: Array.isArray(given) ? { pins } : {},
     issues: wrong.length ? [{ key: 'settings:map', title: 'Pinned folders are not valid', text: `Map: ${wrong.join('; ')}.`, level: 2 }] : [],
   };
+}
+
+/** The resources folders in effect, AtlasOS's own first. */
+export function resourceFolders(config: Partial<Pick<Config, 'resources'>>): string[] {
+  const more = config.resources?.folders;
+  return [...new Set([RESOURCES_DIR, ...(Array.isArray(more) ? more.filter((p) => typeof p === 'string' && isAbsolute(p)).map((p) => resolve(p)) : [])])];
 }
 
 /** The pinned folders in effect. */

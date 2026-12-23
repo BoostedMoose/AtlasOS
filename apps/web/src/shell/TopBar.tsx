@@ -9,13 +9,16 @@ import { useTile } from '../artifact/store.ts';
 import { Mount, Pop } from './common.tsx';
 import { MapTrail } from './MapTrail.tsx';
 import { goHome } from './nav.ts';
-import { AtlasBlob } from './AtlasBlob.tsx';
 
 const LIVE = new Set(['running', 'starting', 'waiting']);
 
 export const Brand = () => (
   <div className="brand">
-    <AtlasBlob size={28} className="brand-blob" />
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+      <rect x="2.5" y="6.5" width="17" height="9" rx="2" fill="none" stroke="var(--color-teal)" transform="skewX(-14) translate(2 0)" />
+      <circle cx="11" cy="11" r="2" fill="var(--color-text)" />
+      <path d="M11 2v4M11 16v4" stroke="var(--color-teal)" strokeWidth="1" opacity=".6" />
+    </svg>
     <b>AtlasOS</b>
   </div>
 );

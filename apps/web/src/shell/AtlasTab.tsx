@@ -6,7 +6,7 @@ export function AtlasTab({ name, on, onClick }: { name: string; on: boolean; onC
   const working = useWorking();
   return (
     <button type="button" className={cx('patlas', on && 'on', working && 'busy')} aria-current={on ? 'page' : undefined} onClick={onClick}>
-      <span><AtlasBlob pale={on} /></span>{name}
+      <span><AtlasBlob /></span>{name}
     </button>
   );
 }
