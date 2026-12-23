@@ -56,7 +56,7 @@ export const SETTINGS: Setting[] = [
 
   s('Download a local model', 'resources', 'resources.models', 'qwen gguf hugging face get llm modell herunterladen laden'),
   s('Download Wikipedia and other archives', 'resources', 'resources.archives', 'kiwix zim get library herunterladen laden'),
-  s('Resources folders and other drives', 'resources', 'resources.folders', 'path drive space ordner laufwerk ressourcen platz'),
+  s('Resources folder, on another drive', 'resources', 'resources.folder', 'path drive space ordner laufwerk ressourcen platz'),
   s('Offline archives and Wikipedia', 'knowledge', 'knowledge.list', 'kiwix zim add wiki lexicon wissen'),
   s('Knowledge status and Kiwix install', 'knowledge', 'knowledge.status', 'kiwix wikipedia check'),
   s('Find archives on this computer', 'knowledge', 'knowledge.detect', 'detect zim wikipedia'),

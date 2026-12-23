@@ -142,8 +142,8 @@ export interface Config {
     /** let pages from the archives run their own scripts in the browser; only for archives you trust (default false) */
     contentScripts?: boolean;
   };
-  /** models and archives lie in AtlasOS's own resources folder; folders: more of the same kind, for example on another drive */
-  resources: { folders: string[] };
+  /** the one folder for models and archives alike, for example on another drive; empty: AtlasOS's own resources/ */
+  resources: { folder: string };
   /** Atlas searches the internet and reads pages; searxngUrl: a SearXNG of the owner's own, for engine 'searxng' */
   web: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
   /** other services may use Atlas and the models, each with a key the owner made (Settings → Connections) */
@@ -210,7 +210,7 @@ export function detect(): Config {
     },
     core: { provider: 'local', fallback: 'claude', language: 'de', fallbackModel: 'haiku', think: false },
     knowledge: { port: 4790, sources: [] },
-    resources: { folders: [] },
+    resources: { folder: '' },
     web: { enabled: true, engine: 'duckduckgo', searxngUrl: '' },
     gateway: { enabled: false },
     connections: [],
@@ -300,10 +300,11 @@ export function checkMap(m: unknown): { value: Config['map']; issues: ConfigIssu
   };
 }
 
-/** The resources folders in effect, AtlasOS's own first. */
+/** The resources folder in effect first; models and archives both go there. When it is not AtlasOS's own, that one is still
+ *  looked into, so that nothing which lies there disappears. */
 export function resourceFolders(config: Partial<Pick<Config, 'resources'>>): string[] {
-  const more = config.resources?.folders;
-  return [...new Set([RESOURCES_DIR, ...(Array.isArray(more) ? more.filter((p) => typeof p === 'string' && isAbsolute(p)).map((p) => resolve(p)) : [])])];
+  const chosen = config.resources?.folder;
+  return [...new Set([...(typeof chosen === 'string' && isAbsolute(chosen) ? [resolve(chosen)] : []), RESOURCES_DIR])];
 }
 
 /** The pinned folders in effect. */

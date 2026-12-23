@@ -5,7 +5,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { RESOURCES_DIR, resourceFolders } from '../../kernel/config.ts';
 import { tempDir } from '../../testing/temp.ts';
 import { fetchPart, Hopeless } from './download.ts';
 import { createJobs } from './jobs.ts';
@@ -180,4 +181,25 @@ test('the Kiwix library', async () => {
 
 test('the standard model comes from one fixed version', () => {
   for (const p of STANDARD.parts) assert.match(`${p.url} ${p.sha256}`, new RegExp(`^https://huggingface\\.co/${STANDARD.repo}/resolve/[0-9a-f]{40}/${p.name.replace(/\./g, '\\.')} [0-9a-f]{64}$`));
+});
+
+test('one folder for models and archives: the chosen one first, AtlasOS\'s own is still read', () => {
+  assert.deepEqual(resourceFolders({ resources: { folder: '' } }), [RESOURCES_DIR]);
+  assert.deepEqual(resourceFolders({ resources: { folder: 'not/absolute' } }), [RESOURCES_DIR]);
+  assert.deepEqual(resourceFolders({}), [RESOURCES_DIR]);
+  const other = tempDir();
+  assert.deepEqual(resourceFolders({ resources: { folder: other } }), [resolve(other), RESOURCES_DIR]);
+});
+
+test('what runs on the same drive takes its space, whatever folder it goes into', async () => {
+  const w = await world();
+  try {
+    const jobs = w.make(5e9 + data.length + 10); // room for this one alone
+    await jobs.start(w.want);
+    await w.until(() => jobs.list()[0].got === 100_000);
+    assert.match((await jobs.short(join(w.folder, 'elsewhere'), data.length)) ?? '', /free/);
+    w.go();
+    await w.over;
+    assert.equal(await jobs.short(join(w.folder, 'elsewhere'), data.length), undefined);
+  } finally { w.go(); await w.s.close(); }
 });

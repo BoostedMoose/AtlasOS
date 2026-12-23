@@ -30,13 +30,18 @@ export const RESERVE = 5e9;
 const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
 const sizeOf = (p: string) => { try { return statSync(p).size; } catch { return 0; } };
 
-export async function freeBytes(dir: string): Promise<number | undefined> {
-  // a folder that is not there yet: its drive says it
+/** The folder itself, or the nearest one above it that is there. */
+function nearest(dir: string): string | undefined {
   for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(d)) return statfs(d).then((s) => s.bavail * s.bsize, () => undefined);
+    if (existsSync(d)) return d;
     if (dirname(d) === d) return undefined;
   }
 }
+export async function freeBytes(dir: string): Promise<number | undefined> {
+  const d = nearest(dir);
+  return d === undefined ? undefined : statfs(d).then((s) => s.bavail * s.bsize, () => undefined);
+}
+const driveOf = (dir: string): string | number => { try { return statSync(nearest(dir) ?? dir).dev; } catch { return dir; } };
 
 interface Deps {
   file: string;
@@ -74,7 +79,8 @@ export function createJobs(deps: Deps) {
   async function short(folder: string, bytes: number): Promise<string | undefined> {
     const have = await free(folder);
     if (have === undefined) return `${folder} cannot be reached.`;
-    const others = list.filter((j) => j.state === 'running' && j.folder === folder).reduce((n, j) => n + total(j) - gotOf(j), 0);
+    const drive = driveOf(folder);
+    const others = list.filter((j) => j.state === 'running' && driveOf(j.folder) === drive).reduce((n, j) => n + total(j) - gotOf(j), 0);
     return have - others - RESERVE >= bytes ? undefined : `${folder} has ${gb(Math.max(0, have - others))} free; ${gb(bytes)} are needed, and ${gb(RESERVE)} stay free for the system.`;
   }
 
@@ -122,7 +128,7 @@ export function createJobs(deps: Deps) {
       const same = (j: Job) => j.dir === want.dir && j.parts.some((p) => !/^mmproj/i.test(p.name) && want.parts.some((x) => x.name === p.name));
       if (want.parts.every((p) => sizeOf(join(want.dir, p.name)) === p.size)) throw new ActionError(`${want.title} is there already.`);
       const missing = await short(want.folder, want.parts.reduce((n, p) => n + p.size - Math.min(p.size, sizeOf(join(want.dir, p.name)) || sizeOf(join(want.dir, `${p.name}.part`))), 0));
-      if (missing) throw new ActionError(`Not enough space: ${missing} Add a folder on another drive in Settings → Resources.`);
+      if (missing) throw new ActionError(`Not enough space: ${missing} Choose a folder on another drive in Settings → Resources.`);
       if (list.some((j) => j.state !== 'done' && same(j))) throw new ActionError(`${want.title} is in the list of downloads already.`);
       const j: Job = { ...want, id: newId('d'), made: [], state: 'running' };
       list = [...list.filter((x) => !(x.state === 'done' && same(x))), j];

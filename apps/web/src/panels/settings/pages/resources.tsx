@@ -1,4 +1,4 @@
-// Resources: the models and archives AtlasOS has, getting more, and the folders they lie in.
+// Resources: the models and archives AtlasOS has, getting more, and the one folder they lie in.
 import { useEffect, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { baseName, saveSection, slugFor, useAction, useSaving, useSettings } from '../model.ts';
@@ -9,7 +9,8 @@ import { Button, Card, ConfirmButton, Note, Page, SaveText, Select, Spinner, Tag
 
 interface Model { path: string; name: string; sizeGb: number; vision: boolean; used: boolean }
 interface Archive { path: string; name: string; bytes: number; used: boolean }
-interface Folder { path: string; own: boolean; freeBytes: number | null; models: Model[]; archives: Archive[] }
+/** the first one is in effect; AtlasOS's own follows when another was chosen */
+interface Folder { path: string; active: boolean; own: boolean; freeBytes: number | null; models: Model[]; archives: Archive[] }
 interface Download { id: string; kind: string; title: string; dir: string; state: 'running' | 'paused' | 'failed' | 'done'; reason?: string; bytes: number; got: number; perSec: number }
 export interface Resources { folders: Folder[]; downloads: Download[]; standard: { repo: string; variant: string; title: string; about: string; bytes: number; there: boolean } }
 interface Repo { repo: string; downloads: number }
@@ -71,25 +72,47 @@ function DownloadRow({ d, refresh }: { d: Download; refresh: () => void }) {
         <div className="h-full rounded-full bg-teal-fill transition-[width]" style={{ width: `${part * 100}%` }} />
       </div>
       <span className="font-mono text-[11.5px] text-muted">{say}</span>
-      {d.reason && <Note level="warn">{d.reason}</Note>}
+      {d.reason && <Note level="warn"><span className="[overflow-wrap:anywhere]">{d.reason}</span></Note>}
       {error && <Note level="bad">{error}</Note>}
     </div>
   );
 }
 
 /** Starts downloads and remembers which button was pressed. */
-function useDownload(folder: string, refresh: () => void) {
+function useDownload(refresh: () => void) {
   const run = useAction<{ id: string }>('resources.download');
-  const [at, setAt] = useState('');
+  const [at, setAt] = useState<{ key: string; params: Record<string, unknown> }>();
+  const start = (key: string, params: Record<string, unknown>) => { setAt({ key, params }); return run.run(params).then(refresh); };
   return {
     error: run.error,
+    /** the last one once more */
+    again: async () => { if (at) await start(at.key, at.params); },
     button: (key: string, params: Record<string, unknown>, main = false) => (
-      <Button small kind={main ? 'pri' : 'default'} busy={run.busy && at === key} disabled={run.busy}
-        onClick={() => { setAt(key); void run.run({ ...params, ...(folder ? { folder } : {}) }).then(refresh); }}>Download</Button>
+      <Button small kind={main ? 'pri' : 'default'} busy={run.busy && at?.key === key} disabled={run.busy} onClick={() => void start(key, params)}>Download</Button>
     ),
   };
 }
 type Get = ReturnType<typeof useDownload>;
+
+export const noSpace = (error?: string) => !!error?.startsWith('Not enough space');
+
+/** The one folder for models and archives; '' is AtlasOS's own. */
+const chooseFolder = (path: string, refresh: () => void) => async () => { const p = await saveSection('resources', path ? { folder: path } : {}); refresh(); return p; };
+
+/** A download did not fit: choose a folder on another drive right here, and it goes there. */
+function NoSpace({ get, refresh }: { get: Get; refresh: () => void }) {
+  const saving = useSaving();
+  const [path, setPath] = useState('');
+  return (
+    <Card title="Not enough space">
+      <Note level="warn"><span className="[overflow-wrap:anywhere]">{get.error}</span></Note>
+      <p className="m-0 text-[13px] leading-snug text-muted">Choose a folder on another drive. From then on models and archives both go there; what you have already stays where it is and goes on working.</p>
+      <FolderPicker value={path} onChange={setPath} placeholder="Choose a folder, or paste its path" />
+      <div><Button kind="pri" disabled={!path.trim()} onClick={async () => { if (await saving.run(chooseFolder(path.trim(), refresh))) await get.again(); }}>Use this folder and download</Button></div>
+      <SaveText saving={saving} />
+    </Card>
+  );
+}
 
 function SearchBox({ value, onChange, onSearch, busy, placeholder, label }: { value: string; onChange: (v: string) => void; onSearch: () => void; busy: boolean; placeholder: string; label: string }) {
   return (
@@ -198,56 +221,48 @@ function Archives({ r, get, refresh }: { r: Resources; get: Get; refresh: () => 
   );
 }
 
-function Folders({ r, folder, setFolder, refresh }: { r: Resources; folder: string; setFolder: (f: string) => void; refresh: () => void }) {
+function FolderCard({ r, refresh }: { r: Resources; refresh: () => void }) {
   const saving = useSaving();
-  const [adding, setAdding] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [path, setPath] = useState('');
-  const more = useSettings((s) => s.data?.value.resources?.folders) ?? [];
-  const write = (folders: string[], what: string) => saving.run(async () => { const p = await saveSection('resources', { folders }); refresh(); return p; }, what);
-  const free = (f: Folder) => (f.freeBytes === null ? 'not reachable' : `${gb(f.freeBytes)} free`);
+  const now = r.folders[0];
+  const left = r.folders.slice(1).filter((f) => f.models.length + f.archives.length > 0);
   return (
-    <Card title="Folders" anchor="resources.folders" right={!adding && <Button small onClick={() => setAdding(true)}>Add a folder</Button>}>
-      <p className="m-0 text-[13px] leading-snug text-muted">Each holds <span className="font-mono text-[12px]">models</span> and <span className="font-mono text-[12px]">knowledge</span>. Files you put there yourself show up above. Add a folder on another drive when space runs out.</p>
-      {r.folders.map((f) => (
-        <Row key={f.path} title={<span className="font-mono text-[12.5px] font-normal break-all">{f.path}</span>} sub={free(f)} tags={f.own && <Tag>AtlasOS</Tag>}>
-          {!f.own && <ConfirmButton label="Remove" confirm="No longer look there? The files stay." onConfirm={() => void write(more.filter((x) => x.toLowerCase() !== f.path.toLowerCase()), 'Removed')} />}
-        </Row>
-      ))}
-      {adding && (
+    <Card title="Folder" anchor="resources.folder" right={!choosing && <Button small onClick={() => setChoosing(true)}>Choose another</Button>}>
+      <p className="m-0 text-[13px] leading-snug text-muted">One folder for everything: models in <span className="font-mono text-[12px]">models</span>, archives in <span className="font-mono text-[12px]">knowledge</span>. It can lie on another drive. Files you put there yourself show up above.</p>
+      <Row title={<span className="font-mono text-[12.5px] font-normal break-all">{now.path}</span>} sub={now.freeBytes === null ? 'not reachable' : `${gb(now.freeBytes)} free`} tags={now.own && <Tag>AtlasOS</Tag>}>
+        {!now.own && <ConfirmButton label="Back to AtlasOS's own" confirm="Download into AtlasOS's folder again? The files stay." onConfirm={() => void saving.run(chooseFolder('', refresh))} />}
+      </Row>
+      {left.map((f) => <Note key={f.path}>Some files still lie in <span className="[overflow-wrap:anywhere]">{f.path}</span>. They go on working from there.</Note>)}
+      {choosing && (
         <div className="flex flex-col gap-2">
           <FolderPicker value={path} onChange={setPath} placeholder="Choose a folder, or paste its path" autoOpen />
+          <p className="m-0 text-[12px] leading-snug text-muted">New models and archives both go there. What you have already stays where it is and goes on working.</p>
           <div className="flex gap-2">
-            <Button kind="pri" disabled={!path.trim()} onClick={async () => { if (await write([...more, path.trim()], 'Added')) { setAdding(false); setPath(''); } }}>Add folder</Button>
-            <Button kind="ghost" onClick={() => setAdding(false)}>Cancel</Button>
+            <Button kind="pri" disabled={!path.trim()} onClick={async () => { if (await saving.run(chooseFolder(path.trim(), refresh))) { setChoosing(false); setPath(''); } }}>Use this folder</Button>
+            <Button kind="ghost" onClick={() => setChoosing(false)}>Cancel</Button>
           </div>
         </div>
       )}
       <SaveText saving={saving} />
-      {r.folders.length > 1 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-semibold text-text-2">Download into</span>
-          <Select aria="Download into" value={folder} onChange={setFolder} options={[{ value: '', label: 'The first folder with enough space' }, ...r.folders.map((f) => ({ value: f.path, label: `${f.path} (${free(f)})` }))]} />
-        </div>
-      )}
     </Card>
   );
 }
 
 export function ResourcesPage() {
   const list = useResources();
-  const [folder, setFolder] = useState('');
   const refresh = () => void list.run();
-  const get = useDownload(folder, refresh);
+  const get = useDownload(refresh);
   const r = list.result;
   return (
     <Page title="Resources" intro="The models and offline archives AtlasOS works with: what is there, and getting more. Downloads go on in the background, also after a restart.">
       {!list.available ? <Card><Unavailable text="Restart AtlasOS (Settings → Advanced) to use this page." /></Card> : !r ? (list.error ? <Note level="bad">{list.error}</Note> : <Note>Loading…</Note>) : (
         <>
-          {get.error && <Note level="bad">{get.error}</Note>}
+          {noSpace(get.error) ? <NoSpace get={get} refresh={refresh} /> : get.error && <Note level="bad">{get.error}</Note>}
           {r.downloads.length > 0 && <Card title="Downloads" anchor="resources.downloads">{r.downloads.map((d) => <DownloadRow key={d.id} d={d} refresh={refresh} />)}</Card>}
           <Models r={r} get={get} refresh={refresh} />
           <Archives r={r} get={get} refresh={refresh} />
-          <Folders r={r} folder={folder} setFolder={setFolder} refresh={refresh} />
+          <FolderCard r={r} refresh={refresh} />
         </>
       )}
     </Page>

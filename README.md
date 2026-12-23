@@ -36,7 +36,7 @@ Ollama, LM Studio or another server can be used instead: choose "Another model s
 
 Large files lie in `resources/`: local models in `models/`, Kiwix archives such as Wikipedia in `knowledge/`. You can keep several of each. Settings → Resources downloads more, from Hugging Face and the Kiwix library; Atlas can do it too and asks you first. A download goes on after a break or a restart, can be paused, and counts only when its SHA-256 matches the published one. The first model and every new archive are put to use at once; between several models you choose under Models.
 
-Files you copy there yourself show up as well. When the drive is too small, add a folder on another one under Settings → Resources → Folders; it gets the same layout.
+Files you copy there yourself show up as well. When the drive is too small, choose a folder on another one: AtlasOS asks for it when a download does not fit, and Settings → Resources → Folder changes it at any time. It holds models and archives alike. What lies in the earlier folder stays there; move it yourself if you want it in the new one.
 
 ## What Atlas and agents may do
 
@@ -50,7 +50,7 @@ Files you copy there yourself show up as well. When the drive is too small, add 
 
 Everything that can be set lives in one file, `atlas.config.json`, next to this readme. The Settings panel edits the same file, and changes apply while the server runs. With no file, AtlasOS detects places, the Claude and Codex programs, the local model server and apps on its own.
 
-Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `resources` (folders for models and archives), `web` (web search for Atlas and chats), `gateway` and `connections` (other services), `editor`, `limits`.
+Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `apps`, `providers` (Claude, Codex, the local model), `core`, `knowledge` (Kiwix archives), `resources` (the folder for models and archives), `web` (web search for Atlas and chats), `gateway` and `connections` (other services), `editor`, `limits`.
 
 ## Reaching it from other devices
 

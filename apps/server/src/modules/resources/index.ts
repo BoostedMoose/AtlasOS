@@ -1,5 +1,5 @@
-// Resources: the large files AtlasOS works with, models and offline archives. They lie in its own resources folder, and
-// in more folders of the same kind on other drives. This module shows what is there and downloads more.
+// Resources: the large files AtlasOS works with, models and offline archives. Both lie in one resources folder: AtlasOS's
+// own, or the one the owner chose, for example on another drive. This module shows what is there and downloads more.
 import { mkdirSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -95,28 +95,15 @@ export default defineModule({
       return { kind: 'model', title: v.id, sub, parts: v.parts };
     }
 
-    /** The folder the owner named, or the first with room. */
-    async function placeFor(w: Wanted, folder?: string): Promise<string> {
-      const all = folders();
-      if (folder) {
-        const hit = all.find((f) => same(f, folder));
-        if (!hit) throw new ActionError(`${folder} is no resources folder. There are: ${all.join(', ')}.`);
-        return hit;
-      }
-      const bytes = w.parts.reduce((n, p) => n + p.size, 0);
-      for (const f of all) if (!(await mine.short(f, bytes))) return f;
-      return all[0];
-    }
-
     ctx.action({
       name: 'resources.list',
-      description: 'The models and offline archives in AtlasOS\'s resources folders, which are in use, the free space there, and the downloads going on. `standard` is the model AtlasOS recommends.',
+      description: 'The models and offline archives in AtlasOS\'s resources folder, which are in use, the free space there, and the downloads going on. `standard` is the model AtlasOS recommends.',
       handler: async () => {
         const c = cfg();
         const places = await Promise.all(folders().map(async (path, i) => {
           const [free, models, archives] = await Promise.all([freeBytes(path), findModels([join(path, 'models')]), archivesIn(join(path, 'knowledge'))]);
           return {
-            path, own: i === 0, freeBytes: free ?? null,
+            path, active: i === 0, own: path === RESOURCES_DIR, freeBytes: free ?? null,
             models: models.map((m) => ({ ...m, used: same(m.path, c.providers.local.file ?? '') })),
             archives: archives.map((a) => ({ ...a, used: (c.knowledge.sources ?? []).some((s) => s.enabled !== false && same(s.path, a.path)) })),
           };
@@ -166,17 +153,16 @@ export default defineModule({
           repo: { type: 'string', description: 'model: maker/model at Hugging Face' },
           variant: { type: 'string', description: 'model: which size' },
           file: { type: 'string', description: 'knowledge: category/name.zim' },
-          folder: { type: 'string', description: 'which resources folder; left out: the first with enough space' },
         },
         required: ['kind'],
       },
       preview: async (p) => {
         const w = await wanted(p);
-        return `${w.title}, ${gb(w.parts.reduce((n, x) => n + x.size, 0))}\nFrom: ${new URL(w.parts[0].url).host}${p.repo ? `, ${String(p.repo)}` : ''}\nInto: ${join(await placeFor(w, p.folder ? String(p.folder) : undefined), w.sub)}`;
+        return `${w.title}, ${gb(w.parts.reduce((n, x) => n + x.size, 0))}\nFrom: ${new URL(w.parts[0].url).host}${p.repo ? `, ${String(p.repo)}` : ''}\nInto: ${join(folders()[0], w.sub)}`;
       },
       handler: async (p) => {
         const w = await wanted(p);
-        const folder = await placeFor(w, p.folder ? String(p.folder) : undefined);
+        const folder = folders()[0];
         const j = await mine.start({ kind: w.kind, title: w.title, parts: w.parts, folder, dir: join(folder, w.sub) });
         return { id: j.id, title: j.title, into: j.dir, bytes: j.parts.reduce((n, x) => n + x.size, 0) };
       },

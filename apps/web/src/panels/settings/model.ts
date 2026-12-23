@@ -36,7 +36,7 @@ export interface Cfg {
   core: { provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel?: string; think?: boolean; allow?: Record<string, 'ask' | 'yes'> };
   knowledge: { port: number; sources: SourceCfg[] };
   /** newer servers */
-  resources?: { folders: string[] };
+  resources?: { folder: string };
   /** newer servers */
   web?: { enabled: boolean; engine: 'duckduckgo' | 'searxng'; searxngUrl: string };
   editor: string;

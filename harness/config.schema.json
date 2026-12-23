@@ -238,9 +238,9 @@
     },
     "resources": {
       "type": "object",
-      "description": "Models and archives. AtlasOS's own folder resources/ (models/ and knowledge/ in it) always counts.",
+      "description": "Where models and offline archives lie.",
       "properties": {
-        "folders": { "type": "array", "default": [], "items": { "type": "string" }, "description": "More resources folders with the same layout, for example on a drive with more space. Absolute paths." }
+        "folder": { "type": "string", "default": "", "description": "The one folder for models (models/ in it) and archives (knowledge/ in it), for example on a drive with more space. Absolute path. Empty: AtlasOS's own folder resources/." }
       },
       "additionalProperties": false
     },

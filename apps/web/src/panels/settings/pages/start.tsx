@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAction, useSettings } from '../model.ts';
 import { modelFileName } from '../../../ui/talk.ts';
-import { gb, useResources } from './resources.tsx';
+import { gb, noSpace, useResources } from './resources.tsx';
 import { useNav } from '../nav.ts';
 import { enablePush, pushState } from '../push.ts';
 import type { PushState } from '../push.ts';
@@ -135,9 +135,10 @@ export function StartPage() {
             ? <Button onClick={() => void (modelTest.available ? modelTest.run() : model.run())} busy={modelTest.busy || model.busy}>Test</Button>
             : <Unavailable />}
           {modelState === 'fail' && <Button kind="ghost" onClick={() => go('models', null, 'models.local')}>Settings</Button>}
+          {noSpace(getModel.error) && <Button kind="pri" onClick={() => go('resources', null, 'resources.folder')}>Choose a folder</Button>}
           {coming('model') ? <Button onClick={() => go('resources', null, 'resources.downloads')}>Downloads</Button>
             : modelState === 'fail' && standard && !standard.there && (
-              <Button kind="pri" busy={getModel.busy} onClick={() => void getModel.run({ kind: 'model' }).then(() => resources.run())}>Get {standard.title} ({gb(standard.bytes)})</Button>
+              <Button kind={getModel.error ? 'default' : 'pri'} busy={getModel.busy} onClick={() => void getModel.run({ kind: 'model' }).then(() => resources.run())}>Get {standard.title} ({gb(standard.bytes)})</Button>
             )}
         </Line>
 

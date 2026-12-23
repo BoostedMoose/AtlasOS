@@ -9,4 +9,4 @@ Large files AtlasOS works with. Only this readme is in Git.
 
 Settings → Resources downloads into these folders, shows what is there and lets you choose. Files you put here yourself show up in the same place.
 
-Not enough space on this drive? Settings → Resources → Folders adds more folders with the same layout, on any drive.
+Not enough space on this drive? Settings → Resources → Folder: choose one on another drive. It gets the same layout and holds models and archives alike.
