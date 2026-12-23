@@ -119,6 +119,8 @@ test('a subagent is a thing of its own, does its own steps, and goes a while aft
   start.tool!.output = 'All fine.';
   run.update(start);
   assert.deepEqual([thing(sub)!.state, thing(sub)!.attrs.state], ['ok', 'done']);
+  assert.equal(store.item(start.id)!.subagent?.state, 'done');
+  assert.ok(store.item(start.id)!.subagent!.endedAt! > 0);
   await wait(100);
   assert.equal(thing(sub), undefined);
   linger.subMs = 60_000;
@@ -130,17 +132,24 @@ test('one in the background works on after its call returned; the agent stays at
   const sub = subagentId(s.id, start.id), id = `agent:${s.id}`;
   Object.assign(start.tool!, { status: 'ok', output: 'Async agent launched successfully.' });
   run.update(start);
+  const kept = () => store.item(start.id)!.subagent?.state;
   assert.equal(thing(sub)!.state, 'running');
+  assert.deepEqual([store.item(start.id)!.tool!.status, kept()], ['ok', 'running'], 'the conversation knows that it works on');
   run.patch({ state: 'finished', step: 'done; waiting for a follow-up' });
   assert.deepEqual([thing(id)!.state, thing(id)!.attrs.state], ['running', 'finished']);
   activityOf(store).end(s.id, start.id, false);
   assert.deepEqual([thing(sub)!.state, thing(sub)!.attrs.state, thing(id)!.state], ['bad', 'failed', 'idle']);
+  assert.equal(kept(), 'failed');
+  run.update(start);
+  assert.equal(kept(), 'failed', 'a later save of the step does not forget it');
   // sent on: it is there again, with its name
   activityOf(store).start(s.id, start.id);
+  assert.equal(kept(), 'running');
   assert.deepEqual([thing(sub)!.state, thing(sub)!.name], ['running', 'Long build']);
   end();
   await wait(20);
   assert.equal(thing(sub)!.state, 'ok', 'it cannot outlive the session');
+  assert.equal(kept(), 'stopped', 'but it was cut off');
   await actions.call('agent.delete', { session: s.id }, { kind: 'owner' });
   assert.deepEqual([thing(sub), thing(id)], [undefined, undefined], 'it goes with the agent');
 });
@@ -163,6 +172,16 @@ test('who sent whom, and what goes on from what', async () => {
   assert.equal(thing(`agent:${next.session}`)!.attrs.continues, own.s.id);
   await actions.call('agent.delete', { session: own.s.id }, { kind: 'owner' });
   assert.deepEqual([rel('continues', `agent:${next.session}`), rel('dispatched', `agent:${child.session}`)], [[], []]);
+});
+
+test('a subagent that was at work when AtlasOS went down was cut off', () => {
+  const s: Session = { id: 's-cut', provider: 'claude', project: project.id, cwd: proj, state: 'finished', controllable: true, title: 'Cut', startedAt: 1, updatedAt: Date.now() };
+  store.saveSession(s);
+  const step = (id: string, state: 'running' | 'done'): Item => ({ id, session: s.id, turn: 1, ts: 1, type: 'tool', tool: { name: 'Agent', input: {}, status: 'ok' }, subagent: { state } });
+  store.saveItem(step('cut-1', 'running'));
+  store.saveItem(step('cut-2', 'done'));
+  store.emit('project.scanned');
+  assert.deepEqual([store.item('cut-1')!.subagent!.state, store.item('cut-2')!.subagent!.state], ['stopped', 'done']);
 });
 
 test('a run that comes back after a restart knows its edits', () => {

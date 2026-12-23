@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
-import type { Node } from './types.ts';
+import type { Node, World } from './types.ts';
+import { createAgents } from './agents.ts';
 import { Crew, lineOf, modeOf, wantOf } from './agents-model.ts';
 import { COOL, Heat, heatOf } from './agents-heat.ts';
 import { above, along, beside, highOf, shownOf } from './agents-kin.ts';
-import { edge, part, roomy, seats, share, visible } from './agents-place.ts';
+import { edge, part, placeOf, roomy, seats, share, visible } from './agents-place.ts';
 
 const agent = (id: string, x: Partial<Thing> = {}, attrs: Thing['attrs'] = {}): Thing =>
   ({ id: `agent:${id}`, kind: 'agent', name: id, parent: 'project:p', state: 'running', summary: '', source: 't', updatedAt: 1000, attrs: { provider: 'claude', startedAt: 1, ...attrs }, ...x });
@@ -188,4 +189,23 @@ test('a thread begins at the agent and ends at the subagent', () => {
     assert.deepEqual(along(10, 20, 300, 90, near, 0, { x: 0, y: 0 }), { x: 10, y: 20 });
     assert.deepEqual(along(10, 20, 300, 90, near, 1, { x: 0, y: 0 }), { x: 300, y: 90 });
   }
+});
+
+test('the place of a subagent is the folder of its file, unless its agent works in there as well', () => {
+  const root = node({ key: 'p', kind: 'project' }), a = node({ key: 'a', parent: root }), b = node({ key: 'b', parent: root });
+  const inB = node({ key: 'b/f', kind: 'file', parent: b }), top = node({ key: 'readme', kind: 'file', parent: root }), inA = node({ key: 'a/f', kind: 'file', parent: a });
+  assert.equal(placeOf(inB, a), b);
+  assert.equal(placeOf(top, a), top, 'the whole project would say too little');
+  assert.equal(placeOf(inA, a), inA);
+  assert.equal(placeOf(b, a), b);
+});
+
+test('the subagents a camera keeps in view are at work; one without a file of its own is at its agent', () => {
+  const layer = createAgents(), a = agent('a', {}, { file: '/p/a/x' });
+  const sub = (n: string, state: Thing['state'], file?: string): Thing => ({ ...agent(n), id: `subagent:${n}`, kind: 'subagent', parent: a.id, state, attrs: file ? { file } : {} });
+  const things = map(a, sub('1', 'running', '/p/b/y'), sub('2', 'ok', '/p/c/z'), sub('3', 'running'), sub('4', 'running', '/elsewhere'), { ...sub('5', 'running', '/p/b/y'), parent: 'agent:b' }, agent('b'));
+  const drive = node({ key: 'drive', kind: 'drive' });
+  const world = { around: (p: string) => [p.startsWith('/p/') ? node({ key: p, kind: 'file' }) : drive], nodeOf: () => null } as unknown as World;
+  layer.data(things, [], world);
+  assert.deepEqual(layer.helpers(a.id).map((h) => [h.id, h.at?.key]), [['subagent:1', '/p/b/y'], ['subagent:3', undefined], ['subagent:4', undefined]]);
 });

@@ -84,6 +84,45 @@ export function fitCam(r: Rect, area: Frame, o: FitOpts): Cam {
   return cam;
 }
 
+/** the box around some boxes */
+export function around(l: Rect[]): Rect {
+  const x = Math.min(...l.map((r) => r.x)), y = Math.min(...l.map((r) => r.y));
+  return { x, y, w: Math.max(...l.map((r) => r.x + r.w)) - x, h: Math.max(...l.map((r) => r.y + r.h)) - y };
+}
+
+/** a box lies within the area as this camera sees it, all of it */
+export function shows(c: Cam, r: Rect, area: Frame, o: { w: number; h: number }): boolean {
+  probe.set(c, o.w, o.h, (area.l + area.r) / 2, (area.t + area.b) / 2);
+  const tl = probe.at(r.x, r.y), tr = probe.at(r.x + r.w, r.y), bl = probe.at(r.x, r.y + r.h), br = probe.at(r.x + r.w, r.y + r.h);
+  return Math.min(tl.x, bl.x) >= area.l - 1 && Math.max(tr.x, br.x) <= area.r + 1 && tl.y >= area.t - 1 && bl.y <= area.b + 1;
+}
+
+/**
+ * The camera that shows the place of an agent together with those of its subagents. own: how the agent alone is framed; it
+ * stays that way as long as this shows all of them. The place of the agent keeps `least` px along its longer side: the
+ * subagents that would make it smaller are left out, the furthest first. box: what is framed; null: the agent alone.
+ */
+export function fitGroup(own: Cam, main: Rect, others: Rect[], area: Frame, o: FitOpts & { least: number }): { cam: Cam; box: Rect | null } {
+  const alone = { cam: own, box: null }, out = others.filter((r) => !shows(own, r, area, o));
+  if (!out.length) return alone;
+  const floor = Math.min(own.zoom, o.least / Math.max(1e-9, main.w, main.h));
+  const far = (r: Rect) => { const u = around([main, r]); return Math.max(u.w, u.h); };
+  let best: { cam: Cam; box: Rect } | null = null, box = around([main, ...others.filter((r) => !out.includes(r))]);
+  for (const r of out.sort((a, b) => far(a) - far(b))) {
+    const next = around([box, r]), cam = fitCam(next, area, { ...o, column: false });
+    if (cam.zoom >= floor) { box = next; best = { cam, box }; }
+  }
+  return best ?? alone;
+}
+
+/** how much two views differ, in px */
+export const apart = (a: Cam, b: Cam) => Math.hypot(a.x - b.x, a.y - b.y) * a.zoom + Math.abs(Math.log(a.zoom / b.zoom)) * 400;
+
+/** The camera may stay where it is: it shows the box that is to be framed, and hardly further away than it has to be.
+ *  Subagents go from place to place all the time, and the map must not breathe with every step. */
+export const keeps = (now: Cam, goal: { cam: Cam; box: Rect | null }, area: Frame, o: { w: number; h: number }): boolean =>
+  goal.box ? goal.cam.zoom < now.zoom * 1.35 && shows(now, goal.box, area, o) : apart(goal.cam, now) < 1.5;
+
 /** where a value may go: free up to the limits, then harder and harder, never further than `room` beyond them */
 export function rubber(v: number, lo: number, hi: number, room: number): number {
   if (v < lo) return lo - room * (1 - 1 / (1 + (lo - v) / room));

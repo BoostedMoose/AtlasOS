@@ -134,6 +134,8 @@ export interface PolicyDecision {
   reason: string;
   /** false: the owner's "for this session" does not cover it (an edit outside the project, or of a protected file) */
   session?: boolean;
+  /** what a yes "for this session" covers (project edits, work commands, reads outside, the network, one named tool); none: asked every time */
+  scopes?: string[];
   /** with a free hand: the one kind of action the question is about, so the owner can allow it for the rest of the run */
   action?: string;
 }
@@ -155,6 +157,8 @@ export interface Policy {
   freeHand?(input: { path: string; project?: string; provider: string; model?: string; session?: Session }): FreeOffer;
   /** the owner's standing choice for the agents Atlas starts: an Autonomous Loop where one is possible, instead of a question for each step */
   startsFree?(): boolean;
+  /** no standing choice: the owner is asked once per task of Atlas's how freely the agent works */
+  asksHow?(): boolean;
   decide(input: { session: Session; tool: ToolRequest; cwd: string; mandate?: Mandate }): PolicyDecision;
   zoneOf(path: string): Zone | 'outside';
   /** whether AtlasOS may write `.atlas/` in the project at this path (policy `projects.<p>.writeAtlas`); not implemented: yes */

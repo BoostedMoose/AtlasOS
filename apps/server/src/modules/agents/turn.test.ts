@@ -20,7 +20,7 @@ test('a text that ends with a question is one, with the options below it', () =>
 test('how a turn ended', () => {
   assert.deepEqual(turnEnd({ state: 'failed', step: 'ended with an error' }, [item('assistant', 'Hm?'), item('error', 'The subscription limit is reached.')]), { outcome: 'failed', reason: 'The subscription limit is reached.' });
   assert.deepEqual(turnEnd({ state: 'failed', step: 'exit code 1' }, []), { outcome: 'failed', reason: 'exit code 1' });
-  assert.deepEqual(turnEnd({ state: 'finished' }, [item('assistant', 'Drop it?'), item('result', 'Turn finished: 3 steps, 12s.')]), { outcome: 'question', text: 'Drop it?' });
+  assert.deepEqual(turnEnd({ state: 'finished' }, [item('assistant', 'Drop it?'), item('result', 'Task finished: 3 steps, 12s.')]), { outcome: 'question', text: 'Drop it?' });
   assert.deepEqual(turnEnd({ state: 'finished' }, [item('assistant', 'Which file?'), item('result', 'Done: the parser is fixed.')]), { outcome: 'done' });
   assert.deepEqual(turnEnd({ state: 'idle', step: 'waiting for the owner' }, [item('error', 'The local model is not available: stopped.')]), { outcome: 'stuck', reason: 'The local model is not available: stopped.' });
   assert.equal(turnEnd({ state: 'idle', step: 'waiting for the owner' }, [item('system', 'Paused after 60 steps. Send "continue" to let it go on.')])?.outcome, 'stuck');

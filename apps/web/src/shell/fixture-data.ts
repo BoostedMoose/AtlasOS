@@ -80,12 +80,18 @@ const U = 'lock-tests';
 fixtureItems.push(
   { ...it(U, 1, 23.9 * min, 'user', 'Write unit tests for the access lock, including the lockout after three wrong keys.'), from: 'core', prompt: '# Charter\nWork only inside the project. Ask before you upload to the arm.\n\n# Memory\nPrefers small commits.\n\n# Briefing\nstate: the lock handles open, close and reset.\n\n# Task\nWrite unit tests for the access lock, including the lockout after three wrong keys.' },
   it(U, 1, 23 * min, 'thinking', '**Finding the state machine**\n\nThe lockout counter sits in `lock.c`. I should let a subagent map every place that touches it, then write the tests against the public API only.'),
-  { ...it(U, 1, 22 * min, 'tool', undefined, { name: 'Task', input: { description: 'Find every use of the lockout counter' }, output: 'Three places: lock.c:88, :131, lock_store.c:40', status: 'ok' }), id: 'sub-1' },
+  { ...it(U, 1, 22 * min, 'tool', undefined, { name: 'Task', input: { description: 'Find every use of the lockout counter', subagent_type: 'Explore', prompt: 'Find every place in this project that reads or writes the lockout counter.\n\nName file and line, and say which of them reset it. Change nothing.' }, output: 'Three places: lock.c:88, :131, lock_store.c:40', status: 'ok' }), id: 'sub-1' },
   { ...it(U, 1, 21.8 * min, 'thinking', 'Grep first, then read around each hit.'), parentItem: 'sub-1' },
   { ...it(U, 1, 21.6 * min, 'tool', undefined, { name: 'Grep', input: { pattern: 'lock_attempts' }, output: 'src/lock/lock.c:88\nsrc/lock/lock.c:131\nsrc/store/lock_store.c:40', status: 'ok' }), parentItem: 'sub-1' },
   { ...it(U, 1, 21.2 * min, 'assistant', 'Three places touch the counter; only one of them resets it.'), parentItem: 'sub-1' },
+  { ...it(U, 1, 18 * min, 'tool', undefined, { name: 'Task', input: { description: 'Check the delay timer on the simulator', subagent_type: 'general-purpose', prompt: 'Run the simulator and measure how long the lock stays shut after three wrong keys.' }, output: 'The simulator is not installed.', status: 'error' }), id: 'sub-2' },
+  { ...it(U, 1, 17.6 * min, 'tool', undefined, { name: 'Bash', input: { command: 'make sim' }, output: 'make: *** No rule to make target sim', status: 'error' }), parentItem: 'sub-2' },
   { ...it(U, 1, 12 * min, 'user', 'Also cover the delay timer after a reset.'), from: 'owner' },
   it(U, 1, 11 * min, 'assistant', 'Understood. I add a case for the delay timer:\n\n```c\nassert(lock_state() == LOCK_DELAY);\n```'),
+  { ...it(U, 1, 3 * min, 'tool', undefined, { name: 'Task', input: { description: 'Review the new tests', subagent_type: 'general-purpose', prompt: 'Read the new tests for the access lock and name what they miss.' }, output: 'Async agent launched successfully.', status: 'ok' }), id: 'sub-3', subagent: { state: 'running' } },
+  { ...it(U, 1, 2.8 * min, 'assistant', 'I read the tests first and let a second agent look at the timer code.'), parentItem: 'sub-3' },
+  { ...it(U, 1, 2.5 * min, 'tool', undefined, { name: 'Task', input: { description: 'Read the timer code', subagent_type: 'Explore', prompt: 'How does the delay timer start and stop?' }, output: 'It starts in lock_fail() and stops in lock_tick().', status: 'ok' }), id: 'sub-4', parentItem: 'sub-3', subagent: { state: 'done', endedAt: NOW - 2 * min } },
+  { ...it(U, 1, 2.4 * min, 'tool', undefined, { name: 'Read', input: { file_path: 'src/lock/timer.c' }, output: '96 lines', status: 'ok' }), parentItem: 'sub-4' },
   it(U, 1, 1 * min, 'tool', undefined, { name: 'Read', input: { file_path: 'src/lock/lock.c' }, status: 'running', files: ['src/lock/lock.c'] }),
 );
 

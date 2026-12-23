@@ -10,10 +10,11 @@ import { DispatchForm } from '../ui/dispatch.tsx';
 import { Chevron, cx, go, Icon, openPanel } from '../ui/index.tsx';
 import { ProviderMark } from '../ui/marks.tsx';
 import { jumpToEnd } from '../ui/scroll.ts';
-import { useTalk } from '../ui/talk.ts';
+import { leaveTranscript, useTalk } from '../ui/talk.ts';
 import { closeArtifact, useTile } from '../artifact/store.ts';
 import { ArtifactTile } from '../artifact/Tile.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
+import { AtlasTab } from './AtlasTab.tsx';
 import { LAYERS, Mount, SIDEWAYS, useContextTabs, useLayer, useMedia, useVisualViewport } from './common.tsx';
 import { useCrew } from './crew.ts';
 import type { Mate } from './crew.ts';
@@ -27,6 +28,7 @@ import { byId, dockPanels, overlayPanels, railPanels } from './registry.ts';
 import { Sheet } from './Sheet.tsx';
 import type { SheetView, Snap } from './Sheet.tsx';
 import { Toasts } from './Toasts.tsx';
+import { TABS } from './tabs.ts';
 import { mainLimit, useVitals } from './TopBar.tsx';
 
 const TAB_ICONS = {
@@ -256,6 +258,7 @@ export function Phone() {
     if (menu) return useMapView.setState({ menu: null });
     if (layers) return setLayers(false);
     if (!key) return useTile.getState().asking ? useTile.setState({ asking: false }) : closeArtifact();
+    if (leaveTranscript()) return;
     if (key === 'chats' && talk) return useTalk.getState().show(null);
     if (isThing && snap !== 'peek') return onSnap('peek');
     close();
@@ -367,10 +370,7 @@ export function Phone() {
     setStop({ key: id, snap: 'full' });
     openPanel(id);
   };
-  const tabs: [string, string, string, number][] = [
-    ['map', 'Map', TAB_ICONS.map, 0], ['core', 'Atlas', core?.icon ?? '', 0], ['chats', 'Chats', byId('chats')?.icon ?? '', 0],
-    ['attention', 'Needs you', byId('attention')?.icon ?? '', needs], ['more', 'More', TAB_ICONS.more, 0],
-  ];
+  const tabs = TABS.map(([id, name]) => [id, name, id === 'map' || id === 'more' ? TAB_ICONS[id] : byId(id)?.icon ?? '', id === 'attention' ? needs : 0] as const);
 
   const row = crew.length > 0 && !tile && <div ref={chips} className="pchips" role="group" aria-label="Agents at work">{crew.map((m) => <Chip key={m.id} m={m} on={following === m.id || selected === m.id} />)}</div>;
 
@@ -392,7 +392,7 @@ export function Phone() {
         {core && !own && <div className="sheetin"><Mount panel={core} slot="sheet-input" /></div>}
         {own && !typing && <Others />}
         <nav className="ptabs" aria-label="Main">
-          {tabs.map(([id, name, icon, n]) => (
+          {tabs.map(([id, name, icon, n]) => (id === 'core' ? <AtlasTab key={id} name={name} on={on === id} onClick={() => tab(id)} /> :
             <button key={id} type="button" className={cx(on === id && 'on')} aria-current={on === id ? 'page' : undefined} onClick={() => tab(id)}>
               <span><Icon d={icon} size={22} />{n > 0 && <i>{n > 99 ? '99+' : n}</i>}</span>{name}
             </button>

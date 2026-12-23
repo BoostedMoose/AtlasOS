@@ -81,7 +81,7 @@ function KeepCard() {
 
 export function StoragePage() {
   return (
-    <Page title="Storage" intro="What AtlasOS keeps on this computer. Old runs lose their steps by themselves; you can delete a single run or chat in Chats.">
+    <Page title="Storage" intro="What AtlasOS keeps on this computer. Old runs lose their steps by themselves; you can delete a single run or chat in History.">
       <UsageCard />
       <KeepCard />
     </Page>

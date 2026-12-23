@@ -58,7 +58,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const [effort, setEffort] = useState('');
   const [think, setThink] = useState<boolean | null>(null);
   /** how far the agent goes on its own */
-  const [how, setHow] = useState<'steps' | 'free' | 'mandate'>('steps');
+  const [how, setHow] = useState<'steps' | 'free' | 'mandate'>('free');
   const mandate = how === 'mandate';
   const [branch, setBranch] = useState('');
   const [milestone, setMilestone] = useState('');
@@ -116,7 +116,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     taken.drop();
     // the form may be gone by now, or the next task begun in it
     if (useTalk.getState().drafts[draft] === task) setTask('');
-    setHow('steps');
+    setHow('free');
     if (compact) setOpen(false);
     onDone?.();
     if (r?.session) {

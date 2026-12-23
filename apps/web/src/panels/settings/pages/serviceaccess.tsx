@@ -281,8 +281,8 @@ function TalksCard() {
   const talks = useAtlas((s) => s.serviceTalks);
   const list = Object.values(talks).sort((a, b) => b.updatedAt - a.updatedAt);
   return (
-    <Card title="What services asked" anchor="connections.talks" right={list.length > 0 && <Link onClick={() => { useTalk.setState({ filter: 'services' }); openConversation({ kind: 'service', id: list[0].id }); }}>All in Chats ›</Link>}>
-      <p className="m-0 text-[12.5px] leading-snug text-muted">You can read along in Chats under “Services” and stop an answer there. Atlas does not know about them when it talks to you, and services never see your conversations. The newest 300 are kept.</p>
+    <Card title="What services asked" anchor="connections.talks" right={list.length > 0 && <Link onClick={() => { useTalk.setState({ filter: 'services' }); openConversation({ kind: 'service', id: list[0].id }); }}>All in History ›</Link>}>
+      <p className="m-0 text-[12.5px] leading-snug text-muted">You can read along in History under “Services” and stop an answer there. Atlas does not know about them when it talks to you, and services never see your conversations. The newest 300 are kept.</p>
       {!list.length && <p className="m-0 text-[13px] text-muted">Nothing yet.</p>}
       <div className="flex flex-col gap-1.5">
         {list.slice(0, 5).map((t) => (

@@ -45,7 +45,7 @@ const hasCommand = (v: Json | undefined) => !!v && typeof v === 'object' && !Arr
 /** `items`: the steps of the turn that ended. `note`: why it failed, or what it asks. */
 export function agentReport(s: Session, items: Item[], end: { outcome: Outcome; ms: number; note?: string }, o: { de: boolean; project?: string; copy?: boolean }): AgentReport {
   const own = items.filter((i) => !i.parentItem);
-  const said = own.findLast((i) => (i.type === 'assistant' || i.type === 'result') && i.text?.trim() && !/^Turn finished: \d+ steps/.test(i.text))?.text?.trim() ?? '';
+  const said = own.findLast((i) => (i.type === 'assistant' || i.type === 'result') && i.text?.trim() && !/^(Task|Turn) finished: \d+ steps/.test(i.text))?.text?.trim() ?? '';
   const task = own.find((i) => i.type === 'user')?.text?.trim() || s.task || s.title;
   const files = new Set<string>();
   let commands = 0, failed = 0, refused = 0;

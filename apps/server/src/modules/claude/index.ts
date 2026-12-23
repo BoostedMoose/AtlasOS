@@ -33,7 +33,7 @@ export default defineModule({
       used: (model, count) => ctx.use('usage')?.add({ provider: 'claude', model, purpose: 'agent', ...count }),
       subagent: (session, item, state) => {
         if (state === 'running') activityOf(ctx.store).start(session, item);
-        else activityOf(ctx.store).end(session, item, state === 'done');
+        else activityOf(ctx.store).end(session, item, state !== 'failed', state === 'stopped');
       },
     });
     const observer = new Observer(ctx, join(claudeHome(), 'projects'), own);

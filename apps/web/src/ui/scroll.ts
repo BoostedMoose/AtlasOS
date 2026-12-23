@@ -127,11 +127,20 @@ export function useStickToEnd(growth: unknown, startAtEnd = true, name?: string)
     if (box) { box.scrollTop = box.scrollHeight; delete box.dataset.unseen; }
     setAway(false);
   }, [node]);
+  /** Back to a place the reader had left; it stays there until they are at the end again. */
+  const to = useCallback((top: number) => {
+    stick.current = false;
+    const box = scrollParent(node);
+    if (box) box.scrollTop = top;
+    look.current();
+  }, [node]);
+  /** Where the reader is; undefined while they follow the end. */
+  const place = useCallback(() => (stick.current ? undefined : scrollParent(node)?.scrollTop), [node]);
   useEffect(() => {
     if (!name) return;
     const set = named.get(name) ?? new Set();
     named.set(name, set.add(jump));
     return () => { set.delete(jump); };
   }, [name, jump]);
-  return { end, away, jump };
+  return { end, away, jump, to, place };
 }

@@ -11,6 +11,7 @@ import { attr, Btn, Chevron, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fm
 import { PROVIDER_NAMES, ProviderMark } from '../ui/marks.tsx';
 import { lastAsked, openRun, promptsOf, shortModel } from '../ui/talk.ts';
 import { stateOf } from '../ui/things.tsx';
+import { SubagentsToggle } from './common.tsx';
 import { useCrew } from './crew.ts';
 import { follow, useMapView } from './mapview.ts';
 import { folderOf, pinAt, readable, togglePin, useCan } from './nav.ts';
@@ -94,6 +95,7 @@ export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: strin
     acts = [
       session && <Btn key="open" kind="pri" onClick={() => (t.kind === 'agent' ? onOpen() : openRun(session.id))}>Conversation</Btn>,
       mate && <Btn key="follow" className={cx(following && 'on')} aria-pressed={following} onClick={() => follow(following ? null : id)}>{following ? 'Following' : 'Follow'}</Btn>,
+      mate && following && t.kind === 'agent' && <SubagentsToggle key="subs" />,
       project && <Btn key="project" onClick={() => go(project.id)}>To {project.name}</Btn>,
     ];
   } else if (t.kind === 'app') {

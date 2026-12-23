@@ -162,6 +162,12 @@ export function thread(ctx: Ctx, ax: number, ay: number, bx: number, by: number,
 }
 const at = { x: 0, y: 0 };
 
+/** the way of the subagents that circle their agent */
+export function orbit(ctx: Ctx, x: number, y: number, rad: number, rgb: string, a: number) {
+  if (a < 0.02) return;
+  ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU); ctx.lineWidth = 1; ctx.strokeStyle = rgba(rgb, 0.24 * a); ctx.stroke();
+}
+
 /** Atlas: a calm white orb; it breathes while it answers */
 export function orb(ctx: Ctx, x: number, y: number, r: number, k: Look, t: number, still: boolean) {
   if (k.a < 0.02) return;

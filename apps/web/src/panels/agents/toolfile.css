@@ -15,20 +15,33 @@
 .step .mt .fchip:hover { color: var(--tealT); text-decoration: underline; }
 .step .atts { margin-top: 5px; }
 
-/* subagents: the head of a folded one, the list of a run, one on its own */
-.subag .rhw { display: flex; align-items: center; min-width: 0; }
-.subag .rhw > .rh { flex: 1; min-width: 0; }
-.subag .rh .rk { font: 11px var(--mono); color: var(--mu); white-space: nowrap; }
-.subag .ro { font: 11px var(--mono); color: var(--tealT); padding: 0 6px; flex: none; min-height: 26px; }
-.subag .ro:hover { text-decoration: underline; }
-.subs { margin-top: 10px; border: 1px solid var(--l1); border-radius: 12px; background: var(--g1); }
-.subs > .rh { border-radius: 12px; padding: 0 10px; }
-.subs ul { list-style: none; margin: 0; padding: 0 4px 4px; }
-.subs li button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left; padding: 4px 6px; border-radius: 8px; font-size: 12px; color: var(--tx2); }
-.subs li button:hover, .subs li button[aria-current=true] { background: var(--c2); color: var(--tx); }
-.subs .sn { font-weight: 600; white-space: nowrap; }
-.subs .sd { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.subs .sf { font: 11px var(--mono); color: var(--mu); white-space: nowrap; flex: none; }
+/* subagents: the head of a folded one, the line of all of them, the transcript of one */
+.subag .rh .rk { font: 11px var(--mono); color: var(--mu); white-space: nowrap; flex: 0 .1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.subag .rh .rl { flex: 1 1 0; }
+/* where it is narrow, the kind gives way before the state */
+.subag .rh .rn { flex: 0 50 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
+.substrip { position: sticky; top: 0; z-index: 2; flex: none; display: flex; align-items: center; min-width: 0; margin: 10px -16px 0; padding: 0 16px; min-height: 36px; background: var(--c1); border-bottom: 1px solid var(--l1); }
+.convcol > .substrip { margin: -14px -20px 4px; padding: 0 20px; }
+.substrip .sline { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.substrip .sline::-webkit-scrollbar { display: none; }
+.substrip .scap { flex: none; font-size: 12px; color: var(--mu); white-space: nowrap; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.substrip button { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 8px; font-size: 12px; color: var(--tx2); white-space: nowrap; }
+.substrip button:hover, .substrip .schip[aria-current] { background: var(--c2); color: var(--tx); }
+.substrip button:focus-visible { outline-offset: -2px; }
+.substrip .sback { color: var(--tealT); margin-left: -9px; margin-right: 4px; }
+.substrip .schip .n { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.dot.live { animation: pulse 1.4s ease-in-out infinite; }
+.phone .subag .rh .rl { display: none; }
+.phone .substrip { min-height: 44px; }
+.phone .substrip button { height: 40px; }
+.subtask { margin: 0 0 10px; }
+.subtask .g { font-size: 13px; font-weight: 400; }
 .subhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--l1); border-radius: 10px; background: var(--g1); font-size: 12.5px; min-width: 0; }
 .subhead .sd { color: var(--tx2); min-width: 0; overflow-wrap: anywhere; }
 .subhead .sf { font: 11px var(--mono); color: var(--mu); margin-left: auto; white-space: nowrap; }
+.subhead b { min-width: 0; overflow-wrap: anywhere; }
+@container chats (max-width: 719px) { .convcol > .substrip { margin: -12px -14px 4px; padding: 0 14px; } }
+.psheet.details .convcol > .substrip { margin-top: -6px; }
+.step .mt .tscript { margin-left: 6px; }
+/* in the side area the head of the panel stays in view, too (a .ph, whose height is set there) */
+.side .ctxhead ~ .cx > .substrip { top: 40px; }

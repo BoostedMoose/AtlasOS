@@ -70,6 +70,9 @@
 .morecrew .popw { padding: 6px; width: 290px; }
 .morecrew .mate { flex: none; width: 100%; border-color: transparent; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .morecrew .mate:hover { background: var(--c2); }
+.crew > .btn { flex: none; width: 92px; height: 42px; min-height: 0; border-radius: 11px; border-color: var(--l1); background: var(--glass); color: var(--tx2); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.crew > .btn:hover { border-color: var(--l2); color: var(--tx); }
+.crew > .btn.on { border-color: var(--tealL); color: var(--tealT); background: color-mix(in srgb, var(--color-teal) 12%, var(--color-card)); }
 @keyframes breathe { 50% { fill: rgba(var(--rgb), .75); } }
 
 /* what waits for the owner */

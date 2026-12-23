@@ -1,5 +1,6 @@
 // Path helpers shared by the policy and the classifier. Windows paths compare case-insensitively.
 import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 export const WIN = process.platform === 'win32';
@@ -67,6 +68,9 @@ export function within(root: string, p: string): boolean {
 /** Git Bash writes C:\x as /c/x; turn that back into a Windows path. */
 export function fromMsys(p: string): string {
   if (!WIN) return p;
+  // Git Bash keeps /tmp in the user's temporary folder
+  const t = /^\/tmp(\/.*)?$/.exec(p);
+  if (t) return join(tmpdir(), (t[1] ?? '').replace(/\//g, '\\'));
   const m = /^\/([a-zA-Z])(\/.*)?$/.exec(p);
   return m ? `${m[1].toUpperCase()}:${(m[2] ?? '/').replace(/\//g, '\\')}` : p;
 }

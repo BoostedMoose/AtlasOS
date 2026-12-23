@@ -8,7 +8,7 @@ import { Button, Card, Choice, cx, Field, Note, SaveText, Select, Switch, TextIn
 
 export type Policy = Record<string, unknown>;
 type Entry = { zone?: string; writeAtlas?: boolean; freeHand?: FreeRules & { offer?: boolean } };
-type FreePolicy = FreeRules & { providers?: Record<string, boolean | string[]>; self?: 'copy' | 'folder'; byAtlas?: 'steps' | 'free' };
+type FreePolicy = FreeRules & { providers?: Record<string, boolean | string[]>; self?: 'copy' | 'folder'; byAtlas?: 'ask' | 'steps' | 'free' };
 
 /** Change the policy as it is on the server now, so that nothing saved elsewhere meanwhile is lost. */
 export async function changePolicy(change: (policy: Policy) => void) {
@@ -82,7 +82,8 @@ export function FreeHandCard({ policy, canSet, onSaved }: { policy: Policy; canS
         to these rules or to Git’s configuration.
       </p>
       <Field label="Agents Atlas starts">
-        <Choice value={free.byAtlas ?? 'steps'} onChange={(v) => { if (!busy) void saving.run(async () => { await changePolicy((p) => { ((p.freeHand ??= {}) as FreePolicy).byAtlas = v; }); onSaved(); }); }} options={[
+        <Choice value={free.byAtlas ?? 'ask'} onChange={(v) => { if (!busy) void saving.run(async () => { await changePolicy((p) => { ((p.freeHand ??= {}) as FreePolicy).byAtlas = v; }); onSaved(); }); }} options={[
+          { value: 'ask', label: 'Ask me once per task', help: 'When Atlas starts an agent or hands one a new task, you choose once: Autonomous Loop or a question for each step. After that the agent works in its project without further questions about ordinary work.' },
           { value: 'steps', label: 'Ask me for each step', help: 'You can still choose the Autonomous Loop when Atlas asks to start one, or later from any of its questions.' },
           { value: 'free', label: 'Autonomous Loop', help: 'They work without asking for each step, with the rules below. Where no loop is possible, they ask. Whether Atlas may start agents without asking you is set under Atlas → When Atlas asks first.' },
         ]} />

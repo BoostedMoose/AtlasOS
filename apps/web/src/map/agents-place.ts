@@ -40,6 +40,14 @@ export function drawnFor(n: Node, frame: number): Node {
 /** boxes that say nothing about where somebody works */
 export const vague = (n: Node) => n.kind === 'world' || n.kind === 'machine' || n.kind === 'drive';
 
+/** The place a subagent works in, to be framed with that of its agent (main): the folder of its file. A folder that holds
+ *  the agent's place as well says too little about where the subagent is; then it is the file. */
+export function placeOf(at: Node, main: Node): Node {
+  if (at.kind !== 'file' || !at.parent) return at;
+  for (let c: Node | null = main; c; c = c.parent) if (c === at.parent) return at;
+  return at.parent;
+}
+
 /** the smallest box around that is large enough on the screen for a token to rest on */
 export function roomy(n: Node, w: number, h: number): Node {
   while ((n.pw < w || n.ph < h) && n.parent && !vague(n.parent)) n = n.parent;

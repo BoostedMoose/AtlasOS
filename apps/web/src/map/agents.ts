@@ -7,16 +7,19 @@ import { clipBelow, heightOf, hiddenAt, surfaceOf, type Quad } from './view.ts';
 import { Crew, lineOf, rank, type Mate } from './agents-model.ts';
 import { COOL, Heat, type Spot } from './agents-heat.ts';
 import { ALL, FEW, above, along, beside, highOf, NAMED, shownOf, slotsOf, SMALL, tailW, type Kin } from './agents-kin.ts';
+import { angleOf, elder, leaves, placeAt, rimOf, ringsOf, settled, TURN, turnTo, type Ring } from './agents-orbit.ts';
 import { beginAt, docked, drawnFor, edge, ground, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
 import * as D from './agents-draw.ts';
 import { base, norm } from './paths.ts';
 import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth } from './theme.ts';
 
 export interface AgentsLayer extends MapLayer {
-  /** where an agent, a subagent or Atlas is on the screen now; null: not there */
+  /** where an agent, a subagent or Atlas is on the screen now; one that circles its agent: the ring. null: not there */
   anchor(id: string): { x: number; y: number; r: number } | null;
   /** the box of the world an agent works in now, for the camera that follows it; null: nowhere */
   home(id: string): Node | null;
+  /** the subagents of an agent that are at work, and the boxes they work in now; at null: it has no place, it circles its agent */
+  helpers(id: string): { id: string; at: Node | null }[];
 }
 
 /** events older than this are history: they leave heat, but nothing moves for them */
@@ -34,15 +37,15 @@ interface Body {
   /** where it wants to be, on the screen */
   tx: number; ty: number;
   put: boolean;
-  /** the file it is at; follows m.file, one flight at a time */
+  /** the file it is at; follows m.file, one flight at a time. null: at none, a subagent then is with its agent */
   aim: string | null;
   aimed: number;
   host: Node | null;
   /** the box it was at in the last frame, and where that box had its lower left corner */
   on: string | null; hx: number; hy: number;
-  /** seat: at a box; pack: merged with others; out: at a place out of sight; kin: beside its agent; home: done, on its
-   *  way back to its agent; none: nowhere */
-  as: 'seat' | 'pack' | 'out' | 'kin' | 'home' | 'none';
+  /** seat: at a box; pack: merged with others; out: at a place out of sight; kin: beside its agent; orbit: at work without
+   *  a place, it circles its agent; home: done, on its way back to its agent; none: nowhere */
+  as: 'seat' | 'pack' | 'out' | 'kin' | 'orbit' | 'home' | 'none';
   was: Body['as'];
   fly: { x: number; y: number; t0: number; dur: number; bend: number } | null;
   /** radius and opacity, on their way to rw and aw */
@@ -55,7 +58,13 @@ interface Body {
   verb: Verb | null; line: string;
   look: D.Look;
   /** an agent: its subagents without a place of their own, how they stand, when one of the family was looked at last */
-  kids: Body[]; way: Kin; /** none of them found room in the last frame */ folded: boolean; /** how many are shown one by one; a last place counts the rest */ few: number; tailFrom: number; hotAt: number; plus: { x: number; y: number; n: number } | null;
+  kids: Body[]; way: Kin; /** none of them found room in the last frame */ folded: boolean; /** how many are shown one by one; a last place counts the rest */ few: number; tailFrom: number; hotAt: number; plus: { x: number; y: number; r: number; of: Body[] }[];
+  /** an agent: those that circle it, the oldest first; the rings, how far they reach, and how far its pill makes room for
+   *  them just now; how far they have turned; who is on each ring and how far that one is turned to suit them; how many
+   *  subagents are at work, wherever they are; how much of it can be seen */
+  crowd: Body[]; rings: Ring[]; rim: number; clear: number; turn: number; who: string[]; base: number[]; team: number; shade: number;
+  /** one that circles: where it is on the ring, the last frame it was there, how far it went since the one before */
+  ang: number; rad: number; rode: number; dx: number; dy: number;
   /** a subagent: where it stands beside its agent, when it was done, what it was before */
   ox: number; oy: number; done: number | null; mode: Mate['mode'];
   /** Atlas: its own place is out of sight, it waits at the edge of the view */
@@ -88,12 +97,16 @@ export function createAgents(): AgentsLayer {
   /** agents that have a line to Atlas */
   const sent = new Set<string>();
 
+  /** the file somebody stands at; a subagent does not stay there when it has nothing to do there any more */
+  const standsAt = (m: Mate) => (m.kind === 'sub' ? placeAt(m, crew.age(m.fileAt)) : m.file);
+
   function body(m: Mate): Body {
     return {
-      id: m.id, m, gx: 0, gy: 0, gu: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: m.file, aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
+      id: m.id, m, gx: 0, gy: 0, gu: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: standsAt(m), aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
       r: 0, a: 0, rw: 0, aw: 0, phase: (hashStr(m.id) % 997) / 997, level: 0, wide: 0, pill: null, side: 1, turned: -9, room: 0, free: 0, left: null,
       verb: null, line: '', look: { provider: m.provider, rgb: m.rgb, mode: m.mode, verb: null, a: 0, hot: false, phase: 0 },
-      kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: null, ox: 0, oy: 0, done: null, mode: m.mode, dock: false,
+      kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: [], ox: 0, oy: 0, done: null, mode: m.mode, dock: false,
+      crowd: [], rings: [], rim: 0, clear: 0, turn: 0, who: [], base: [], team: 0, shade: 1, ang: 0, rad: 0, rode: -1, dx: 0, dy: 0,
     };
   }
 
@@ -165,6 +178,7 @@ export function createAgents(): AgentsLayer {
     label(s, true);
     speak(s);
     family(s);
+    circle(s);
     move(s);
     point(s);
     label(s, false);
@@ -179,6 +193,7 @@ export function createAgents(): AgentsLayer {
     for (const kind of ['agent', 'sub'] as const) for (const b of list) {
       const m = b.m;
       if ((m.kind === 'sub') !== (kind === 'sub')) continue;
+      b.crowd.length = 0; b.rings.length = 0; b.team = 0; b.rim = 0; b.shade = 1;
       if (b.left !== null) { b.aw = 0; continue; }
       if (m.kind === 'core') { atlas(s, b, tok, now); continue; }
       const resting = m.mode === 'done' ? smooth(clamp((now - m.since - REST) / 6000, 0, 1)) : 0;
@@ -186,7 +201,10 @@ export function createAgents(): AgentsLayer {
       b.aw = 1 - 0.6 * resting;
       b.kids.length = 0;
       // one flight at a time: a new goal waits until the last one was reached and looked at
-      if (m.file !== b.aim && !b.fly && (s.t - b.aimed > 0.45 || !b.put)) { b.aim = m.file; b.aimed = s.t; takeOff(s, b); }
+      // one that ends on its way around does not go back to its file for that
+      const to = m.mode === 'done' && (b.as === 'orbit' || b.as === 'home') ? b.aim : standsAt(m);
+      if (to !== b.aim && !b.fly && (s.t - b.aimed > 0.45 || !b.put || s.reduced)) { b.aim = to; b.aimed = s.t; if (to === null && m.kind === 'sub') turnBack(s, b); else takeOff(s, b); }
+      else if (to !== b.aim && !b.fly) s.busy();
       if (m.kind === 'sub') {
         const p = bodies.get(m.parent ?? '');
         if (!p || p.as === 'none') { b.as = 'none'; b.aw = 0; continue; }
@@ -198,10 +216,14 @@ export function createAgents(): AgentsLayer {
           if (s.t - b.done > 1.2) { b.as = 'home'; b.host = p.host; continue; }
           s.busy();
         }
+        const runs = m.mode === 'working' || m.mode === 'waiting';
+        if (runs) p.team++;
         const at = b.aim && b.aim !== p.aim ? whereabouts(s, m, b.aim) : null;
         const host = at?.drawn ? roomy(at.drawn, tok * 1.1, tok * 0.8) : null;
         if (host && host !== p.host) { b.host = host; b.as = 'seat'; join(groups, s, host, at!.drawn!, b, tok); }
         else if (at && !at.drawn && p.as === 'seat') { const q = middle(s, at.fine); b.host = at.fine; b.as = 'out'; b.tx = q.x; b.ty = q.y; }
+        // one that ends on its way around shows it there
+        else if (runs || (m.mode === 'done' && b.as === 'orbit')) { b.host = p.host; b.as = 'orbit'; p.crowd.push(b); }
         else { b.host = p.host; b.as = 'kin'; p.kids.push(b); }
         continue;
       }
@@ -212,6 +234,12 @@ export function createAgents(): AgentsLayer {
       b.host = host; b.as = 'seat';
       join(groups, s, host, at.drawn, b, tok);
     }
+    const one = rimOf(ringsOf(1, sub, tok / 2), sub);
+    for (const p of list) if (p.crowd.length) {
+      p.crowd.sort((a, b) => elder(a.m, b.m));
+      p.rings = ringsOf(p.crowd.length, sub, tok / 2);
+      if (p.as === 'seat') p.rim = rimOf(p.rings, sub);
+    }
     packs = [];
     const stand: { x: number; y: number; r: number; group: string; of: Body | Pack }[] = [];
     for (const [key, g] of groups) {
@@ -221,24 +249,36 @@ export function createAgents(): AgentsLayer {
       if (way === 'pack') {
         const [p] = seats('pack', 1, g.vis, tok), all = g.of.filter((b) => b.m.kind === 'agent');
         const pack: Pack = { key, node: g.node, x: p.x, y: p.y, r: tok * 0.56, of: all.length ? all : g.of, tag: '', tw: 0 };
-        for (const b of g.of) { b.as = 'pack'; b.aw = 0; }
+        for (const b of g.of) { b.as = 'pack'; b.aw = 0; b.rim = 0; }
         packs.push(pack);
         stand.push({ x: p.x, y: p.y, r: pack.r + 3, group: key, of: pack });
         continue;
       }
       // what is left over the tokens goes to their subagents
-      const wide = g.vis.r - g.vis.l;
       let high = g.vis.b - g.vis.t - 20 - g.of.length * (tok + 6);
+      // Agents with subagents at work stand further in, for the ring to lie on their box. The room is kept while one is
+      // away at a file: the agent does not move with every one that comes and goes.
+      const rims = g.of.map((b) => (b.team ? Math.max(b.rim, one) : 0)), off = Math.max(...rims) - tok / 2;
+      if (off > 0) {
+        // in a box too narrow for the ring its agent stands in the middle
+        const up = clamp(high, 0, off), spare = g.vis.r - g.vis.l - tok - 10;
+        g.vis = { ...g.vis, l: g.vis.l + clamp(Math.max(spare - off, spare / 2), 0, off), b: g.vis.b - up };
+        high -= up;
+      }
+      const wide = g.vis.r - g.vis.l;
       const over = g.of.map((b, i) => {
+        // a ring needs room towards the one above, whose pill is as high as 2 × 17
+        const gap = way === 'list' && i > 0 && (rims[i] || rims[i - 1]) ? clamp((rims[i] || 17) + (rims[i - 1] || 17) + 2 - tok - 6, 0, Math.max(0, high)) : 0;
+        high -= gap;
         const n = Math.min(b.kids.length, FEW);
-        if (!n) return 0;
+        if (!n) return gap;
         const kin = way === 'list' ? above(n, high, wide, sub, b.way) : null;
         b.way = kin ?? (way === 'list' || i === 0 ? 'tail' : 'fold');
         const all = b.kids.length;
         b.few = kin === 'tree' && wide < SMALL && all > NAMED ? NAMED : shownOf(all, kin === 'fan' ? slotsOf(wide, sub) : FEW);
         const h = highOf(b.way, places(b), sub);
         high -= h;
-        return h;
+        return gap + h;
       });
       const at = seats(way, g.of.length, g.vis, tok, over);
       g.of.forEach((b, i) => { b.room = way !== 'list' && i > 0 ? 0 : g.vis.r - at[i].x; stand.push({ x: at[i].x, y: at[i].y, r: b.rw + 3, group: key, of: b }); });
@@ -247,11 +287,12 @@ export function createAgents(): AgentsLayer {
     if (ways.size > 400) for (const k of ways.keys()) if (!groups.has(k)) ways.delete(k);
     part(stand);
     // who works below what has risen is out of sight; who works beside it stands in the dark with its box
-    for (const b of list) if (b.host && !b.dock && (b.as === 'seat' || b.as === 'pack') && b.aw > 0) b.aw *= (0.6 + 0.4 * b.host.lit) * (1 - hiddenAt(s.covers, b.host, b.tx, b.ty));
+    for (const b of list) if (b.host && !b.dock && (b.as === 'seat' || b.as === 'pack') && b.aw > 0) { b.shade = (0.6 + 0.4 * b.host.lit) * (1 - hiddenAt(s.covers, b.host, b.tx, b.ty)); b.aw *= b.shade; }
     for (const p of stand) if ('m' in p.of) { p.of.tx = p.x; p.of.ty = p.y; } else {
       p.of.x = p.x; p.of.y = p.y;
       for (const b of p.of.of) { b.tx = p.x; b.ty = p.y; }
     }
+    for (const b of list) b.clear = first ? b.rim : near(s, b.clear, b.rim, Math.min(s.dt, 0.1), 0.5);
   }
   function stands(s: Stage, n: Node): Vis | null {
     const q = seen(s, n) && s.view.quad(surfaceOf(n), heightOf(n, s.frame));
@@ -302,6 +343,12 @@ export function createAgents(): AgentsLayer {
     if (!host || host === old || (b.as === 'out' && !at?.drawn)) return;
     launch(s, b, b.x, b.y, middle(s, host));
   }
+  /** a subagent has nothing to do at its file any more: it flies back to its agent */
+  function turnBack(s: Stage, b: Body) {
+    const p = bodies.get(b.m.parent ?? '');
+    if (!b.put || s.reduced || !p?.put || p.as === 'none' || (b.as !== 'seat' && b.as !== 'pack' && !(b.as === 'out' && p.as === 'seat'))) return;
+    launch(s, b, b.x, b.y, p);
+  }
   function launch(s: Stage, b: Body, x: number, y: number, to: Pt) {
     // from far outside it comes in over the edge
     const a = s.area, fx = clamp(x, a.l - 60, a.r + 60), fy = clamp(y, a.t - 60, a.b + 60);
@@ -330,9 +377,9 @@ export function createAgents(): AgentsLayer {
         continue;
       }
       if (b.as === 'none') { b.put = false; b.a = 0; continue; }
-      const p = b.as === 'kin' || b.as === 'home' ? bodies.get(b.m.parent!)! : null;
+      const p = b.as === 'kin' || b.as === 'orbit' || b.as === 'home' ? bodies.get(b.m.parent!)! : null;
       if (p) {
-        b.tx = p.x + (b.as === 'kin' ? b.ox : 0); b.ty = p.y + (b.as === 'kin' ? b.oy : 0);
+        b.tx = p.x + (b.as === 'home' ? 0 : b.ox); b.ty = p.y + (b.as === 'home' ? 0 : b.oy);
         if (b.as === 'home') {
           if (!b.put) { b.a = 0; continue; }
           if (b.was !== 'home' && !s.reduced) launch(s, b, b.x, b.y, p);
@@ -353,6 +400,8 @@ export function createAgents(): AgentsLayer {
         if (h && h.key === b.on) { b.gx += h.live.x - b.hx; b.gy += h.live.y + h.live.h - b.hy; b.gu = heightOf(h, s.frame); }
         const q = s.view.at(b.gx, b.gy, b.gu);
         b.x = q.x; b.y = q.y;
+        // it goes along with the ring: only what else moves it is caught up with, so a turning ring asks for no more frames
+        if (b.as === 'orbit') { b.x += b.dx; b.y += b.dy; }
       }
       b.on = b.host?.key ?? null;
       if (b.host) { b.hx = b.host.live.x; b.hy = b.host.live.y + b.host.live.h; }
@@ -399,11 +448,12 @@ export function createAgents(): AgentsLayer {
     return ok;
   }
   function speak(s: Stage) {
-    // the tokens themselves come first, then the pills by urgency
+    // the tokens themselves come first, then the pills by urgency; a ring takes all of its room, wherever its tokens are
+    for (const b of list) if (b.rim && b.left === null) { const k = { x: b.tx - b.rim, y: b.ty - b.rim, w: b.rim * 2, h: b.rim * 2 }; s.claim(k); taken.push(k); }
     for (const b of list) if (b.as === 'seat' && b.left === null) { const k = { x: b.tx - b.rw - 2, y: b.ty - b.rw - 2, w: b.rw * 2 + 4, h: b.rw * 2 + 4 }; s.claim(k); taken.push(k); }
     for (const p of list) if (p.as === 'seat' && p.kids.length && (p.way === 'tree' || p.way === 'fan')) {
       const r = p.kids[0].rw;
-      for (const o of beside(p.way, places(p), r, p.way === 'tree' ? Math.max(p.rw, 15) : p.rw)) { const k = { x: p.tx + o.x - r - 2, y: p.ty + o.y - r - 2, w: r * 2 + 4, h: r * 2 + 4 }; s.claim(k); taken.push(k); }
+      for (const o of beside(p.way, places(p), r, stemOf(p, p.way))) { const k = { x: p.tx + o.x - r - 2, y: p.ty + o.y - r - 2, w: r * 2 + 4, h: r * 2 + 4 }; s.claim(k); taken.push(k); }
     }
     for (const p of packs) {
       const k = { x: p.x - p.r - 3, y: p.y - p.r - 3, w: p.r * 2 + 6, h: p.r * 2 + 6 };
@@ -413,28 +463,28 @@ export function createAgents(): AgentsLayer {
     }
     for (let turn = 0; turn < 2; turn++) for (const b of list) {
       const hot = looked(s, b);
-      if (hot !== (turn === 0) || b.as === 'kin') continue;
+      if (hot !== (turn === 0) || b.as === 'kin' || b.as === 'orbit') continue;
       let level: 0 | 1 | 2 = 0, max = 0;
       if (b.as === 'seat' && b.left === null) {
         const small = b.m.kind === 'sub', idle = b.m.mode === 'idle', full = !idle && (b.m.kind === 'agent' || b.m.mode !== 'done');
         // beyond the edge of its box it would seem to belong to the neighbour
-        const wide = s.phone ? clamp(b.room - 2, 116, 200) : clamp(b.room + 60, 150, small ? 220 : 250), narrow = clamp(b.room - 4, 104, wide);
+        const ring = b.rim ? b.rim - b.rw : 0, wide = (s.phone ? clamp(b.room - 2, 116, 200) : clamp(b.room + 60, 150, small ? 220 : 250)) + ring, narrow = clamp(b.room - 4, 104, wide);
         // on the phone the line of subagents stays in the box too: then the name has to do
         const tail = s.phone && b.way === 'tail' && b.kids.length ? b.room - tailW(places(b), b.kids[0].rw) : 0;
-        if (hot) { level = 2; max = 300; say(s, b, 2, max, true); }
+        if (hot) { level = 2; max = 300 + ring; say(s, b, 2, max, true); }
         else if (tail > 70 && !b.folded && say(s, b, tail > 116 ? 2 : 1, tail, false, 1)) { level = tail > 116 ? 2 : 1; max = tail; }
         else if (b.aw > 0.9 && b.room > 0) {
           if (full && say(s, b, 2, wide, false, 1)) { level = 2; max = wide; }
           else if (full && narrow < wide - 12 && say(s, b, 2, narrow, false, 1)) { level = 2; max = narrow; }
           else if (full && say(s, b, 2, wide, false)) { level = 2; max = wide; }
-          else if (!idle && say(s, b, 1, 170, false)) { level = 1; max = 170; }
+          else if (!idle && say(s, b, 1, 170 + ring, false)) { level = 1; max = 170 + ring; }
           else if (say(s, b, 1, narrow, false)) { level = 1; max = narrow; }
         }
       }
       show(s, b, level, max, hot);
       if (b.way === 'tail' && b.kids.length) {
         // the subagents stand behind the pill, if there is room; their agent counts them otherwise
-        const r = b.kids[0].rw, n = places(b), from = level && b.pill ? D.pill(s.ctx, b.m, b.line, level, b.rw, max).w : b.rw + 2, w = tailW(n, r);
+        const r = b.kids[0].rw, n = places(b), from = level && b.pill ? D.pill(s.ctx, b.m, b.line, level, inner(b), max).w : inner(b) + 2, w = tailW(n, r);
         const x = b.side > 0 ? b.tx + from + 2 : b.tx - from - w - 2;
         if (x < s.area.l || x + w > s.area.r || (s.phone && !hot && from + w > b.room + 8) || !take(s, { x, y: b.ty - r - 3, w, h: r * 2 + 6 })) b.way = 'fold';
         else b.tailFrom = from;
@@ -442,6 +492,9 @@ export function createAgents(): AgentsLayer {
       b.folded = b.way === 'fold' && b.kids.length > 0 && !hot;
     }
   }
+  /** where what stands beside an agent begins: at its token, or beyond the ring around it */
+  const inner = (b: Body) => Math.max(b.rw, b.clear);
+  const stemOf = (b: Body, way: Kin) => Math.max(b.rw, b.rim, way === 'tree' ? 15 : 0);
   /** what stands beside an agent: subagents, and a count of the rest */
   const places = (b: Body) => b.few + (b.few < b.kids.length ? 1 : 0);
   /** what the pill says; whoever hides subagents says how many */
@@ -450,7 +503,7 @@ export function createAgents(): AgentsLayer {
     const n = b.kids.length, bad = b.kids.filter((k) => k.m.mode === 'failed').length;
     return `${bad ? `${bad} of ` : ''}${n} subagent${n > 1 ? 's' : ''}${bad ? ' failed' : ''} · ${b.line.replace(/ [+−]\d+( −\d+)?$/, '')}`;
   };
-  const card = (s: Stage, b: Body, level: 1 | 2, max: number) => (b.m.kind === 'sub' ? D.slim : D.pill)(s.ctx, b.m, says(b), level, b.rw, max);
+  const card = (s: Stage, b: Body, level: 1 | 2, max: number) => (b.m.kind === 'sub' ? D.slim : D.pill)(s.ctx, b.m, says(b), level, inner(b), max);
   /** it closes at once when room is taken, and opens only when there was room for a moment */
   function show(s: Stage, b: Body, level: 0 | 1 | 2, max: number, hot: boolean) {
     const dt = Math.min(s.dt, 0.1);
@@ -471,12 +524,12 @@ export function createAgents(): AgentsLayer {
   /** where the subagents stand beside their agents */
   function family(s: Stage) {
     for (const p of list) {
-      p.plus = null;
+      p.plus.length = 0;
       if (!p.kids.length) continue;
       const hot = looked(s, p), way: Kin = p.as !== 'seat' ? 'fold' : hot ? 'tree' : p.way, most = hot ? shownOf(p.kids.length, ALL) : p.few;
       const few = way === 'fold' ? [] : p.kids.slice(0, most), more = way === 'fold' ? 0 : p.kids.length - few.length;
-      const r = p.kids[0].rw, n = few.length + (more ? 1 : 0), down = way === 'tree' && p.ty - p.rw - highOf('tree', n, r) < s.area.t;
-      const at = beside(way, n, r, way === 'tree' ? Math.max(p.rw, 15) : p.rw, p.tailFrom, p.side, down);
+      const r = p.kids[0].rw, n = few.length + (more ? 1 : 0), down = way === 'tree' && p.ty - Math.max(p.rw, p.rim) - highOf('tree', n, r) < s.area.t;
+      const at = beside(way, n, r, stemOf(p, way), p.tailFrom, p.side, down);
       p.kids.forEach((b, i) => {
         const o = i < few.length ? at[i] : null;
         b.ox = o?.x ?? 0; b.oy = o?.y ?? 0;
@@ -493,15 +546,66 @@ export function createAgents(): AgentsLayer {
         }
         show(s, b, level, max, hot);
       });
-      if (more) p.plus = { x: at[n - 1].x, y: at[n - 1].y, n: more };
+      if (more) p.plus.push({ x: at[n - 1].x, y: at[n - 1].y, r, of: p.kids.slice(few.length) });
     }
+  }
+  /** Where the subagents without a place are on the rings around their agents. A ring turns slowly, and stands still while
+   *  somebody of the family is pointed at: then it says who they are. */
+  function circle(s: Stage) {
+    const dt = Math.min(s.dt, 0.1);
+    for (const p of list) {
+      if (!p.crowd.length || p.left !== null) continue;
+      const on = p.as === 'seat', held = on && (p.id === s.hover || p.crowd.some((b) => b.id === s.hover));
+      if (on && !held && !s.reduced) p.turn = (p.turn + (dt / TURN) * Math.PI * 2) % (Math.PI * 2);
+      const places = p.rings.reduce((n, k) => n + k.n, 0), few = p.crowd.length > places ? places - 1 : places;
+      let from = 0;
+      p.rings.forEach((ring, k) => {
+        const l = p.crowd.slice(from, Math.min(few, from + ring.n)), rode = (b: Body) => b.rode === s.frame - 1;
+        from += ring.n;
+        const who = `${ring.n}\n${l.map((b) => b.id).join('\n')}`;
+        if (who !== p.who[k]) {
+          p.who[k] = who;
+          const there = l.map((b, i) => ({ ang: b.ang, i, b })).filter((x) => rode(x.b));
+          p.base[k] = there.length ? settled(there, ring.n) : p.base[k] ?? 0;
+        }
+        l.forEach((b, i) => {
+          const to = angleOf(i, ring.n, p.base[k]), was = rode(b), by = turnTo(b.ang, to), x = b.ox, y = b.oy;
+          if (!was || s.reduced || (Math.abs(by) * ring.rad < 0.3 && Math.abs(ring.rad - b.rad) < 0.3)) { b.ang = to; b.rad = ring.rad; }
+          else { const e = 1 - Math.exp(-dt * 4); b.ang += by * e; b.rad += (ring.rad - b.rad) * e; s.busy(); }
+          ride(s, p, b, b.ang, b.rad, on);
+          b.dx = was && on ? b.ox - x : 0; b.dy = was && on ? b.oy - y : 0;
+          if (on) b.rode = s.frame;
+        });
+      });
+      const rest = p.crowd.slice(few), end = p.rings.length - 1;
+      if (rest.length) {
+        for (const b of rest) { ride(s, p, b, angleOf(p.rings[end].n - 1, p.rings[end].n, p.base[end]), p.rings[end].rad, on); b.aw = b.dx = b.dy = 0; }
+        if (on) p.plus.push({ x: rest[0].ox, y: rest[0].oy, r: rest[0].rw, of: rest });
+      }
+      p.crowd.forEach((b, i) => {
+        const side = b.ox < -1 ? -1 : 1;
+        let level: 0 | 1 | 2 = 0;
+        // its name begins beyond the ring; nobody else of the ring may stand in it
+        if (held && i < few && !b.fly && !p.crowd.some((o) => o !== b && Math.abs(o.oy - b.oy) < b.rw + 9 && side * (o.ox - b.ox) > 0)) {
+          const c = D.slim(s.ctx, b.m, b.line, 2, b.rw, 300), l = side > 0 ? Math.max(b.tx + b.rw + 3, p.tx + p.rim + 1) : b.tx - c.w, r = side > 0 ? b.tx + c.w : Math.min(b.tx - b.rw - 3, p.tx - p.rim - 1);
+          if (r > l && l > s.area.l && r < s.area.r && take(s, { x: l, y: b.ty - c.h / 2, w: r - l, h: c.h })) { level = 2; b.side = side; }
+        }
+        show(s, b, level, 300, held);
+      });
+    }
+  }
+  function ride(s: Stage, p: Body, b: Body, ang: number, rad: number, on: boolean) {
+    b.ox = on ? Math.cos(ang + p.turn) * rad : 0; b.oy = on ? Math.sin(ang + p.turn) * rad : 0;
+    b.tx = p.tx + b.ox; b.ty = p.ty + b.oy;
+    // an agent that is merged with others or out of sight has nothing to circle
+    b.aw = on ? p.shade : 0;
   }
   /** asks for the room of a pill: to the right of the token, else to the left; it does not change sides at every chance */
   function say(s: Stage, b: Body, level: 1 | 2, max: number, force: boolean, only?: 1): boolean {
-    const p = card(s, b, level, max), y = b.ty - p.h / 2;
+    const p = card(s, b, level, max), y = b.ty - p.h / 2, from = b.rim ? b.rim + 1 : b.rw + 3;
     const ask = (side: 1 | -1) => {
       if (side > 0 ? b.tx + p.w > s.area.r + 2 : b.tx - p.w < s.area.l - 2) return false;
-      return take(s, { x: side > 0 ? b.tx + b.rw + 3 : b.tx - p.w, y, w: p.w - b.rw - 3, h: p.h });
+      return take(s, { x: side > 0 ? b.tx + from : b.tx - p.w, y, w: Math.max(1, p.w - from), h: p.h });
     };
     if (b.side < 0 && s.t - b.turned < 1.5) { if (only) return false; if (ask(-1)) return true; }
     for (const side of [1, -1] as const) if (!(only && side < 0) && ask(side)) { if (side !== b.side) { b.side = side; b.turned = s.t; } return true; }
@@ -604,6 +708,8 @@ export function createAgents(): AgentsLayer {
       } else if (s.t - f.t0 > f.dur) { fx.splice(i, 1); continue; }
       s.busy();
     }
+    // nothing tells when a subagent has been at its file for long enough
+    for (const b of list) if (b.m.kind === 'sub' && b.left === null) { const ms = leaves(b.m, crew.age(b.m.fileAt)); if (ms !== null) s.later(ms); }
     if (s.reduced) return;
     for (const b of list) if (b.a > 0.05 && b.as !== 'none' && (b.m.mode === 'working' || b.m.mode === 'waiting')) { s.ambient(); return; }
   }
@@ -614,6 +720,7 @@ export function createAgents(): AgentsLayer {
     const { ctx } = s;
     ctx.save();
     warmth(s);
+    for (const p of list) if (p.rim && p.left === null && p.put) for (const k of p.rings) D.orbit(ctx, p.x, p.y, k.rad, p.m.rgb, p.a * Math.min(1, p.clear / p.rim));
     threads(s, false);
     effects(s);
     for (const b of list) if (b.fly) {
@@ -633,14 +740,14 @@ export function createAgents(): AgentsLayer {
     // the most urgent on top, and over all others the family that is looked at
     const lit = list.filter((b) => shown(b) && looked(s, b));
     for (const part of [list, lit]) {
-      for (let i = part.length - 1; i >= 0; i--) { const b = part[i]; if (b.pill && b.wide > b.r + 6 && shown(b)) D.drawPill(ctx, b.x, b.y, b.r, b.side, b.pill, b.wide, b.look); }
+      for (let i = part.length - 1; i >= 0; i--) { const b = part[i]; if (b.pill && b.wide > b.r + 6 && shown(b)) D.drawPill(ctx, b.x, b.y, Math.max(b.r, b.clear), b.side, b.pill, b.wide, b.look); }
       for (let i = part.length - 1; i >= 0; i--) {
         const b = part[i];
         if (!shown(b)) continue;
         if (b.m.kind === 'core') { D.orb(ctx, b.x, b.y, b.r, b.look, s.t, s.reduced); continue; }
         D.token(ctx, b.x, b.y, b.r, b.look, s.t, s.reduced);
-        if (b.plus) D.count(ctx, b.x + b.plus.x, b.y + b.plus.y, b.kids[0].rw, `+${b.plus.n}`, b.m.rgb, b.a);
-        else if (b.kids.length && b.way === 'fold' && b.level < 2 && b.as === 'seat') D.count(ctx, b.x + b.r * 0.85, b.y - b.r * 0.85, 7.5, String(b.kids.length), b.m.rgb, b.a);
+        for (const q of b.plus) D.count(ctx, b.x + q.x, b.y + q.y, q.r, `+${q.of.length}`, b.m.rgb, b.a);
+        if (b.kids.length && b.way === 'fold' && b.level < 2 && b.as === 'seat') D.count(ctx, b.x + b.r * 0.85, b.y - b.r * 0.85, 7.5, String(b.kids.length), b.m.rgb, b.a);
       }
       if (part === list && lit.length) threads(s, true);
     }
@@ -687,10 +794,12 @@ export function createAgents(): AgentsLayer {
     const p = b.m.kind === 'sub' && b.left === null && b.put && b.a > 0.02 && b.as !== 'none' ? bodies.get(b.m.parent ?? '') : null;
     return p?.put && p.as !== 'none' && !(p.as === 'out' && b.as !== 'seat') ? p : null;
   }
+  /** on the ring, or gliding to its place there: the ring itself shows whose it is */
+  const circles = (b: Body) => b.as === 'orbit' && !b.fly;
   function threads(s: Stage, lit: boolean) {
     for (const b of list) {
       const p = ends(b);
-      if (!p || looked(s, p) !== lit) continue;
+      if (!p || looked(s, p) !== lit || (circles(b) && Math.hypot(b.x - p.x, b.y - p.y) < b.rad + 6)) continue;
       const glint = s.reduced || b.m.mode !== 'working' ? -1 : (s.t * 0.42 + b.phase) % 1;
       D.thread(s.ctx, p.x, p.y, b.x, b.y, b.as === 'kin' && !b.fly, b.m.mode === 'failed' ? RGB.bad : b.m.rgb, b.a, lit, glint);
     }
@@ -774,19 +883,32 @@ export function createAgents(): AgentsLayer {
     // Atlas has gone from the view: where it would be, there is nothing a line could lead to
     if (b.m.kind === 'core' && b.as === 'out' && b.a < 0.05) return null;
     if (b.as === 'pack') { const p = packs.find((x) => x.of.includes(b)); if (p) return { x: p.x, y: p.y, r: p.r + 3 }; }
+    // lines go around the ring as a whole: they would swing along with one that circles
+    const p = circles(b) ? bodies.get(b.m.parent ?? '') : null;
+    if (p?.rim) return { x: p.x, y: p.y, r: p.rim };
     return { x: b.x, y: b.y, r: b.r + 3 };
   }
 
   function home(id: string): Node | null {
     const m = crew.mates.get(id);
     if (!m || !world) return null;
-    const file = m.file ?? (m.kind === 'sub' ? crew.mates.get(m.parent ?? '')?.file ?? null : null);
+    const file = standsAt(m) ?? (m.kind === 'sub' ? crew.mates.get(m.parent ?? '')?.file ?? null : null);
     const at = file ? world.around(file)[0] : null;
     if (at && !vague(at)) return at;
     const up = m.kind === 'sub' ? crew.mates.get(m.parent ?? '')?.parent : m.parent;
     const n = up ? world.nodeOf(up) : null;
     if (n && !vague(n)) return n;
     return (m.cwd ? world.around(m.cwd)[0] : null) ?? at ?? n;
+  }
+
+  function helpers(id: string): { id: string; at: Node | null }[] {
+    const out: { id: string; at: Node | null }[] = [];
+    for (const m of crew.mates.values()) {
+      if (m.kind !== 'sub' || m.parent !== id || (m.mode !== 'working' && m.mode !== 'waiting')) continue;
+      const file = standsAt(m), at = file ? world?.around(file)[0] : null;
+      out.push({ id: m.id, at: at && !vague(at) ? at : null });
+    }
+    return out;
   }
 
   function hit(x: number, y: number, touch: boolean): Hit | null {
@@ -802,7 +924,7 @@ export function createAgents(): AgentsLayer {
       if (d < Math.max(pad, touch ? 22 - b.r : 0) && d < near) { near = d; best = b; }
     }
     if (best) return { id: best.id, tip: tip(best) };
-    for (const p of list) if (p.plus && p.as === 'seat' && Math.hypot(x - p.x - p.plus.x, y - p.y - p.plus.y) < 9 + pad) return { id: p.id, tip: p.kids.map((b) => `${b.m.name}: ${b.line}`).join('\n') };
+    for (const p of list) if (p.as === 'seat') for (const q of p.plus) if (Math.hypot(x - p.x - q.x, y - p.y - q.y) < 9 + pad) return { id: p.id, tip: q.of.map((b) => `${b.m.name}: ${b.line}`).join('\n') };
     for (const p of packs) if (Math.hypot(x - p.x, y - p.y) < p.r + pad) return { id: p.node.id ?? p.of[0].id, tip: p.of.map((b) => `${b.m.name}: ${b.line}`).join('\n') };
     for (const b of list) if (b.pill && b.wide > b.r + 10 && shown(b) && b.left === null) {
       const l = b.side > 0 ? b.x : b.x - b.wide;
@@ -810,7 +932,7 @@ export function createAgents(): AgentsLayer {
     }
     for (const b of list) {
       const p = ends(b);
-      if (!p || !shown(b) || Math.hypot(b.x - p.x, b.y - p.y) < 60) continue;
+      if (!p || !shown(b) || circles(b) || Math.hypot(b.x - p.x, b.y - p.y) < 60) continue;
       for (let k = 0.04; k < 1; k += 0.04) { along(p.x, p.y, b.x, b.y, b.as === 'kin', k, pt); if (Math.hypot(pt.x - x, pt.y - y) < (touch ? 13 : 7)) return { id: b.id, tip: tip(b) }; }
     }
     return null;
@@ -820,5 +942,5 @@ export function createAgents(): AgentsLayer {
     return `${b.m.name}: ${b.line}${at}`;
   }
 
-  return { data, event, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, hit, anchor, home };
+  return { data, event, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, hit, anchor, home, helpers };
 }

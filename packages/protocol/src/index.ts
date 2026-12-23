@@ -151,6 +151,9 @@ export interface Item {
   prompt?: string;
   /** step of a subagent: id of the tool item (in the same session) that started the subagent */
   parentItem?: string;
+  /** type=tool, on the step that started a subagent: how far that one is. The call itself may be over long before: one in
+   *  the background works on. Missing on steps recorded before this was kept. `stopped`: cut off before its end. */
+  subagent?: { state: 'running' | 'done' | 'failed' | 'stopped'; endedAt?: number };
   tool?: {
     name: string;
     input?: Json;

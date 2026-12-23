@@ -68,10 +68,19 @@
 .sheetin .popwrap { position: static; margin: 0 0 8px; }
 .phone[data-over=closed] .sheetin .popwrap { margin-bottom: 15px; }
 .pothers { margin: 6px 8px; width: calc(100% - 16px); }
-.ptabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0 4px var(--sab); }
+.ptabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: end; padding: 0 4px var(--sab); }
 .ptabs button { position: relative; height: 50px; display: grid; justify-items: center; align-content: center; gap: 2px; font-size: 10.5px; font-weight: 500; color: var(--mu); white-space: nowrap; }
 .ptabs button.on { color: var(--tealT); }
 .ptabs span, .pm-i { position: relative; display: grid; }
+/* Atlas in the middle, larger than the rest; the bar grows into the gap below the text field for it */
+.sheetin + .ptabs { margin-top: -5px; }
+.ptabs .patlas { --px: var(--tealT); --px-core: var(--tx); height: 66px; align-content: end; gap: 0; padding-bottom: 5px; color: var(--tx2); }
+.patlas span { margin-bottom: -3px; width: 46px; height: 46px; place-items: center; border-radius: 50%; background: linear-gradient(var(--tealS), var(--tealS)) var(--c1); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tealT) 38%, transparent), 0 0 14px color-mix(in srgb, var(--tealT) 14%, transparent); transition: transform .15s, background-color .2s, box-shadow .2s; }
+.patlas canvas { width: 46px; height: 46px; }
+.patlas.busy span { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tealT) 75%, transparent), 0 0 18px color-mix(in srgb, var(--tealT) 30%, transparent); }
+.ptabs .patlas.on { --px: var(--tx); color: var(--tealT); }
+.patlas.on span { background: var(--teal); box-shadow: inset 0 0 0 1.5px var(--tealT), 0 0 16px color-mix(in srgb, var(--tealT) 32%, transparent); }
+.patlas:active span { transform: scale(.92); }
 .ptabs i, .pm-i i { position: absolute; left: 55%; top: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: var(--page); font: 600 11px/18px var(--mono); text-align: center; }
 .phone[data-typing] :is(.ptabs, .pchips) { display: none; }
 
@@ -198,7 +207,7 @@
 .sideways[data-over=closed] .ptop { right: calc(var(--rail) + 8px); }
 .sideways .pfoot { left: auto; right: var(--rail); width: var(--beside); }
 .sideways .pfoot::before { border-left: 1px solid var(--l1); }
-.sideways .ptabs { position: fixed; z-index: 8; right: 0; top: 0; bottom: 0; width: var(--rail); grid-auto-flow: row; grid-auto-columns: auto; align-content: space-evenly; padding: 0 env(safe-area-inset-right) 0 0; background: var(--c1); border-left: 1px solid var(--l1); }
+.sideways .ptabs { position: fixed; z-index: 8; right: 0; top: 0; bottom: 0; width: var(--rail); grid-auto-flow: row; grid-auto-columns: auto; align-content: space-evenly; padding: 0 env(safe-area-inset-right) 0 0; background: var(--c1); border-left: 1px solid var(--l1); margin: 0; }
 .sideways[data-over=closed] .sheetin { padding-bottom: max(8px, var(--sab)); }
 .sideways[data-over=closed] .pfoot::before { border-radius: 24px 0 0 0; }
 .sideways .pclip { left: auto; right: var(--rail); width: var(--beside); top: calc(var(--vvt, 0px) + 4px); overflow: visible; clip-path: inset(-4px 0 0 -100vw); }

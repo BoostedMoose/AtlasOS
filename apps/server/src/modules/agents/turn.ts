@@ -30,7 +30,8 @@ export function closingQuestion(text: string | undefined): string | undefined {
 }
 
 /** Claude's own line at the end of a turn, not something the agent said */
-const COUNTER = /^Turn finished: \d+ steps/;
+// "Turn finished": what runs recorded before the line was renamed
+const COUNTER = /^(Task|Turn) finished: \d+ steps/;
 
 /** undefined: nothing to tell (the owner stopped or interrupted it). Steps of subagents do not speak for the session. */
 export function turnEnd(session: Pick<Session, 'state' | 'step'>, items: Item[]): TurnEnd | undefined {

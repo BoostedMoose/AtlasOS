@@ -45,6 +45,7 @@ async function world() {
     writeFileSync(join(subs, `agent-${agent}.meta.json`), JSON.stringify({ agentType: 'general-purpose', description, toolUseId: call }));
     const to = join(subs, `agent-${agent}.jsonl`);
     return {
+      says: (text: string) => write(to, { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'text', text }] } }),
       call: (id: string, name: string, input: object) => write(to, { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } }),
       result: (id: string, content: string) => write(to, { type: 'user', isSidechain: true, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } }),
       silent: (ms: number) => utimesSync(to, new Date(), new Date(Date.now() - ms)),
@@ -121,6 +122,25 @@ test('subagents in the background: at work while their session waits, over when 
   assert.deepEqual([w.helper('t1')!.attrs.state, w.helper('t2')!.attrs.state], ['done', 'failed']);
   w.scan();
   assert.equal(w.agent()!.state, 'idle');
+});
+
+test('opened in the browser, the steps say which subagents work and how the others ended, and hold what they said', async () => {
+  const w = await world();
+  w.scan();
+  for (const [t, name] of [['t1', 'At work'], ['t2', 'Over'], ['t3', 'Stopped']]) { w.call(t, 'Agent', { description: name }); w.result(t, LAUNCH); }
+  w.sub('a1', 't1', 'At work').says('Still looking.');
+  w.sub('a2', 't2', 'Over').says('Found it.');
+  w.over('a2', 't2', 'failed');
+  w.over('a3', 't3', 'stopped');
+  w.scan();
+  w.o.watch(w.session);
+  const step = (id: string) => w.store.item(`${w.session}-${id}`)!;
+  assert.deepEqual(['t1', 't2', 't3'].map((t) => step(t).subagent?.state), ['running', 'failed', 'stopped']);
+  const said = () => w.store.items(w.session).filter((i) => i.type === 'assistant').map((i) => [i.text, i.parentItem]);
+  assert.deepEqual(said(), [['Still looking.', step('t1').id], ['Found it.', step('t2').id]]);
+  w.over('a1', 't1');
+  w.scan();
+  assert.equal(step('t1').subagent?.state, 'done', 'while it is watched');
 });
 
 test('a subagent the session waits for ends with its call; one started by a subagent is there, too', async () => {

@@ -72,7 +72,7 @@ interface Run { seen: Set<string>; edits: Set<string>; file?: string; subs: Map<
 
 /** Claude Code answers the call at once when the subagent works in the background */
 const LAUNCHED = /^(Async|Remote) agent launched/i;
-const SPAWN = /^(Agent|Task)$/;
+export const SPAWN = /^(Agent|Task)$/;
 const THING: Record<SubState, Thing['state']> = { running: 'running', done: 'ok', failed: 'bad' };
 
 export const launched = (output: string | undefined) => LAUNCHED.test(output ?? '');
@@ -99,7 +99,11 @@ export class Activity {
 
   private run(session: string): Run {
     let r = this.runs.get(session);
-    if (!r) this.runs.set(session, r = { seen: new Set(), edits: new Set(), subs: new Map() });
+    if (!r) {
+      this.runs.set(session, r = { seen: new Set(), edits: new Set(), subs: new Map() });
+      // nobody told how these ended: AtlasOS was not there
+      for (const i of this.store.items(session)) if (i.subagent?.state === 'running') this.store.saveItem({ ...i, subagent: { state: 'stopped' } });
+    }
     return r;
   }
 
@@ -170,18 +174,32 @@ export class Activity {
     clearTimeout(sub.gone);
     sub.hidden = false;
     sub.state = 'running';
+    this.note(sub);
     this.show(sub, true);
     this.changed(session);
     return sub;
   }
 
-  end(session: string, item: string, ok: boolean) {
+  /** `cut`: it did not come to its end by itself; on the map that is an end like any other. */
+  end(session: string, item: string, ok: boolean, cut = false) {
     const sub = this.runs.get(session)?.subs.get(item);
     if (sub?.state !== 'running') return;
     sub.state = ok ? 'done' : 'failed';
+    this.note(sub, cut);
     sub.gone = setTimeout(() => this.forget(sub), linger.subMs).unref();
     this.show(sub, true);
     this.changed(session);
+  }
+
+  /** Writes how far a subagent is to the step that started it, if that step is recorded: the conversation shows it. */
+  private note(sub: Sub, cut = false) {
+    const item = this.store.item(sub.item);
+    if (item?.tool) this.store.saveItem({ ...item, subagent: sub.state === 'running' ? { state: 'running' } : { state: cut ? 'stopped' : sub.state, endedAt: Date.now() } });
+  }
+
+  /** The steps of a session were recorded only now: say on them which subagents are at work. */
+  recorded(session: string) {
+    for (const s of this.runs.get(session)?.subs.values() ?? []) if (s.state === 'running') this.note(s);
   }
 
   /** subagents at work */
@@ -203,7 +221,7 @@ export class Activity {
 
   /** The session has ended, and whatever worked for it. */
   close(session: string, ok = true) {
-    for (const s of this.runs.get(session)?.subs.values() ?? []) this.end(session, s.item, ok);
+    for (const s of this.runs.get(session)?.subs.values() ?? []) this.end(session, s.item, ok, true);
   }
 
   /** The agent has left the map. */

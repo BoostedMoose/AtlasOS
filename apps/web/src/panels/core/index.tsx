@@ -400,7 +400,7 @@ function Dock() {
               <span className="r">
                 <NapButton />
                 <CoreThinkToggle />
-                <button onClick={() => { if (wide) setOpen(false); openConversation({ kind: 'core' }); }} aria-label="Open in Chats" title="Open in Chats"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={13} /></button>
+                <button onClick={() => { if (wide) setOpen(false); openConversation({ kind: 'core' }); }} aria-label="Open in History" title="Open in History"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={13} /></button>
                 <button onClick={() => setOpen(false)} aria-label="Collapse conversation" title="Collapse"><Chevron /></button>
                 <ClearCore />
               </span>

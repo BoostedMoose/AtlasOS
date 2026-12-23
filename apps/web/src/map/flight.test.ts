@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fitCam, pace, path, rubber } from './flight.ts';
+import { around, fitCam, fitGroup, keeps, pace, path, rubber, shows } from './flight.ts';
 import type { Rect } from './types.ts';
 import { MAX_TILT, View } from './view.ts';
 
@@ -61,4 +61,43 @@ test('a framed box fills the area, tilted or not, and a column begins at its top
 test('a rubber band gives way less and less', () => {
   assert.equal(rubber(5, 0, 10, 3), 5);
   assert.ok(rubber(12, 0, 10, 3) < 12 && rubber(1e6, 0, 10, 3) <= 13 && rubber(-1e6, 0, 10, 3) >= -3);
+});
+
+// ── an agent and its subagents ──
+const area = { l: 0, t: 0, r: 1200, b: 800 }, fit = { w: 1200, h: 800, pad: 40, tiltOf: () => 0.3, least: 120 };
+const main: Rect = { x: 100, y: 100, w: 30, h: 20 }, own = fitCam(main, area, { ...fit, pad: 20 });
+
+test('without subagents elsewhere the agent is framed as it is alone', () => {
+  assert.deepEqual(fitGroup(own, main, [], area, fit), { cam: own, box: null });
+  // at work inside the place of the agent: in view already
+  assert.deepEqual(fitGroup(own, main, [{ x: 105, y: 104, w: 4, h: 3 }], area, fit), { cam: own, box: null });
+});
+
+test('with subagents the frame holds the agent and all of their places', () => {
+  const others = [{ x: 150, y: 100, w: 20, h: 20 }, { x: 90, y: 140, w: 10, h: 10 }], g = fitGroup(own, main, others, area, fit);
+  assert.deepEqual(g.box, { x: 90, y: 100, w: 80, h: 50 });
+  assert.ok(g.cam.zoom < own.zoom);
+  for (const r of [main, ...others]) assert.ok(shows(g.cam, r, area, fit));
+  assert.ok(!shows(own, others[0], area, fit), 'the agent alone would not have shown them');
+});
+
+test('a subagent too far away is left out, the near one stays in the frame', () => {
+  const close = { x: 150, y: 100, w: 20, h: 20 }, away = { x: 9000, y: 100, w: 20, h: 20 };
+  assert.deepEqual(fitGroup(own, main, [away], area, fit), { cam: own, box: null }, 'the agent goes first');
+  const g = fitGroup(own, main, [away, close], area, fit);
+  assert.deepEqual(g.box, around([main, close]));
+  assert.ok(g.cam.zoom * main.w >= fit.least, 'the place of the agent stays readable');
+  // a place that is small on the screen even alone does not forbid its own frame
+  const wide = { x: 0, y: 0, w: 900, h: 2 }, cam = fitCam(wide, area, { ...fit, column: true });
+  assert.equal(fitGroup(cam, wide, [], area, { ...fit, least: 5000 }).cam, cam);
+});
+
+test('the frame stays while it still shows everybody, and moves when it does not or could be much closer', () => {
+  const near = { x: 150, y: 100, w: 20, h: 20 }, nearer = { x: 140, y: 105, w: 15, h: 10 }, far = { x: 260, y: 100, w: 20, h: 20 };
+  const now = fitGroup(own, main, [near], area, fit);
+  assert.ok(keeps(now.cam, fitGroup(own, main, [nearer], area, fit), area, fit));
+  assert.ok(!keeps(now.cam, fitGroup(own, main, [far], area, fit), area, fit));
+  assert.ok(!keeps(fitGroup(own, main, [far], area, fit).cam, now, area, fit), 'much closer');
+  assert.ok(!keeps(now.cam, { cam: own, box: null }, area, fit), 'the last one has ended: back to the agent');
+  assert.ok(keeps(own, { cam: own, box: null }, area, fit));
 });

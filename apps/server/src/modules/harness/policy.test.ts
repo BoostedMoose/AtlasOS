@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Mandate, Session } from '@atlas/protocol';
+import { FREE_ACTIONS } from '@atlas/protocol';
 import type { ToolRequest } from '../../kernel/services.ts';
 import { buildZones, DEFAULT_POLICY, evaluate, namedInTask, normalizePolicy, zoneOfIn, zoneSourceOf } from './policy.ts';
 import type { Env, PolicyFile } from './policy.ts';
@@ -174,4 +175,87 @@ test('policy file: lenient reading with problems reported', () => {
   assert.equal(normalizePolicy('nope').problems.length, 1);
   const shipped = normalizePolicy(JSON.parse(readFileSync(join(import.meta.dirname, '../../../../../harness/policy.json'), 'utf8')));
   assert.deepEqual(shipped.problems, [], 'the shipped policy.json is valid');
+});
+
+// ───────── what a run needs beside its project, and what stays the owner's ─────────
+
+const tmp = join(base, 'tmp');
+const programs = join(base, 'Programs');
+const keys = join(base, '.ssh');
+const signin = join(proj, 'data', 'access');
+for (const d of [tmp, programs, keys, signin]) mkdirSync(d, { recursive: true });
+const wide = (policy: PolicyFile = DEFAULT_POLICY): Env => ({ ...env(policy), scratch: [tmp], readable: [programs], secrets: [keys, signin] });
+const loop = { rules: Object.fromEntries(FREE_ACTIONS.map((a) => [a.id, a.level])) as Record<string, 'allow' | 'ask' | 'never'>, commands: [] };
+const judge = (t: ToolRequest, extra: { mandate?: Mandate; free?: boolean } = {}) =>
+  evaluate(wide(), { session, tool: t, cwd: proj, projectRoot: proj, task: 'fix the parser', mandate: extra.mandate, ...(extra.free ? { free: loop } : {}) });
+const modes = (t: ToolRequest) => [judge(t).decision, judge(t, { free: true }).decision, judge(t, { mandate: mandate() }).decision];
+
+test('a run reads what its own program keeps about its work in this folder, without a question', () => {
+  const slug = proj.replace(/[^a-zA-Z0-9]/g, '-');
+  const own = join(base, '.claude', 'projects', slug, 'abc', 'tool-results', 'toolu_1.txt');
+  assert.deepEqual(modes(tool({ kind: 'read', files: [own] })), ['allow', 'allow', 'allow']);
+  assert.deepEqual(modes(tool({ kind: 'shell', command: `grep -c usage "${own}" | cut -c1-260` })), ['allow', 'allow', 'allow']);
+  // another project's store is not its own
+  const foreign = join(base, '.claude', 'projects', 'C--elsewhere', 'abc.jsonl');
+  assert.equal(judge(tool({ kind: 'read', files: [foreign] })).decision, 'ask');
+  assert.equal(judge(tool({ kind: 'edit', files: [own] })).decision, 'ask', 'reading only');
+});
+
+test('the temporary folder is the run\'s to use: read, write and tidy up; installed programs are read', () => {
+  const f = join(tmp, 'out.txt');
+  assert.deepEqual(modes(tool({ kind: 'read', files: [f] })), ['allow', 'allow', 'allow']);
+  assert.deepEqual(modes(tool({ kind: 'edit', files: [f] })), ['allow', 'allow', 'allow']);
+  assert.deepEqual(modes(tool({ kind: 'shell', command: `rm "${f}"` })), ['allow', 'allow', 'allow']);
+  assert.deepEqual(modes(tool({ kind: 'read', files: [join(programs, 'node', 'README.md')] })), ['allow', 'allow', 'allow']);
+  assert.equal(judge(tool({ kind: 'edit', files: [join(programs, 'node', 'x.js')] })).decision, 'ask', 'programs are not written');
+  // tidying up there does not cover what lies elsewhere
+  assert.notEqual(judge(tool({ kind: 'shell', command: `rm "${f}" "${join(proj, 'a.ts')}"` }), { free: true }).decision, 'allow');
+  assert.notEqual(judge(tool({ kind: 'shell', command: `rm "${join(other, 'a.ts')}"` }), { free: true }).decision, 'allow');
+});
+
+test('keys and sign-in data are asked every time: in the project, in a loop, under a mandate', () => {
+  for (const f of [join(keys, 'id_ed25519'), join(signin, 'access.json')]) {
+    for (const t of [tool({ kind: 'read', files: [f] }), tool({ kind: 'shell', command: `cat "${f}"` }), tool({ kind: 'edit', files: [f] })]) {
+      const [steps, free, m] = [judge(t), judge(t, { free: true }), judge(t, { mandate: mandate() })];
+      assert.equal(steps.decision, 'ask', f);
+      assert.ok(!steps.scopes, 'not for the session');
+      assert.equal(free.decision, 'ask', f);
+      assert.equal(free.action, undefined, 'no rule of the loop allows it');
+      assert.equal(m.decision, 'deny', f);
+      assert.ok(m.park);
+    }
+  }
+});
+
+test('the agent program\'s own settings in the project are the owner\'s: they can run commands without a question', () => {
+  for (const f of [join(proj, '.claude', 'settings.json'), join(proj, '.claude', 'settings.local.json')]) {
+    assert.deepEqual(modes(tool({ kind: 'edit', files: [f] })), ['ask', 'ask', 'deny']);
+  }
+  assert.equal(judge(tool({ kind: 'edit', files: [join(proj, '.claude', 'notes.md')] }), { free: true }).decision, 'allow');
+});
+
+test('"for this session" names what it covers; what is the owner\'s decision has no such answer', () => {
+  const scopes = (t: ToolRequest) => judge(t).scopes;
+  assert.deepEqual(scopes(tool({ kind: 'edit', files: [join(proj, 'a.ts')] })), ['edit']);
+  assert.deepEqual(scopes(tool({ kind: 'shell', command: 'git add a.ts' })), ['work']);
+  assert.deepEqual(scopes(tool({ kind: 'read', files: [join(base, 'elsewhere', 'x.txt')] })), ['read-outside']);
+  assert.deepEqual(scopes(tool({ kind: 'shell', command: `cat "${join(base, 'elsewhere', 'x.txt')}"` })), ['read-outside']);
+  assert.deepEqual(scopes({ name: 'mcp__files__list', kind: 'other', input: {} }), ['tool:mcp__files__list']);
+  assert.equal(scopes(tool({ kind: 'shell', command: 'git push' })), undefined);
+  assert.equal(scopes(tool({ kind: 'edit', files: [join(base, 'elsewhere', 'x.txt')] })), undefined);
+  assert.equal(scopes(tool({ kind: 'shell', command: `rm -rf "${join(proj, 'src')}"` })), undefined);
+  assert.equal(scopes(tool({ kind: 'edit', files: [join(proj, 'a.ts'), join(harness, 'charter.md')] })), undefined);
+});
+
+test('a place the owner registered keeps its rule inside the temporary folder too', () => {
+  const e: Env = { ...wide(), scratch: [base] };
+  const d = evaluate(e, { session, tool: tool({ kind: 'read', files: [join(taxes, '2025.pdf')] }), cwd: proj, projectRoot: proj, task: 'fix the parser' });
+  assert.equal(d.decision, 'deny');
+  assert.equal(evaluate(e, { session, tool: tool({ kind: 'edit', files: [join(other, 'a.ts')] }), cwd: proj, projectRoot: proj, task: 'x' }).decision, 'ask');
+});
+
+test('how freely an agent of Atlas works is put to the owner once per task, unless the owner set a standing choice', () => {
+  assert.equal(DEFAULT_POLICY.freeHand.byAtlas, 'ask');
+  assert.equal(normalizePolicy({ version: 1, freeHand: { byAtlas: 'free' } }).policy.freeHand.byAtlas, 'free');
+  assert.equal(normalizePolicy({ version: 1, freeHand: { byAtlas: 'steps' } }).policy.freeHand.byAtlas, 'steps');
 });

@@ -366,7 +366,7 @@ function create(ctx: ModuleContext) {
     notifyChild(threadId: string, child: { parentItem?: string }, method: string, p: any) {
       if (this.ended || !child.parentItem) return;
       if (method === 'turn/started') activity.start(this.ctx.session.id, child.parentItem);
-      if (method === 'turn/completed') activity.end(this.ctx.session.id, child.parentItem, p.turn?.status !== 'failed');
+      if (method === 'turn/completed') activity.end(this.ctx.session.id, child.parentItem, p.turn?.status !== 'failed', p.turn?.status === 'interrupted');
       if (!method.startsWith('item/')) return;
       const own = (id: string) => `${threadId.slice(-8)}-${id}`;
       if (p.item?.id) {

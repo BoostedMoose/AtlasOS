@@ -1,6 +1,6 @@
 // The run of one session as a workflow: what the owner asked, what the agent thought, said and did (tool calls with
 // input, output and state), permissions, errors. Follow-up, interrupt and stop for sessions AtlasOS controls.
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Item, Json, Session } from '@atlas/protocol';
 import { levelOf } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
@@ -9,12 +9,14 @@ import { Composer, CopyAction, JumpToEnd, Reasoning, StartedBy, Typing } from '.
 import type { ModelChoice } from '../../ui/models.tsx';
 import { PROVIDER_NAMES } from '../../ui/marks.tsx';
 import { useStickToEnd } from '../../ui/scroll.ts';
-import { authorName, isLive, lastAsked, openRun, promptsOf, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
+import { authorName, isLive, lastAsked, onLeaveTranscript, openRun, promptsOf, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
 import { Attachments, draftFiles, filesReady, takeFiles } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
 import { FreeHandRow } from '../../ui/freehand.tsx';
 import { readFileOf, showFile, ToolFileCard } from './toolfile.tsx';
 import { Where } from './where.tsx';
+import { inOrder, splitRun, SUB_STATES } from './subagents.ts';
+import type { Sub } from './subagents.ts';
 
 const WINDOW = 150;
 
@@ -34,98 +36,97 @@ function toolLine(name: string, input: Json | undefined): string {
 
 const TOOL_STATE: Record<string, [string, string]> = { running: ['RUNNING', 'run'], ok: ['DONE', 'done'], error: ['ERROR', 'bad'], denied: ['DENIED', 'bad'] };
 
-/** steps of subagents, by the tool step that started them */
-type Nested = Map<string, Item[]>;
+/** the subagents of a run, by the tool step that started them */
+type Subs = Map<string, Sub>;
 
-/** shows one subagent on its own (given by the run view) */
-const OpenSub = createContext<((id: string) => void) | null>(null);
+/** opens the transcript of a subagent (given by the run view); `back`: it was open before, further up */
+type Show = (id: string | null, back?: boolean) => void;
+const ShowSub = createContext<Show>(() => undefined);
 
-/** Who a subagent is and how far it got, from the tool call that started it. */
-function subInfo(start: Item, steps: Item[], now: number) {
-  const input = start.tool?.input;
-  const i = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, Json>;
-  const str = (v: Json | undefined) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const running = start.tool?.status === 'running';
-  const until = running ? now : Math.max(steps.at(-1)?.ts ?? start.ts, start.ts);
-  return {
-    kind: str(i.subagent_type) ?? str(i.agent_type) ?? str(i.agent) ?? 'Subagent',
-    desc: str(i.description) ?? str(i.prompt)?.split('\n')[0] ?? '',
-    prompt: str(i.prompt),
-    running,
-    facts: `${running ? 'running' : start.tool?.status === 'ok' ? 'done' : start.tool?.status ?? 'done'} · ${fmtDur(until - start.ts)} · ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`,
-  };
+const SubDot = ({ s }: { s: Sub }) => <span className={cx('dot', SUB_STATES[s.state].tone, s.state === 'running' && 'live')} aria-hidden="true" />;
+
+/** State in a word, how long it took and how much it did. */
+function subFacts(s: Sub, now: number) {
+  return `${SUB_STATES[s.state].word} · ${fmtDur((s.state === 'running' ? now : s.until) - s.start.ts)} · ${s.steps.length} ${s.steps.length === 1 ? 'step' : 'steps'}`;
 }
 
 /** What a subagent did, folded under the step that started it. */
-function Subagent({ start, steps, nested, running }: { start: Item; steps: Item[]; nested: Nested; running: boolean }) {
+function Subagent({ s, subs }: { s: Sub; subs: Subs }) {
   const [open, setOpen] = useState(false);
-  const openSub = useContext(OpenSub);
-  const info = subInfo(start, steps, useNow(running ? 1000 : 60_000));
-  const last = steps[steps.length - 1];
-  const now = last.type === 'tool' ? `${last.tool?.name ?? ''} ${toolLine(last.tool?.name ?? '', last.tool?.input)}` : last.text ?? '';
+  const running = s.state === 'running';
+  const now = useNow(running ? 1000 : 60_000);
+  const last = s.steps.at(-1);
+  if (!last) return null;
+  const doing = last.type === 'tool' ? `${last.tool?.name ?? ''} ${toolLine(last.tool?.name ?? '', last.tool?.input)}` : last.text ?? '';
   return (
     <div className={cx('subag', open && 'open')}>
-      <div className="rhw">
-        <button type="button" className="rh" onClick={() => setOpen(!open)} aria-expanded={open} title={short(now.replace(/\s+/g, ' '), 300)}>
-          <Chevron dir={open ? 'down' : 'right'} />
-          <span className="rn">{info.kind}</span>
-          {running && <span className="dot teal" />}
-          <span className="rk">{info.facts}</span>
-          {!open && <span className="rl">{short((info.desc || now).replace(/\s+/g, ' '), 120)}</span>}
-        </button>
-        {openSub && <button type="button" className="ro" onClick={() => openSub(start.id)} title="Show this subagent on its own">open</button>}
-      </div>
-      {open && steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} nested={nested.has(it.id) ? nested : undefined} live={running && it === last} inner />)}
-    </div>
-  );
-}
-
-/** Every subagent of the run: what it is for and how far it got. One opens on its own. */
-function Subagents({ starts, nested, current, onOpen }: { starts: Item[]; nested: Nested; current: string | null; onOpen: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const live = starts.filter((s) => s.tool?.status === 'running').length;
-  const now = useNow(live ? 1000 : 60_000);
-  return (
-    <div className="subs">
-      <button type="button" className="rh" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button type="button" className="rh" onClick={() => setOpen(!open)} aria-expanded={open} title={short(doing.replace(/\s+/g, ' '), 300)}>
         <Chevron dir={open ? 'down' : 'right'} />
-        <span className="rn">Subagents ({starts.length})</span>
-        {live > 0 && <><span className="dot teal" /><span className="rl">{live} running</span></>}
+        <SubDot s={s} />
+        <span className="rn">{s.kind}</span>
+        <span className="rk">{subFacts(s, now)}</span>
+        {!open && <span className="rl">{short((s.name !== s.kind ? s.name : doing).replace(/\s+/g, ' '), 120)}</span>}
       </button>
-      {open && (
-        <ul>
-          {starts.map((s) => {
-            const info = subInfo(s, nested.get(s.id) ?? [], now);
-            return (
-              <li key={s.id}>
-                <button type="button" aria-current={current === s.id} onClick={() => onOpen(s.id)} title={info.desc}>
-                  {info.running && <span className="dot teal" />}
-                  <span className="sn">{info.kind}</span><span className="sd">{info.desc}</span><span className="sf">{info.facts}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      {open && s.steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} subs={subs.has(it.id) ? subs : undefined} live={running && it === last} inner />)}
     </div>
   );
 }
 
-/** One subagent on its own: its task and its steps. */
-function SubView({ start, steps, nested, back }: { start: Item; steps: Item[]; nested: Nested; back: () => void }) {
-  const running = start.tool?.status === 'running';
-  const info = subInfo(start, steps, useNow(running ? 1000 : 60_000));
+/** Every subagent of the run in one line that stays in view; a tap opens its transcript, and from there the way back. */
+function SubStrip({ subs, current, show }: { subs: Subs; current: string | null; show: Show }) {
+  const list = useMemo(() => inOrder(subs.values()), [subs]);
+  return (
+    <nav className="substrip" aria-label="Subagents of this run">
+      {current && <button type="button" className="sback" onClick={() => show(null)}><Chevron dir="left" />Main chat</button>}
+      <div className="sline">
+        {!current && <span className="scap">Subagents {list.length}</span>}
+        {list.map((s) => {
+          const { word } = SUB_STATES[s.state];
+          return (
+            <button key={s.id} type="button" className="schip" aria-current={current === s.id || undefined} onClick={() => show(s.id)}
+              title={`${s.name}\n${s.kind !== s.name ? `${s.kind}, ` : ''}${word}`} aria-label={`Transcript of the subagent ${s.name}, ${word}`}>
+              <SubDot s={s} /><span className="n">{s.name}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+/** The transcript of one subagent: its task, its steps and its answer. */
+function SubView({ s, subs, show }: { s: Sub; subs: Subs; show: Show }) {
+  const running = s.state === 'running';
+  const now = useNow(running ? 1000 : 60_000);
+  const [shown, setShown] = useState(WINDOW);
+  const from = Math.max(0, s.steps.length - shown);
+  const last = s.steps.at(-1);
+  const parent = s.parent ? subs.get(s.parent) : undefined;
   return (
     <>
       <div className="subhead">
-        <button type="button" className="ilnk" onClick={back}>← the whole run</button>
-        {running && <span className="dot teal" />}
-        <b>{info.kind}</b>{info.desc && <span className="sd">{info.desc}</span>}<span className="sf">{info.facts}</span>
-        {info.prompt && info.prompt !== info.desc && <FullPrompt text={info.prompt} />}
+        {parent && <button type="button" className="ilnk" onClick={() => show(parent.id, true)}>← {parent.name}</button>}
+        <SubDot s={s} /><b>{s.name}</b>{s.kind !== s.name && <span className="sd">{s.kind}</span>}<span className="sf">{subFacts(s, now)}</span>
       </div>
-      {steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} nested={nested.has(it.id) ? nested : undefined} live={running && i === steps.length - 1} inner />)}
+      <div className="goal subtask">
+        <div className="cap">Task</div>
+        {s.prompt ? <Goal text={s.prompt} /> : <div className="tl mu">The text of its task was not recorded.</div>}
+      </div>
+      <div className="sec"><span className="cap">Transcript</span><span className="r">time</span></div>
+      {!s.steps.length && <Empty>{running ? 'No steps yet. They appear here as the subagent works.' : 'No steps of this subagent were recorded.'}</Empty>}
+      {from > 0 && <button className="more" onClick={() => setShown(shown + WINDOW)}>Show {Math.min(WINDOW, from)} earlier steps ({from} hidden)</button>}
+      {s.steps.slice(from).map((it, i) => <Step key={it.id} item={it} n={from + i + 1} subs={subs.has(it.id) ? subs : undefined} live={running && it === last} inner />)}
+      {s.answer && <Answer s={s} n={s.steps.length + 1} />}
+      {running && !!last && !(last.type === 'tool' && last.tool?.status === 'running') && <Typing key={`${last.id}${last.tool?.status ?? ''}`} label="The subagent is working" since={last.type === 'tool' ? undefined : last.ts} />}
     </>
   );
+}
+
+/** What it handed back to the agent that started it. */
+function Answer({ s, n }: { s: Sub; n: number }) {
+  const bad = s.state === 'failed';
+  const item = useMemo<Item>(() => ({ id: `${s.id}:answer`, session: s.start.session, turn: s.start.turn, ts: s.until, type: bad ? 'error' : 'result', text: s.answer }), [s.id, s.until, s.answer, bad]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <Step item={item} n={n} inner />;
 }
 
 /** What the run is for. A long text is cut after some lines and opens on request. */
@@ -161,10 +162,12 @@ function FullPrompt({ text }: { text: string }) {
   );
 }
 
-const Step = memo(function Step({ item, n, nested, live = false, inner = false }: {
-  item: Item; n: number; nested?: Nested; live?: boolean; inner?: boolean;
+const Step = memo(function Step({ item, n, subs, live = false, inner = false }: {
+  item: Item; n: number; /** given when the step started a subagent */ subs?: Subs; live?: boolean; inner?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const show = useContext(ShowSub);
+  const sub = subs?.get(item.id);
   const time = new Date(item.ts).toTimeString().slice(0, 8);
   let cls = '';
   let lane = 'var(--color-line-2)';
@@ -188,7 +191,8 @@ const Step = memo(function Step({ item, n, nested, live = false, inner = false }
       break;
     case 'tool': {
       const t = item.tool!;
-      const [label, st] = TOOL_STATE[t.status] ?? [t.status.toUpperCase(), ''];
+      // the call of one in the background returned at once
+      const [label, st] = TOOL_STATE[sub?.state === 'running' ? 'running' : t.status] ?? [t.status.toUpperCase(), ''];
       cls = t.status === 'running' ? '' : 's-done';
       if (t.status === 'error' || t.status === 'denied') cls = 's-error';
       lane = t.status === 'running' ? 'var(--color-teal)' : 'var(--color-line-2)';
@@ -201,6 +205,7 @@ const Step = memo(function Step({ item, n, nested, live = false, inner = false }
           <div className="mt">
             {t.files?.slice(0, 3).map((f) => <button key={f} type="button" className="fchip" onClick={() => showFile(f)} title={`${f}\nShow in Files`}>{f.split(/[\\/]/).pop()}</button>)}
             {(t.input != null || t.output) && <button className="tog" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'hide' : 'input · output'}</button>}
+            {sub && <button type="button" className="tog tscript" onClick={() => show(sub.id)} aria-label={`Transcript of the subagent ${sub.name}, ${SUB_STATES[sub.state].word}`}>Transcript</button>}
           </div>
           {seenFile && <ToolFileCard path={seenFile} />}
           <Attachments list={t.images} />
@@ -211,7 +216,7 @@ const Step = memo(function Step({ item, n, nested, live = false, inner = false }
             </>
           )}
           {!open && t.output && <div className="tl mu">{short(t.output.split('\n').filter(Boolean).pop(), 140)}</div>}
-          {nested?.has(item.id) && <Subagent start={item} steps={nested.get(item.id)!} nested={nested} running={t.status === 'running'} />}
+          {sub && <Subagent s={sub} subs={subs!} />}
         </>
       );
       break;
@@ -229,7 +234,12 @@ const Step = memo(function Step({ item, n, nested, live = false, inner = false }
     case 'result':
       lane = 'var(--color-ok)';
       title = <>Result <span className="st done">DONE</span></>;
-      body = <div className="body"><Md text={item.text ?? ''} /></div>;
+      body = <div className="body"><Md text={(item.text ?? '').replace(/^Turn finished:/, 'Task finished:')} /></div>;
+      {
+        // the agent ended its turn while subagents it started before go on in the background
+        const going = /^(Task|Turn) finished: \d+ steps/.test(item.text ?? '') && subs ? [...subs.values()].filter((x) => x.state === 'running' && x.start.ts <= item.ts) : [];
+        if (going.length) body = <>{body}<div className="tl mu" role="status">{going.length === 1 ? `1 subagent is still working: ${going[0].name}.` : `${going.length} subagents are still working.`} The agent goes on when {going.length === 1 ? 'it reports' : 'they report'} back.</div></>;
+      }
       break;
     default:
       cls = 's-done';
@@ -279,7 +289,17 @@ function Links({ s }: { s: Session }) {
   );
 }
 
-function Steer({ s, bare, away, jump }: { s: Session; bare: boolean; away: boolean; jump: () => void }) {
+/** `reading`: a subagent's transcript is open; nobody can write to it, but what waits for the owner still shows. */
+function Steer({ s, bare, away, jump, reading }: { s: Session; bare: boolean; away: boolean; jump: () => void; reading?: () => void }) {
+  if (reading) {
+    return (
+      <div className="runbar">
+        {s.controllable && <ApprovalPop session={s.id} />}
+        {away && <JumpToEnd onClick={jump} writing={isLive(s)} />}
+        <div className="viewonly">You can only read this: a subagent answers to the main agent. <button type="button" className="ilnk" onClick={reading}>To the main chat</button></div>
+      </div>
+    );
+  }
   if (!s.controllable) {
     return <div className="viewonly">You can only watch this one: it was started outside AtlasOS, in VS Code or a terminal. To write to it, go there.</div>;
   }
@@ -312,37 +332,44 @@ export function RunView({ session, bare = false, at = null }: { session: string;
   const now = useNow(1000);
   const [shown, setShown] = useState(WINDOW);
   const live = !!s && isLive(s);
-  const { end, away, jump } = useStickToEnd(items); // a run opens at its newest step, live or ended
+  const { end, away, jump, to, place } = useStickToEnd(items); // a run opens at its newest step, live or ended
 
   useEffect(() => {
     if (watching !== session) useAtlas.getState().watch(session);
   }, [session]); // eslint-disable-line react-hooks/exhaustive-deps
   /** a subagent shown on its own */
   const [sub, setSub] = useState<string | null>(at);
-  useEffect(() => setSub(at), [session, at]);
+  /** where the reader left the main chat (key '') and the transcripts they came through; undefined: at the end */
+  const left = useRef(new Map<string, number | undefined>());
+  const next = useRef<{ top?: number } | null>(null);
+  useEffect(() => { setSub(at); left.current.clear(); }, [session, at]);
+  const here = useRef(sub);
+  here.current = sub;
+  const show = useCallback<Show>((id, back = !id) => {
+    if (here.current === id) return;
+    left.current.set(here.current ?? '', place());
+    next.current = { top: back ? left.current.get(id ?? '') : undefined };
+    setSub(id);
+  }, [place]);
+  useLayoutEffect(() => {
+    const n = next.current;
+    next.current = null;
+    if (!n) return;
+    if (n.top === undefined) jump(); else to(n.top);
+  }, [sub, jump, to]);
 
   // approvals pop up above the text field and are no part of the conversation
   const open = useMemo(() => attention.filter((a) => a.session === session && a.state === 'open' && a.kind !== 'permission'), [attention, session]);
-  const { list, nested, starts } = useMemo(() => {
-    const all = items ?? NO_ITEMS;
-    const ids = new Map(all.map((i) => [i.id, i]));
-    const nested: Nested = new Map();
-    const list: Item[] = [];
-    for (const i of all) {
-      const parent = i.parentItem;
-      if (!parent || !ids.has(parent)) { list.push(i); continue; }
-      const steps = nested.get(parent);
-      if (steps) steps.push(i);
-      else nested.set(parent, [i]);
-    }
-    // the steps that started a subagent
-    const starts = [...nested.keys()].map((id) => ids.get(id)!).sort((a, b) => a.ts - b.ts);
-    return { list, nested, starts };
-  }, [items]);
+  // its agent is at work on the map while a subagent works in the background, also when its own turn is over
+  const works = useAtlas((st) => live || st.things[`agent:${session}`]?.state === 'running');
+  const { main: list, subs } = useMemo(() => splitRun(items ?? NO_ITEMS, works), [items, works]);
+  const opened = sub ? subs.get(sub) : undefined;
+  const parent = opened?.parent;
+  // opened from here, not from the map: the phone's back gesture leads back
+  useEffect(() => (opened && sub !== at ? onLeaveTranscript(() => show(parent ?? null, true)) : undefined), [!!opened, sub, at, parent, show]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!s) return <div className="cx"><Empty>This run is not known (any more).</Empty></div>;
 
   // one that has just been sent has no steps yet
-  const subStart = sub ? items?.find((x) => x.id === sub) : undefined;
   const prompts = promptsOf(list);
   const goal = prompts.at(-1)?.text || lastAsked(s) || s.title;
   const from = Math.max(0, list.length - shown);
@@ -365,7 +392,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
               {!s.controllable && <Kind>VIEW-ONLY</Kind>}
               <Kind tone={state[1] as 'warn' | 'teal' | 'bad' | undefined}>{state[0]}</Kind>
-              <button className="ib sq" onClick={() => openRun(s.id)} aria-label="Open in Chats" title="Open in Chats"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={14} /></button>
+              <button className="ib sq" onClick={() => openRun(s.id)} aria-label="Open in History" title="Open in History"><Icon d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" size={14} /></button>
             </span>
           </div>
           <div className="sub mono">{[s.provider + (s.model ? ` · ${shortModel(s.model)}` : ''), project?.name, fmtDur(elapsed), tokens ? `${fmtTok(tokens)} tok` : null].filter(Boolean).join(' · ')}</div>
@@ -373,8 +400,9 @@ export function RunView({ session, bare = false, at = null }: { session: string;
           <div className="sub"><StartedBy by={s.startedBy} outside={!s.controllable} /></div>
         </>
       )}
-      <Links s={s} />
-      {!subStart && <div className="goal">
+      {subs.size > 0 && <SubStrip subs={subs} current={opened ? sub : null} show={show} />}
+      {!opened && <Links s={s} />}
+      {!opened && <div className="goal">
         <div className="cap">{prompts.length > 1 ? 'Last prompt' : 'Goal'}{s.mandate ? ' · under a mandate' : ''}</div>
         <Goal key={`${s.id}${prompts.length}`} text={goal} />
         <div className="kv" style={{ marginTop: 8 }}>
@@ -387,17 +415,16 @@ export function RunView({ session, bare = false, at = null }: { session: string;
         </div>
         <FreeHandRow s={s} />
       </div>}
-      {starts.length > 0 && <Subagents starts={starts} nested={nested} current={subStart ? sub : null} onOpen={setSub} />}
-      <div className="sec"><span className="cap">{subStart ? 'Steps of the subagent' : 'Steps'}</span><span className="r">time</span></div>
-      <OpenSub.Provider value={setSub}>
+      {!opened && <div className="sec"><span className="cap">Steps</span><span className="r">time</span></div>}
+      <ShowSub.Provider value={show}>
       <div className="steps">
-        {subStart ? <SubView start={subStart} steps={nested.get(subStart.id) ?? NO_ITEMS} nested={nested} back={() => setSub(null)} /> : <>
+        {opened ? <SubView key={opened.id} s={opened} subs={subs} show={show} /> : <>
         {items === null && <Empty>Loading the run…</Empty>}
         {items !== null && !!s.forgotten && <Empty>{`${list.length ? 'Earlier steps' : 'The steps'} and pictures of this run were removed on ${new Date(s.forgotten).toLocaleDateString()} to save space.${s.controllable ? ' Its task report stays in the project.' : ''}`}</Empty>}
         {items !== null && !list.length && !s.forgotten && <Empty>No steps yet. They appear here as the agent works.</Empty>}
         {from > 0 && <button className="more" onClick={() => setShown(shown + WINDOW)}>Show {Math.min(WINDOW, from)} earlier steps ({from} hidden)</button>}
         {list.slice(from).map((it, i) => (
-          <Step key={it.id} item={it} n={from + i + 1} live={live && from + i === list.length - 1} nested={nested.has(it.id) ? nested : undefined} />
+          <Step key={it.id} item={it} n={from + i + 1} live={live && from + i === list.length - 1} subs={subs.has(it.id) || it.type === 'result' ? subs : undefined} />
         ))}
         {open.map((a) => (
           <div key={a.id} className="step s-wait" style={{ '--lane': 'var(--color-warn)' } as React.CSSProperties}>
@@ -417,8 +444,8 @@ export function RunView({ session, bare = false, at = null }: { session: string;
         </>}
         <div ref={end} />
       </div>
-      </OpenSub.Provider>
-      <Steer s={s} bare={bare} away={away} jump={jump} />
+      </ShowSub.Provider>
+      <Steer s={s} bare={bare} away={away} jump={jump} reading={opened && (() => show(null))} />
     </div>
   );
 }

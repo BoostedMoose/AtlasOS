@@ -49,7 +49,8 @@ export interface FreeHandPolicy {
   /** AtlasOS's own checkout: work in a copy that comes back as a proposal, or right in the running folder */
   self: 'copy' | 'folder';
   /** agents Atlas starts: they ask for each step, or they work as an Autonomous Loop where one is possible */
-  byAtlas: 'steps' | 'free';
+  /** what Atlas starts or hands a task to: 'ask' puts the choice to the owner once per task */
+  byAtlas: 'ask' | 'steps' | 'free';
   rules: Record<string, FreeLevel>;
   commands: FreeCommand[];
 }
@@ -65,7 +66,7 @@ export const DEFAULT_POLICY: PolicyFile = {
   },
   tools: { allow: ['TodoWrite', 'TodoRead', 'Task', 'Agent', 'ExitPlanMode', 'EnterPlanMode', 'update_plan', 'AskUserQuestion'], deny: ['memory'] },
   mandate: { maxMinutes: 480 },
-  freeHand: { providers: { claude: true, codex: true, local: false }, self: 'copy', byAtlas: 'steps', rules: {}, commands: [] },
+  freeHand: { providers: { claude: true, codex: true, local: false }, self: 'copy', byAtlas: 'ask', rules: {}, commands: [] },
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -148,8 +149,8 @@ export function normalizePolicy(raw: unknown): { policy: PolicyFile; problems: s
     Object.assign(p.freeHand, freeRules(f, 'freeHand', problems));
     if (f.self === 'copy' || f.self === 'folder') p.freeHand.self = f.self;
     else if (f.self !== undefined) problems.push('freeHand.self must be "copy" or "folder".');
-    if (f.byAtlas === 'steps' || f.byAtlas === 'free') p.freeHand.byAtlas = f.byAtlas;
-    else if (f.byAtlas !== undefined) problems.push('freeHand.byAtlas must be "steps" or "free".');
+    if (f.byAtlas === 'ask' || f.byAtlas === 'steps' || f.byAtlas === 'free') p.freeHand.byAtlas = f.byAtlas;
+    else if (f.byAtlas !== undefined) problems.push('freeHand.byAtlas must be "ask", "steps" or "free".');
     if (isObj(f.providers)) {
       for (const [id, v] of Object.entries(f.providers)) {
         if (typeof v === 'boolean' || (Array.isArray(v) && v.every((x) => typeof x === 'string'))) p.freeHand.providers[id] = v as boolean | string[];
@@ -221,10 +222,15 @@ export const RULE_CODE = [
   'apps/server/src/modules/harness',
   'apps/server/src/modules/agents/index.ts',
   'apps/server/src/modules/claude/provider.ts',
+  'apps/server/src/modules/claude/tools.ts',
   'apps/server/src/modules/codex/index.ts',
+  'apps/server/src/modules/codex/map.ts',
   'apps/server/src/modules/localagent/agent.ts',
   'apps/server/src/modules/localagent/tools.ts',
   'apps/server/src/kernel/actions.ts',
+  'apps/server/src/kernel/store.ts',
+  'apps/server/src/kernel/http.ts',
+  'apps/server/src/modules/access',
   'packages/protocol/src/free.ts',
 ];
 
@@ -237,6 +243,12 @@ export interface Env {
   ruleCode?: string[];
   /** files and folders with the rules themselves: every run may read them */
   openToRead?: string[];
+  /** the system's folder for temporary files: a run reads and writes there without asking, and removes what lies there */
+  scratch?: string[];
+  /** installed programs and package caches: a run reads them without asking */
+  readable?: string[];
+  /** keys and sign-in data: reading or changing them is asked every time, in the project too, and no loop or mandate lifts it */
+  secrets?: string[];
   home: string;
   readFile?: (path: string) => string | undefined;
 }
@@ -265,6 +277,8 @@ export interface Decision {
   liftable: boolean;
   /** an "ask" the owner may answer once for the whole session; false: what lies outside the project or is protected */
   session?: boolean;
+  /** what a yes for the session covers: project edits, work commands, reads outside, the network, one named tool */
+  scopes?: string[];
   /** with a free hand: the one kind of action the question is about */
   action?: string;
   /** inside a mandate: the question to park (decision is then deny) */
@@ -272,8 +286,10 @@ export interface Decision {
 }
 
 const RANK = { allow: 0, liftable: 1, ask: 2, deny: 3 } as const;
+const SHELL_RANK = { read: 0, work: 1, ask: 2, owner: 3 } as const;
 /** action: the kind of action a free hand has a rule for; without one the owner is always asked */
-type Step = { d: 'allow' | 'liftable' | 'ask' | 'deny'; why: string; session?: boolean; action?: string };
+/** scope: what a yes "for this session" would cover; without one the step is asked every time */
+type Step = { d: 'allow' | 'liftable' | 'ask' | 'deny'; why: string; scope?: string; action?: string };
 
 /** tools that only organise the agent's own work: finding tools, watching and ending what it started itself */
 const OWN_TOOLS = new Set(['toolsearch', 'taskstop', 'taskoutput', 'bashoutput', 'killshell', 'killbash', 'taskcreate', 'taskupdate', 'tasklist', 'taskget', 'listagents']);
@@ -307,38 +323,52 @@ export function evaluate(env: Env, input: DecideInput): Decision {
   // a mandate has its own rules: a copy, a budget, and nobody to ask
   const free = inMandate ? undefined : input.free;
   const projectZone = zoneOfIn(env, projectRoot);
-  const protectedPaths = [...env.protectedPaths, ...(input.gitDirs ?? []).flatMap((g) => [join(g, 'hooks'), join(g, 'config'), join(g, 'config.worktree'), join(g, 'atlas-hooks')])];
+  const protectedPaths = [
+    ...env.protectedPaths,
+    ...(input.gitDirs ?? []).flatMap((g) => [join(g, 'hooks'), join(g, 'config'), join(g, 'config.worktree'), join(g, 'atlas-hooks')]),
+    // the agent program's own settings in the project: they can run commands (hooks) and allow tools without a question
+    ...[...new Set([workRoot, projectRoot])].flatMap((r) => [join(r, '.claude', 'settings.json'), join(r, '.claude', 'settings.local.json'), join(r, '.codex', 'config.toml')]),
+  ];
 
   // the paths asked about are real (realLoose); the roots may be named through a mapped drive or a link
   const inOwn = (p: string) => within(workRoot, p) || within(projectRoot, p);
+  const secret = (p: string) => !!env.secrets?.some((x) => within(x, p));
+  const inScratch = (p: string) => !!env.scratch?.some((x) => within(x, p));
+  // what the agent's own program keeps about its work in this folder: earlier turns, long tool results
+  const ownStore = [...new Set([workRoot, projectRoot])].map((r) => join(env.home, '.claude', 'projects', r.replace(/[^a-zA-Z0-9]/g, '-')));
 
   const readStep = (raw: string): Step => {
     const p = realLoose(raw);
+    if (secret(p)) return { d: 'ask', why: `reads ${p}, which holds keys or sign-in data` };
     if (inOwn(p) || env.openToRead?.some((x) => within(x, p))) return { d: 'allow', why: '' };
     const src = zoneSourceOf(p, env.zones);
-    if (!src) return { d: 'ask', why: `reads ${p}, which lies outside every registered place` };
+    // a place the owner registered keeps its own rule, wherever it lies
+    if (!src && (inScratch(p) || ownStore.some((x) => within(x, p)) || env.readable?.some((x) => within(x, p)))) return { d: 'allow', why: '' };
+    if (!src) return { d: 'ask', why: `reads ${p}, which lies outside every registered place`, scope: 'read-outside' };
     if (src.zone === 'request') {
       return namedInTask(task, src) ? { d: 'allow', why: '' } : { d: 'deny', why: `${src.name} is "on request" and the owner did not name it in this task` };
     }
     if (src.zone === 'read') return { d: 'allow', why: '' };
-    return P.defaults.readOtherProjects === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'ask', why: `reads ${p}, outside its own project`, action: 'readOther' };
+    return P.defaults.readOtherProjects === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'ask', why: `reads ${p}, outside its own project`, action: 'readOther', scope: 'read-outside' };
   };
 
   const writeStep = (raw: string): Step => {
     const p = realLoose(raw);
     const prot = protectedPaths.find((x) => within(x, p));
     if (prot) return { d: 'ask', why: `changes ${p}: the harness, Atlas memory, settings and git hooks or configuration are always the owner's decision` };
+    if (secret(p)) return { d: 'ask', why: `changes ${p}, which holds keys or sign-in data: always the owner's decision` };
     if (env.ruleCode?.some((x) => within(x, p))) return { d: 'ask', why: `changes ${short(p, workRoot)}: this code checks what agents may do, so a change to it is always the owner's decision` };
     if (/[\\/]\.git([\\/]|$)/.test(p) && inOwn(p)) return { d: 'ask', why: `changes git's internal folder (${short(p, workRoot)})` };
     if (inMandate && within(projectRoot, p) && !within(workRoot, p)) {
       return { d: 'ask', why: `writes to the owner's checkout (${short(p, projectRoot)}); this mandate works in ${workRoot}` };
     }
     if (inOwn(p)) {
-      if (projectZone === 'read') return { d: 'ask', why: `the project is read-only and ${short(p, workRoot)} would change`, session: true };
-      return P.defaults.editInProject === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'liftable', why: `changes ${short(p, workRoot)} in the project`, action: 'edit' };
+      if (projectZone === 'read') return { d: 'ask', why: `the project is read-only and ${short(p, workRoot)} would change`, scope: 'edit-readonly' };
+      return P.defaults.editInProject === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'liftable', why: `changes ${short(p, workRoot)} in the project`, action: 'edit', scope: 'edit' };
     }
     const src = zoneSourceOf(p, env.zones);
     if (src?.zone === 'request' && !namedInTask(task, src)) return { d: 'deny', why: `${src.name} is "on request" and the owner did not name it in this task` };
+    if (!src && inScratch(p)) return { d: 'allow', why: '' };
     return { d: 'ask', why: `writes ${p}, outside its project` };
   };
 
@@ -363,12 +393,19 @@ export function evaluate(env: Env, input: DecideInput): Decision {
         disposable: P.shell.disposable, extra: { read: P.shell.read, work: P.shell.work, owner: P.shell.owner },
         commands: free?.commands,
       });
+      // removing or moving its own temporary files is tidying up, not the owner's decision
+      const tidy = v.writes.length > 0 && v.writes.every((w) => { const p = realLoose(w); return inScratch(p) && !inOwn(p) && !secret(p) && !zoneSourceOf(p, env.zones); });
+      if (tidy && v.needs.some((n) => n.action === 'delete' || n.action === 'move')) {
+        v.needs = v.needs.filter((n) => n.action !== 'delete' && n.action !== 'move');
+        v.reasons = v.needs.map((n) => n.text);
+        v.level = v.needs.reduce<typeof v.level>((m, n) => (SHELL_RANK[n.level] > SHELL_RANK[m] ? n.level : m), 'read');
+      }
       const why = v.reasons[0] ?? '';
       if (free) for (const n of v.needs) steps.push({ d: 'ask', why: n.text, action: n.action });
       else if (v.level === 'owner') steps.push({ d: 'ask', why: `always the owner's decision: ${why}` });
       else if (v.level === 'ask') steps.push({ d: 'ask', why: `needs the owner: ${why}` });
-      else if (v.level === 'work') steps.push(P.defaults.workCommands === 'allow' ? { d: 'allow', why: '' } : { d: 'liftable', why });
-      else if (P.defaults.readOnlyCommands !== 'allow') steps.push({ d: 'liftable', why: 'runs a command (read-only commands are set to ask)' });
+      else if (v.level === 'work') steps.push(P.defaults.workCommands === 'allow' ? { d: 'allow', why: '' } : { d: 'liftable', why, scope: 'work' });
+      else if (P.defaults.readOnlyCommands !== 'allow') steps.push({ d: 'liftable', why: 'runs a command (read-only commands are set to ask)', scope: 'work' });
       for (const w of v.writes) { const s = writeStep(w); steps.push(s.d === 'liftable' && v.level !== 'read' ? { d: 'allow', why: '' } : s); }
       // deleting or moving a folder takes along what lies in it
       if (free && v.needs.some((n) => n.action === 'delete' || n.action === 'move')) for (const w of v.writes) {
@@ -376,23 +413,25 @@ export function evaluate(env: Env, input: DecideInput): Decision {
         if (!within(p, workRoot) && [...env.protectedPaths, ...(env.ruleCode ?? [])].some((x) => within(p, x) && !within(x, p))) steps.push({ d: 'ask', why: `deletes or moves in ${short(p, workRoot)}, where rules or the code that checks them lie: always the owner's decision` });
       }
       for (const r of v.reads) steps.push(readStep(r));
-      if (free ? v.openNetwork : v.network && P.defaults.network !== 'allow') steps.push({ d: 'liftable', why: 'uses the network', action: 'network' });
+      if (free ? v.openNetwork : v.network && P.defaults.network !== 'allow') steps.push({ d: 'liftable', why: 'uses the network', action: 'network', scope: 'network' });
     }
   } else if (tool.kind === 'network') {
-    steps.push(P.defaults.network === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'liftable', why: `${toolName} reaches the internet`, action: 'network' });
+    steps.push(P.defaults.network === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'liftable', why: `${toolName} reaches the internet`, action: 'network', scope: 'network' });
   } else if (!(free && (OWN_TOOLS.has(toolName.toLowerCase()) || toOwnHelper(tool)))) {
-    steps.push({ d: 'ask', why: toolName.toLowerCase() === 'sendmessage' ? 'writes to a session that is not known to be a helper of this run' : `AtlasOS does not know what the tool "${toolName}" does`, action: 'tools' });
+    steps.push({ d: 'ask', why: toolName.toLowerCase() === 'sendmessage' ? 'writes to a session that is not known to be a helper of this run' : `AtlasOS does not know what the tool "${toolName}" does`, action: 'tools', scope: `tool:${toolName.toLowerCase()}` });
   }
 
   if (free) return withFreeHand(steps, free.rules);
 
   const w = worst(steps);
-  const session = steps.every((s) => s.d === 'allow' || s.d === 'liftable' || !!s.session);
+  const open = steps.filter((s) => s.d !== 'allow');
+  const session = open.length > 0 && open.every((s) => !!s.scope);
+  const scopes = session ? { scopes: [...new Set(open.map((s) => s.scope!))] } : {};
   if (w.d === 'allow') return { decision: 'allow', reason: inMandate ? 'allowed' : 'allowed by the policy', liftable: false };
   if (w.d === 'deny') return { decision: 'deny', reason: cap(w.why), liftable: false };
   if (w.d === 'liftable') {
     if (inMandate) return { decision: 'allow', reason: `allowed by the mandate: ${w.why}`, liftable: true };
-    return { decision: 'ask', reason: `${cap(w.why)}. Without a mandate this is asked.`, liftable: true, session };
+    return { decision: 'ask', reason: `${cap(w.why)}. Without a mandate this is asked.`, liftable: true, session, ...scopes };
   }
   // ask that no mandate lifts
   if (inMandate) {
@@ -401,7 +440,7 @@ export function evaluate(env: Env, input: DecideInput): Decision {
       reason: `Parked for the owner: ${w.why}. A mandate cannot allow this. The question is recorded for the owner's review; continue with the work that does not depend on it, and stop when nothing is left.`,
     };
   }
-  return { decision: 'ask', reason: `${cap(w.why)}. A mandate could not allow this either.`, liftable: false, session };
+  return { decision: 'ask', reason: `${cap(w.why)}. A mandate could not allow this either.`, liftable: false, session, ...scopes };
 }
 
 /** The owner's rules for a free hand decide each thing the call does; the strictest answer counts. */

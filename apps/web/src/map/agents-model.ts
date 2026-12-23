@@ -23,6 +23,8 @@ export interface Mate {
   cwd: string | null;
   /** the file or folder it is at, normalised */
   file: string | null;
+  /** when it touched it, ms of the server's clock */
+  fileAt: number;
   act: Act;
   /** who sent it: Atlas or another agent, or the one it goes on from */
   from: string | null;
@@ -78,10 +80,14 @@ export class Crew {
   rev = 0;
   private family = new Map<string, string>();
   private ahead = 0;
+  /** the server's news are at least this old when they are heard, by the clock here: how far that one goes ahead */
+  private late = Infinity;
 
   /** the server's time, as far as it can be told: a phone's clock may be behind it */
   now() { return Date.now() + this.ahead; }
-  heard(ts: number) { const d = ts - Date.now(); if (d > this.ahead && d < 86400e3) this.ahead = d; }
+  heard(ts: number) { const d = ts - Date.now(); if (d > this.ahead && d < 86400e3) this.ahead = d; if (d < 86400e3) this.late = Math.min(this.late, -d); }
+  /** ms since the server wrote this time, whichever clock goes ahead */
+  age(ts: number) { return Math.max(0, Date.now() - ts - (this.late < Infinity ? this.late : 0)); }
 
   /** agents that go on from one another are one hand: they do not get into each other's way */
   hand(id: string): string {
@@ -109,7 +115,7 @@ export class Crew {
       let m = this.mates.get(t.id);
       if (!m) {
         m = {
-          id: t.id, kind, name: t.name, provider: providerOf(t), rgb: RGB.text, mode, since: t.updatedAt, parent: null, cwd: null, file: null,
+          id: t.id, kind, name: t.name, provider: providerOf(t), rgb: RGB.text, mode, since: t.updatedAt, parent: null, cwd: null, file: null, fileAt: 0,
           act: { verb: kind === 'core' ? 'other' : verbIn(said), text: said, add: 0, del: 0, ts: 0 }, from: null, thing: t, order: 0, said, at: null,
         };
         this.mates.set(t.id, m);
@@ -117,7 +123,7 @@ export class Crew {
       if (m.mode !== mode) { m.mode = mode; m.since = this.now(); }
       // an event is there before the thing says the same, so only something new in the thing counts
       if (said !== m.said) { m.said = said; if (said !== m.act.text) m.act = { verb: verbIn(said), text: said, add: 0, del: 0, ts: 0 }; }
-      if (at !== m.at) { m.at = at; if (at) m.file = norm(at); }
+      if (at !== m.at) { m.at = at; const f = at ? norm(at) : m.file; if (f !== m.file) { m.file = f; m.fileAt = t.updatedAt; } }
       m.name = t.name;
       m.thing = t;
       m.parent = t.parent ?? null;
@@ -150,7 +156,7 @@ export class Crew {
     const act: Act = { verb, text: e.text ?? tool ?? '', add: num(d.add) ?? 0, del: num(d.del) ?? 0, ts: e.ts };
     if (e.ts >= m.act.ts) {
       m.act = act;
-      if (files.length) m.file = files[files.length - 1];
+      if (files.length) { m.file = files[files.length - 1]; m.fileAt = e.ts; }
       this.rev++;
     }
     return { mate: m, act, files, sub: verb === 'delegate' ? sub : undefined };

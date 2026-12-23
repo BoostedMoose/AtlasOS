@@ -122,6 +122,8 @@ export interface Stage {
   busy(): void;
   /** something breathes (a pulse, a slow flow): a calmer frame rate is enough */
   ambient(): void;
+  /** something will be different in so many ms: draw a frame then, if the map is at rest */
+  later(ms: number): void;
 }
 
 export interface Hit { id: string; /** what to say about it at the pointer */ tip?: string }

@@ -161,7 +161,7 @@ export interface ProviderDeps {
   /** tokens a run has used since the last report */
   used?: (model: string, count: Count) => void;
   /** a subagent in the background, by the item that started it, has ended or goes on; its call returned long before */
-  subagent?: (session: string, item: string, state: 'running' | 'done' | 'failed') => void;
+  subagent?: (session: string, item: string, state: 'running' | 'done' | 'failed' | 'stopped') => void;
 }
 
 export function createProvider(deps: ProviderDeps): AgentProvider {
@@ -220,11 +220,12 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
       return { behavior: 'deny', message: verdict.reason ?? 'Not allowed.', toolUseID: opts.toolUseID };
     };
 
-    // Claude Code's own rules (allow lists in settings, read-only shell commands) would let some calls run
-    // without asking. Answering "ask" here sends every call that is not a plain read to canUseTool.
+    // Claude Code's own rules (allow lists in settings, read-only shell commands, reads anywhere) would let some
+    // calls run without asking. Answering "ask" here sends every call to canUseTool, reads too: the policy allows
+    // them inside the project at once, and decides about keys, on-request places and other folders.
     const preToolUse: HookCallback = async (hook) => {
-      if (hook.hook_event_name !== 'PreToolUse' || toolKind(hook.tool_name) === 'read') return {};
-      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'AtlasOS decides every tool call that is not a plain read.' } };
+      if (hook.hook_event_name !== 'PreToolUse') return {};
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'AtlasOS decides every tool call.' } };
     };
 
     const q: Query = query({
@@ -323,7 +324,7 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           } else if (m.subtype === 'task_started' || m.subtype === 'task_notification') {
             const item = tasks.get(m.task_id) ?? (m.tool_use_id ? itemIds.get(m.tool_use_id) : undefined);
             if (!item) return;
-            if (m.subtype === 'task_notification') deps.subagent?.(run.session.id, item, m.status === 'failed' ? 'failed' : 'done');
+            if (m.subtype === 'task_notification') deps.subagent?.(run.session.id, item, m.status === 'failed' ? 'failed' : m.status === 'stopped' ? 'stopped' : 'done');
             else if (tasks.has(m.task_id)) deps.subagent?.(run.session.id, item, 'running');
             else if (m.task_type === 'local_agent') tasks.set(m.task_id, item);
           } else if (m.subtype === 'compact_boundary') {
@@ -373,7 +374,7 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           run.patch({ usage: usageOf(m) });
           const secs = Math.round(m.duration_ms / 1000);
           if (m.subtype === 'success' && !m.is_error) {
-            run.emit({ type: 'result', text: `Turn finished: ${m.num_turns} steps, ${secs}s.` });
+            run.emit({ type: 'result', text: `Task finished: ${m.num_turns} steps, ${secs}s.` });
           } else if (interrupting) {
             run.emit({ type: 'system', text: 'Interrupted.' });
           } else {

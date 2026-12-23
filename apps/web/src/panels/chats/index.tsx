@@ -59,7 +59,7 @@ function Chats() {
 
 export default definePanel({
   id: 'chats',
-  title: 'Chats',
+  title: 'History',
   slot: 'dock',
   order: 5,
   wide: true,

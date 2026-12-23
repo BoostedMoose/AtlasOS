@@ -2,6 +2,7 @@
 // store flies the map there. What the map tells the shell back is kept in a small store for the views that show it.
 import { create } from 'zustand';
 import type { Crumb, Layer, MapView } from '../map/api.ts';
+import { usePrefs } from '../prefs.ts';
 
 let view: MapView | null = null;
 let insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -24,6 +25,7 @@ export function attach(v: MapView | null) {
     v.setInsets(insets);
     if (layers) v.setLayers(layers);
     v.setCovered(covered);
+    v.setFollow({ subagents: usePrefs.getState().followSubagents });
   } else useMapView.setState({ trail: null, following: null, menu: null });
 }
 
@@ -47,6 +49,7 @@ export function setCovered(next: boolean) {
 
 /** the camera goes along with an agent (thing id); null: stop */
 export const follow = (agent: string | null) => view?.follow(agent);
+usePrefs.subscribe((s) => view?.setFollow({ subagents: s.followSubagents }));
 export const mapHome = () => view?.home();
 export const mapZoom = (steps: number) => view?.zoomBy(steps);
 export const highlight = (thing: string | null) => view?.highlight(thing);

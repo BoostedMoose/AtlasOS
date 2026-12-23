@@ -64,7 +64,7 @@ export function buildReport(input: {
   for (const i of items) {
     // what a subagent says is addressed to its parent agent, not a result of the session
     if (i.type === 'assistant' || i.type === 'result') { if (i.text && !i.parentItem) texts.push(i.text); continue; }
-    if (i.type === 'error' && i.text) { errors.push(clip(i.text.split('\n')[0], 200)); continue; }
+    if (i.type === 'error' && i.text && !i.parentItem) { errors.push(clip(i.text.split('\n')[0], 200)); continue; }
     if (i.type !== 'tool' || !i.tool) continue;
     const cmd = commandOf(i);
     if (i.tool.status === 'denied' && !parkedText.includes(cmd || '\u0000') && !(i.tool.files ?? []).some((f) => parkedText.includes(f))) refused.push(clip(`${i.tool.name}${cmd ? ` \`${clip(cmd, 100)}\`` : i.tool.files?.length ? ` ${i.tool.files.map((f) => rel(projectRoot, f)).join(', ')}` : ''}`, 200));

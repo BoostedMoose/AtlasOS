@@ -53,6 +53,18 @@ export const draftKey = (c: Conversation): string | null => (c.kind === 'chat' ?
 
 export const openRun = (session: string) => openConversation({ kind: 'run', id: session });
 
+/** What the back gesture of the phone does first while a subagent's transcript is open: back to where it was opened from. */
+let leave: (() => void) | null = null;
+export function onLeaveTranscript(fn: () => void) {
+  leave = fn;
+  return () => { if (leave === fn) leave = null; };
+}
+export function leaveTranscript(): boolean {
+  const fn = leave;
+  fn?.();
+  return !!fn;
+}
+
 /** Starting, working or waiting on the owner; everything else is at rest. */
 export const isLive = (s: Pick<Session, 'state'>) => s.state === 'starting' || s.state === 'running' || s.state === 'waiting';
 

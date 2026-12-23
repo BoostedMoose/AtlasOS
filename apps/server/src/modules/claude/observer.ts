@@ -8,7 +8,7 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import { headLines, JsonlTail, parseLine, titleOf } from './transcript.ts';
 import type { Meta, Step } from './transcript.ts';
 import { actOf } from '../agents/act.ts';
-import { activityOf, atWork, launched } from '../agents/activity.ts';
+import { activityOf, atWork, launched, SPAWN } from '../agents/activity.ts';
 import { closingQuestion } from '../agents/turn.ts';
 import { toolFiles } from './tools.ts';
 import { showImages } from '../attachments/seen.ts';
@@ -244,7 +244,7 @@ export class Observer {
     } else if (s.kind === 'ended') {
       const known = t.subs.get(s.task) ?? [...t.subs.values()].find((x) => x.toolUseId === s.toolUseId);
       const item = known?.item ?? (s.toolUseId ? `${session}-${s.toolUseId}` : undefined);
-      if (item) activityOf(this.ctx.store).end(session, item, s.ok);
+      if (item) activityOf(this.ctx.store).end(session, item, s.ok, s.cut);
       this.over(t, s.task, s);
       if (s.toolUseId) this.over(t, s.toolUseId, s);
     }
@@ -356,6 +356,13 @@ export class Observer {
         this.save(item);
         return;
       }
+      case 'ended': {
+        // a subagent in the background: its call returned long ago
+        const id = t.itemIds.get(s.toolUseId ?? t.subs.get(s.task)?.toolUseId ?? '');
+        const item = id ? this.ctx.store.item(id) : undefined;
+        if (item?.tool && SPAWN.test(item.tool.name)) this.save({ ...item, subagent: { state: s.cut ? 'stopped' : s.ok ? 'done' : 'failed', endedAt: s.ts } });
+        return;
+      }
       case 'result': {
         const item = t.tools.get(s.toolUseId);
         if (!item?.tool) return;
@@ -399,6 +406,7 @@ export class Observer {
     // the window may reach past where the follower stood; continue from wherever is further
     if (reader.offset > t.tail.offset) t.tail = new JsonlTail(t.file, reader.offset);
     this.readSubagents(t);
+    activityOf(this.ctx.store).recorded(session);
   }
 
   private findFile(uuid: string): string | undefined {

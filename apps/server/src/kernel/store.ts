@@ -222,12 +222,20 @@ export class Store {
     return Number(this.db.run("DELETE FROM attention WHERE state <> 'open' AND created < ?", before).changes);
   }
 
-  /** Insert or update one step of a run (a tool item is saved again when its result arrives). */
+  /** Insert or update one step of a run (a tool item is saved again when its result arrives). How far its subagent is comes
+   *  from elsewhere (agents/activity.ts): saved without it, the step keeps what is known. */
   saveItem(item: Item) {
+    const subagent = item.tool && !item.subagent ? this.item(item.id)?.subagent : undefined;
+    if (subagent) item = { ...item, subagent };
     this.db.run('INSERT INTO items (id, session, ts, json) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET json = excluded.json',
       item.id, item.session, item.ts, JSON.stringify(item));
     this.out({ t: 'item', item });
     for (const l of this.itemListeners) { try { l(item); } catch (err) { console.error('[store] item listener failed', err); } }
+  }
+
+  item(id: string): Item | undefined {
+    const row = this.db.get<{ json: string }>('SELECT json FROM items WHERE id = ?', id);
+    return row && (JSON.parse(row.json) as Item);
   }
 
   onItem(fn: (item: Item) => void) {

@@ -102,8 +102,10 @@ class Acc {
 // ───────────────────────── lexing ─────────────────────────
 
 /** sets: the variable this word sets when it stands where an assignment can (S=x, S+=x, S[1]=x); whole: it is plainly S=…
- *  vars: what the variables hold for the commands in `subs` */
-interface Word { k: 'w'; v: string; dyn: boolean; quoted: boolean; subs: string[]; sets?: string; whole?: boolean; vars?: Values }
+ *  vars: what the variables hold for the commands in `subs`
+ *  unset: begins with a variable this line does not set; expr: a PowerShell expression ($x…, […]…); post: what follows a closing
+ *  bracket at once, (…).Delete(); env: the environment variable it begins with, $env:X */
+interface Word { k: 'w'; v: string; dyn: boolean; quoted: boolean; subs: string[]; sets?: string; whole?: boolean; vars?: Values; unset?: boolean; expr?: boolean; post?: boolean; env?: string }
 /** exact: the text arrives as it is written. In an unquoted here-document the shell fills in variables and runs `subs`. */
 interface Heredoc { k: 'heredoc'; body: string; exact: boolean; subs: string[]; vars?: Values }
 type Tok =
@@ -117,7 +119,8 @@ type Tok =
 const DYN = '\u0000';
 
 type Values = ReadonlyMap<string, string>;
-interface LexCtx { home: string; cwd: string; vars?: Vars }
+/** either: the line is read both ways; then what the shell in question refuses to parse is no reading at all */
+interface LexCtx { home: string; cwd: string; vars?: Vars; either?: boolean }
 
 class LexError extends Error {}
 
@@ -329,6 +332,8 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
   const heredocs: { delim: string; strip: boolean; to: Heredoc }[] = [];
   let first = 0; // of the command being read
   const op = (v: string) => { vars?.command(toks.slice(first), v); toks.push({ k: 'op', v }); first = toks.length; };
+  /** [[ $a =~ (x) && ( … ) ]] has brackets of its own */
+  const inTest = () => toks.some((t) => t.k === 'w' && t.v === '[[');
   /** commands inside a word see what the variables hold here */
   const sees = <T extends Word | Heredoc>(w: T): T => { const v = w.subs.length ? vars?.values() : undefined; if (v) w.vars = v; return w; };
   let i = 0;
@@ -341,7 +346,7 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     else if (vars?.isSet(name)) { w.v += DYN; w.dyn = true; }
     else if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
-    else { w.v += DYN; w.dyn = true; }
+    else { if (!w.v && !quoted) w.unset = true; w.v += DYN; w.dyn = true; }
   };
 
   const dollar = (w: Word, quoted: boolean) => {
@@ -459,6 +464,7 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     if (c === '(') {
       if (src[i + 1] === '(') { const end = closeOf(src, i, 'posix'); vars?.arithmetic(src.slice(i, end)); toks.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] }); i = end; continue; }
       const end = closeOf(src, i, 'posix');
+      if (x.either && !src.includes('\n') && !inTest() && noBracketHere(toks.slice(first), src, i)) throw new LexError('"(" behind a word');
       const values = vars?.values();
       toks.push({ k: 'group', text: src.slice(i + 1, end - 1), kind: 'paren', ...(values ? { vars: values } : {}) });
       i = end;
@@ -484,12 +490,33 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
       toks.push({ k: 'redir', v: opv });
       continue;
     }
-    toks.push(readWord());
+    const w = readWord();
+    // (Get-Content x).Length: bash takes no word right behind a subshell
+    if (x.either && !src.includes('\n') && toks.length === first + 1 && toks[first].k === 'group' && !RESERVED_POSIX.has(w.v) && !inTest() && !toks.some((t) => t.k === 'w' && t.v === 'case')) throw new LexError('a word behind ")"');
+    toks.push(w);
   }
   if (heredocs.length) throw new LexError('unfinished here-document');
   vars?.command(toks.slice(first), '');
+  // if (…) { … } of PowerShell: no shell runs a line with an `if` that has no `then`
+  if (x.either && !src.includes('\n')) {
+    const plain = (v: RegExp) => toks.some((t) => t.k === 'w' && !t.quoted && v.test(t.v));
+    const begins = (v: RegExp) => toks.some((t, k) => t.k === 'w' && !t.quoted && v.test(t.v) && (k === 0 || toks[k - 1].k === 'op'));
+    if (begins(/^if$/) && !plain(/^then$/) || begins(/^(while|until)$/) && !plain(/^do$/)) throw new LexError('unfinished "if" or "while"');
+  }
   return toks;
 }
+
+/** A bracket with something in it right behind the words of a command: a syntax error in bash, usual in PowerShell. Only the
+ *  certain cases; what bash allows there (functions, case, arrays, patterns, [[ ( … ) ]]) does not count. */
+function noBracketHere(seg: Tok[], src: string, at: number): boolean {
+  const last = seg[seg.length - 1];
+  if (last?.k !== 'w' || last.sets || !closedGroup(src, at)) return false;
+  if (/[!?*+@=]/.test(src[at - 1] ?? '')) return false;
+  if (seg.length === 1 && last.v === 'for') return true;
+  if (!last.quoted && RESERVED_POSIX.has(last.v)) return false;
+  return !seg.some((t) => t.k !== 'w' || (!t.quoted && /^(\[\[|case|for|select|function|coproc|time|declare|typeset|local|readonly|export|eval|let)$/.test(t.v)) || !!t.sets);
+}
+const closedGroup = (src: string, at: number) => /\S/.test(src.slice(at + 1, closeOf(src, at, 'posix') - 1));
 
 function lexPowerShell(src: string, x: LexCtx): Tok[] {
   const toks: Tok[] = [];
@@ -510,13 +537,15 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
     if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
     else if (n === 'null' || n === 'true' || n === 'false') w.v += `$${n}`;
-    else { w.v += DYN; w.dyn = true; }
+    else { if (!w.v && /^env:/i.test(m[0])) w.env = m[0].slice(4); w.v += DYN; w.dyn = true; }
     i += 1 + m[0].length;
   };
 
-  const readWord = (): Word => {
+  const readWord = (post = false): Word => {
     const w: Word = { k: 'w', v: '', dyn: false, quoted: false, subs: [] };
-    const expression = src[i] === '$' || src[i] === '[';
+    const expression = post || src[i] === '$' || src[i] === '[';
+    if (post) w.post = true;
+    if (expression) w.expr = true;
     if (src[i] === '~' && (i + 1 >= src.length || /[\/\\\s;|)]/.test(src[i + 1]))) { w.v += x.home; i++; }
     if (src.startsWith("@'", i) || src.startsWith('@"', i)) {
       const q = src[i + 1];
@@ -569,11 +598,15 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
       else if (c === '@' && (src[i + 1] === '(' || src[i + 1] === '{')) {
         const end = closeOf(src, i + 1, 'powershell');
         if (src[i + 1] === '(') w.subs.push(src.slice(i + 2, end - 1));
+        else w.subs.push(...hashSubs(src.slice(i + 2, end - 1)));
         w.v += DYN; w.dyn = true; i = end;
       } else { w.v += c; i++; }
     }
     return w;
   };
+
+  /** nothing of the command has been read yet */
+  const starts = () => { const t = toks[toks.length - 1]; return !t || (t.k === 'op' && t.v !== '|'); };
 
   while (i < src.length) {
     const c = src[i];
@@ -595,6 +628,7 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
       const end = closeOf(src, i, 'powershell');
       toks.push({ k: 'group', text: src.slice(i + 1, end - 1), kind: c === '(' ? 'paren' : 'block' });
       i = end;
+      if (c === '(' && /^(\.[\w'"$]|::|\[)/.test(src.slice(i, i + 2))) toks.push(readWord(true));
       continue;
     }
     if (c === ')' || c === '}') throw new LexError(`unbalanced "${c}"`);
@@ -605,10 +639,46 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
       if (rd[3]) toks.push({ k: 'w', v: rd[3].slice(1), dyn: false, quoted: false, subs: [] });
       continue;
     }
-    if (c === '<') { i++; toks.push({ k: 'redir', v: '<' }); continue; }
+    if (c === '<') {
+      if (x.either) throw new LexError('PowerShell has no "<"');
+      i++; toks.push({ k: 'redir', v: '<' }); continue;
+    }
+    // PowerShell parses the whole text before it runs any of it: `for f in …`, `if [ … ]` and `while read …` stop it
+    if (x.either && starts()) {
+      const m = /^(for|if|while)(\s+)(?=[^\s(#`<])/i.exec(src.slice(i, i + 40));
+      if (m && !m[2].includes('\n')) throw new LexError(`"(" is missing after ${m[1]}`);
+    }
     toks.push(readWord());
   }
   return toks;
+}
+
+/** The commands in a PowerShell hash table: brackets and script blocks, and a bare command as a value (@{ a = git push }). */
+function hashSubs(text: string): string[] {
+  const subs: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '`') i++;
+    else if (c === "'" || c === '"') {
+      if (c === '"') { // only $( … ) runs in there
+        let j = i + 1;
+        for (; j < text.length && text[j] !== '"'; j++) {
+          if (text[j] === '`') j++;
+          else if (text[j] === '$' && text[j + 1] === '(') { const end = closeOf(text, j + 1, 'powershell'); subs.push(text.slice(j + 2, end - 1)); j = end - 1; }
+        }
+        i = j;
+      } else { const end = text.indexOf("'", i + 1); if (end < 0) break; i = end; }
+    } else if (c === '(' || c === '{') {
+      const end = closeOf(text, i, 'powershell');
+      const inner = text.slice(i + 1, end - 1);
+      subs.push(...(c === '{' && text[i - 1] === '@' ? hashSubs(inner) : [inner]));
+      i = end - 1;
+    } else if (c === '=') {
+      const m = /^=\s*([A-Za-z][\w-]*(?:\s[^;\n]*)?)/.exec(text.slice(i));
+      if (m) subs.push(m[1]);
+    }
+  }
+  return subs;
 }
 
 // ───────────────────────── command tables ─────────────────────────
@@ -643,6 +713,16 @@ const BUILD = lowerSet(`
   cmake ninja meson msbuild ctest scons bazel bazelisk ant just task gradle gradlew mvn mvnw sbt lein mix rebar3 dune stack cabal
   invoke-pester svelte-check vue-tsc astro next nuxi ng ember stylelint markdownlint cspell knip depcheck playwright cypress storybook
 `);
+
+/** Windows programs whose /x arguments are switches, not paths */
+const WIN_SWITCH: Record<string, RegExp> = {
+  dir: /^(\/(-?[bcdlnpqrswx4]|a(:?-?[dhrsailo]{1,4})?|o(:?-?[nsegd]{1,4})?|t(:?[caw])?|\?))+$/i,
+  where: /^\/[rqft]$/i,
+  tasklist: /^\/(v|svc|apps|m|fi|fo|nh)$/i,
+  systeminfo: /^\/(fo|nh)$/i,
+  whoami: /^\/(all|user|groups|priv|claims|upn|fqdn|logonid|fo|nh)$/i,
+  tree: /^\/[fa]$/i,
+};
 
 /** System, accounts, services, scheduling, registry, firewall: always the owner's decision. */
 const SYSTEM = lowerSet(`
@@ -701,8 +781,22 @@ const DELETE_TEXT: [RegExp, string][] = [
 /** inline program code that can reach files, processes or the network */
 const CODE_RISK = /\b(open\s*\(|os\.|shutil|subprocess|pathlib|Path\s*\(|\.write|remove|unlink|rmdir|rmtree|rename|system\s*\(|popen|exec|eval|compile|__import__|getattr|importlib|socket|urllib|requests|https?\b|fetch\s*\(|child_process|require\s*\(|\bfs\b|process\.|Deno\.|Bun\.|spawn|writeFile|appendFile|mkdir|chmod|import\s*\(|File\.|IO\.|Net\.)/i;
 
+/** the same for the languages where running a program or reading a file needs no such word: `rm x`, <>, system "…" */
+const CODE_RISK_IN: Record<string, RegExp> = {
+  perl: /`|<(?!STDIN>)[^\s<>=;,()]*>|\$\^|\$\{\^|[^\w\s][a-z]{0,9}e[a-z]{0,9}e[a-z]{0,9}(?=\W|$)|\bdo\s*[^{\s]|\b(use|no)\s+(?!strict\b|warnings\b|utf8\b|feature\b)|\b(system|qx|fork|syscall|\w*open\w*|unlink|link|symlink|rename|chown|utime|truncate|chroot|chdir|kill|socket\w*|connect|glob|read|sysread|readline|readlink|syswrite|evalbytes|require|tie|dbm\w+|ARGV\w*|CORE|POSIX|File|IO)\b/,
+  ruby: /`|%x|\$<|\b(system|syscall|fork|open|send|__send__|public_send|method|instance_method|const_get|\w+_eval|\w+_exec|require\w*|load|autoload|File\w*|IO|Dir|Pathname|Kernel|Process|Open3|\w*Socket|URI|Gem|ObjectSpace|Fiddle|RubyVM|binding|TOPLEVEL_BINDING|ARGV|ARGF|trap)\b/,
+  other: /`|\b(run|rm|cp|mv|touch|open|read\w*|write\w*|include\w*|using|import|ccall|download|library|source|file\w*|scan|pipe|shell\w*|load\w*|dofile|require|package|io|os|sink|save\w*|list\.files)\b/i,
+};
+
 /** variables whose value other programs run, or load code from */
 const STARTS_PROGRAMS = /^(PATH|IFS|ENV|SHELL|BROWSER|PS4|PROMPT_COMMAND|BASH_.*|LD_.*|DYLD_.*|GIT_.*|SSH_.*|NODE_.*|PYTHON.*|PERL.*|RUBY.*|JAVA_.*|npm_.*|.*(PAGER|EDITOR|VISUAL|ASKPASS|LESSOPEN|_CMD|_COMMAND|_OPTS|_OPTIONS))$/i;
+
+/** the ones among them that name a program, or settings that can name one, and are asked about wherever a line sets them */
+const NAMES_PROGRAM = /^(.*(PAGER|EDITOR|VISUAL|ASKPASS)|LESSOPEN|LESSCLOSE|BROWSER|GIT_(EXTERNAL_DIFF|SSH|SSH_COMMAND|PROXY_COMMAND|EXEC_PATH|TEMPLATE_DIR|DIR|WORK_TREE|COMMON_DIR|CONFIG(?!_NOSYSTEM).*)|BASH_ENV|PROMPT_COMMAND|LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES|PERL5OPT|PERL5DB|RUBYOPT|RIPGREP_CONFIG_PATH)$/i;
+/** values that only show text or do nothing */
+const HARMLESS_PROGRAM = /^((cat|less|more|most|head|tail|true|echo)( -[A-Za-z]+)*|:|)$/;
+/** NODE_OPTIONS that load code */
+const NODE_LOADS = /(^|\s)(-r|--require|--import|--loader|--experimental-loader)\b/;
 
 const NULL_DEVICES = new Set(['/dev/null', '$null', 'nul', 'nul:', '/dev/stdout', '/dev/stderr']);
 
@@ -716,10 +810,15 @@ interface Run {
   /** current folder of this command line, after `cd`; null once it cannot be known */
   cwd: string | null;
   wrote: Wrote;
+  /** what `echo` and the like write into the pipe that is being read */
+  said?: Word[];
 }
 
+/** one of the two readings of a line whose shell is not known */
+type Half = ShellOptions & { half?: true };
+
 /** Files this very command line writes before it runs them: every text they can hold by then. `unsure`: something else changed them. */
-interface Wrote { files: Map<string, { texts: string[]; unsure: boolean }>; /** the line defines functions, so the order of its commands is not the written one */ functions: boolean }
+interface Wrote { files: Map<string, { texts: string[]; unsure: boolean }>; /** the line defines functions, so the order of its commands is not the written one */ functions: boolean; /** a command set with `trap` that depends on the folder it will run in */ trap?: string }
 
 const show = (words: Word[], max = 80) => {
   const s = words.map((w) => (w.dyn ? w.v.replace(/\u0000/g, '…') : /\s/.test(w.v) ? `"${w.v}"` : w.v)).join(' ');
@@ -741,15 +840,16 @@ function child(run: Run, text: string, flavor: Flavor, cwd: string | null, scrip
 function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cwdUnknown = false, wrote: Wrote = { files: new Map(), functions: false }, vars?: Values): Acc {
   if (flavor === 'auto') {
     // a shell that cannot even parse the text will not run it: then only the other reading counts
-    const a = analyze(src, o, 'posix', depth, cwdUnknown, wrote);
-    const b = analyze(src, o, 'powershell', depth, cwdUnknown, wrote);
+    const half: Half = { ...o, half: true };
+    const a = analyze(src, half, 'posix', depth, cwdUnknown, wrote);
+    const b = analyze(src, half, 'powershell', depth, cwdUnknown, wrote);
     if (a.unreadable && !b.unreadable) return b;
     if (b.unreadable && !a.unreadable) return a;
     a.merge(b);
     return a;
   }
   const acc = new Acc();
-  const at = { home: o.home, cwd: o.cwd };
+  const at = { home: o.home, cwd: o.cwd, either: !!(o as Half).half };
   /** the line with the variables it sets filled in; a `for` over a written-out list is read once per value */
   const reading = (pick: number) => {
     const v = new Vars(vars, pick);
@@ -773,7 +873,17 @@ function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cw
     const run: Run = { o, acc, depth, flavor, cwd: cwdUnknown ? null : o.cwd, wrote };
     let seg: Tok[] = [];
     let piped: string[] | undefined;
-    const flush = (op = '') => { if (seg.length) { const out = segment(run, seg, piped); piped = op === '|' ? out : undefined; } seg = []; };
+    const flush = (op = '') => {
+      if (seg.length) {
+        const out = segment(run, seg, piped);
+        piped = op === '|' ? out : undefined;
+        const words = seg.filter((t): t is Word => t.k === 'w');
+        if (op !== '|') run.said = undefined;
+        else if (/^(echo|printf|write-output)$/i.test(words[0]?.v ?? '')) run.said = [...(run.said ?? []), ...words.slice(1)];
+        else if (flavor === 'powershell' && words[0]?.quoted) run.said = [...(run.said ?? []), ...words];
+      }
+      seg = [];
+    };
     for (const t of toks) {
       if (t.k === 'op') {
         if (t.v === '&' && flavor === 'powershell' && seg.length === 0) { seg.push(t); continue; }
@@ -807,7 +917,9 @@ function resolvePath(run: Run, w: Word): string | null {
 function addPaths(run: Run, words: Word[], into: 'reads' | 'writes'): boolean {
   let ok = true;
   for (const w of words) {
-    const parts = run.flavor === 'powershell' && !w.quoted && w.v.includes(',') ? w.v.split(',').map((v) => ({ ...w, v })) : [w];
+    // "a","b" arrives as one word: the parts count, and the whole, as a name may hold a comma
+    const list = run.flavor === 'powershell' && w.v.includes(',') ? w.v.split(',').map((v) => ({ ...w, v })) : [];
+    const parts = !list.length ? [w] : w.quoted ? [w, ...list] : list;
     for (const part of parts) {
       const p = resolvePath(run, part);
       if (p === null) continue;
@@ -863,6 +975,37 @@ function args(words: Word[], valued: string[] = []): Args {
   return { all: words, pos, has, value };
 }
 
+/** Arguments the way Unix programs read them. `short`: letters that take a value (-A 3, -A3, -nA 3); `long`: names whose value may
+ *  stand on its own (--file x). Quotes make no difference to the program: '-d/' is an option too. */
+interface UnixArgs { pos: Word[]; opts: { name: string; value?: Word }[]; get(...names: string[]): Word[]; has(...names: string[]): boolean }
+function unixArgs(words: Word[], short = '', long = '', stopAtFirst = false): UnixArgs {
+  const takes = new Set(long.split(' '));
+  const pos: Word[] = [];
+  const opts: UnixArgs['opts'] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.v === '--') { pos.push(...words.slice(i + 1)); break; }
+    if (!/^-./.test(w.v)) { if (stopAtFirst) { pos.push(...words.slice(i)); break; } pos.push(w); continue; }
+    if (w.v.startsWith('--')) {
+      const eq = w.v.indexOf('=');
+      const name = (eq < 0 ? w.v : w.v.slice(0, eq)).slice(2);
+      opts.push({ name, value: eq >= 0 ? { ...w, v: w.v.slice(eq + 1) } : takes.has(name) ? words[++i] : undefined });
+      continue;
+    }
+    for (let k = 1; k < w.v.length; k++) {
+      const name = w.v[k];
+      if (!short.includes(name)) { opts.push({ name }); continue; }
+      opts.push({ name, value: k + 1 < w.v.length ? { ...w, v: w.v.slice(k + 1) } : words[++i] });
+      break;
+    }
+  }
+  return {
+    pos, opts,
+    get: (...names) => opts.flatMap((o) => (names.includes(o.name) && o.value ? [o.value] : [])),
+    has: (...names) => opts.some((o) => names.includes(o.name)),
+  };
+}
+
 /** Every text a file can hold when this command line gets to it; undefined when that cannot be known. */
 function textsOf(run: Run, path: string): string[] | undefined {
   const own = run.wrote.files.get(fold(path));
@@ -893,6 +1036,7 @@ function segment(run: Run, seg: Tok[], piped?: string[]): string[] | undefined {
   const cat = run.flavor === 'posix' ? catText(seg) : undefined;
   if (run.flavor === 'posix' && definesFunction(seg)) run.wrote.functions = true;
   let callOp = false;
+  let group: Word | undefined;
   for (let i = 0; i < seg.length; i++) {
     const t = seg[i];
     if (t.k === 'op') { callOp = true; continue; }
@@ -900,7 +1044,12 @@ function segment(run: Run, seg: Tok[], piped?: string[]): string[] | undefined {
     if (t.k === 'group') {
       // a group runs its own commands; a subshell does not move the caller's folder
       acc.merge(child(run, t.text, run.flavor, run.cwd, false, t.vars));
-      if (words.length === 0 && run.flavor === 'powershell' && t.kind === 'paren') words.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] });
+      const ps = run.flavor === 'powershell';
+      const name = words[0] && !words[0].dyn ? progName(words[0].v) : '';
+      group = undefined;
+      if (ps && t.kind === 'paren' && (!words.length || pathFrom(name, t.text))) words.push(group = { k: 'w', v: DYN, dyn: true, quoted: false, subs: [] });
+      // {} is the place of the name that xargs and find fill in
+      else if (ps && t.kind === 'block' && !t.text.trim() && /^(xargs|find)$/.test(name)) words.push({ k: 'w', v: '{}', dyn: false, quoted: true, subs: [] });
       continue;
     }
     if (t.k === 'redir') {
@@ -914,11 +1063,26 @@ function segment(run: Run, seg: Tok[], piped?: string[]): string[] | undefined {
       continue;
     }
     for (const s of t.subs) acc.merge(child(run, s, run.flavor, run.cwd, false, t.vars));
+    if (t.post) { // belongs to the bracket before it: (Get-Item x).Delete()
+      if (group && words[words.length - 1] === group) words[words.length - 1] = { ...group, v: group.v + t.v };
+      else methodCalls(run, DYN + t.v, show([{ ...t, v: DYN + t.v, dyn: true }]));
+      continue;
+    }
     words.push(t);
   }
   if (words.length) command(run, words, heredocs.length ? heredocs : piped ?? [], callOp);
   return cat && !cat.to ? [cat.text] : undefined;
 }
+
+/** PowerShell commands that read what files hold, and those that run, write or go to what they are given */
+const PS_CONTENT = lowerSet('get-content gc cat type select-string sls');
+const PS_PLACE = lowerSet(`. source import-module ipmo cd chdir set-location sl push-location pushd start-process saps invoke-item ii
+  set-content sc add-content ac out-file tee-object new-item ni mkdir md`);
+/** An argument in brackets (Join-Path $a b) is a path only known at run time. Not where the bracket is a plain listing whose
+ *  own path is read as a command anyway: Select-String foo (Get-ChildItem *.ts). */
+const pathFrom = (name: string, text: string) => PS_CONTENT.has(name)
+  ? !/^\s*(gci|dir|ls|get-childitem|gi|get-item|rvpa|resolve-path)(\s[^|;&{}()$\n]*)?$/i.test(text)
+  : PS_PLACE.has(name) || WRITE.has(name) || DELETE.has(name) || MOVE.has(name);
 
 /** `text`: what is written, where the line says so itself */
 function redirect(run: Run, target: Word, op: string, text?: string) {
@@ -992,25 +1156,56 @@ function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   outer.merge(own);
 }
 
+/** GIT_PAGER=x, PAGER=x, … before a command, in `export`, `env` or `$env:`: the value is a program other programs start. */
+function programVar(run: Run, w: Word, words: Word[]) {
+  const m = /^([A-Za-z_]\w*)(?:\+?=([\s\S]*))?$/.exec(w.v);
+  if (!m) return;
+  const [, name, value] = m;
+  if (name.toUpperCase() === 'NODE_OPTIONS' ? value === undefined || !(w.dyn || NODE_LOADS.test(value)) : !NAMES_PROGRAM.test(name)) return;
+  if (value !== undefined && !w.dyn && (HARMLESS_PROGRAM.test(value.trim()) || NULL_DEVICES.has(value.toLowerCase()))) return;
+  run.acc.raise('ask', `${show(words)} sets ${name}, which decides what other programs start`, true);
+}
+
+const PS_VERBS = 'Add|Clear|Compare|Convert|ConvertFrom|ConvertTo|Copy|Export|Find|ForEach|Format|Get|Group|Import|Invoke|Join|Measure|Move|New|Out|Read|Remove|Rename|Resolve|Select|Set|Sort|Split|Start|Stop|Tee|Test|Wait|Where|Write';
+const PS_CMDLET = new RegExp(`^(${PS_VERBS})-[A-Z][A-Za-z]+$`);
+
+/** A line is read both ways because its shell is not known. This command does not exist in the shell of this reading, so there it
+ *  does nothing; what it holds (redirections, $( … ), further commands) has been read on its own. The other reading judges it. */
+function notHere(run: Run, input: Word[]): boolean {
+  const words = input.slice(input.findIndex((w) => w.quoted || !/^[{}]$/.test(w.v)));
+  const head = words[0];
+  if (!head || head.quoted || head.subs.length) return false;
+  // PowerShell has no NAME=value before a command
+  if (run.flavor === 'powershell') return /^[A-Za-z_]\w*=/.test(head.v);
+  if (PS_CMDLET.test(head.v) || head.v === '%' || head.v === '?') return true;
+  // $_.Name and $x = …, where the line gives $x no value a POSIX shell would know
+  return !!head.unset && (/^\u0000\.[A-Z][A-Za-z]*$/.test(head.v) || (head.v === DYN && /^[-+*/%]?=$/.test(words[1]?.v ?? '')));
+}
+
 function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   const { acc } = run;
   let words = input;
+  if ((run.o as Half).half && notHere(run, input)) return;
   // reserved words, and leading assignments: FOO=1 cmd
   const reserved = run.flavor === 'posix' ? RESERVED_POSIX : RESERVED_PS;
   for (;;) {
-    if (words.length && !words[0].quoted && (reserved.has(words[0].v.toLowerCase()) || (run.flavor === 'posix' && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v)))) words = words.slice(1);
+    if (words.length && !words[0].quoted && (reserved.has(words[0].v.toLowerCase()) || (run.flavor === 'posix' && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v)))) { programVar(run, words[0], input); words = words.slice(1); }
     else break;
   }
   if (!words.length) return;
   // S="a b" on its own; one that names a program others start (GIT_PAGER="…") stays a question
   if (words.every((w) => w.sets && !STARTS_PROGRAMS.test(w.sets))) return;
   const head = words[0];
-  if (!head.quoted && RESERVED_HEADER.has(head.v.toLowerCase()) && run.flavor === 'posix') return;
+  if (!head.quoted && RESERVED_HEADER.has(head.v.toLowerCase()) && run.flavor === 'posix') {
+    // case x in (a) rm y;; – the commands behind the patterns are not told apart from them
+    if (head.v === 'case' && words.length > 3) acc.raise('ask', `${show(words)}: AtlasOS does not follow what a "case" runs`, true);
+    return;
+  }
   // posix function definition: name() { … } – the body is read as commands anyway
   if (run.flavor === 'posix' && /^[A-Za-z_][\w-]*\(\)$/.test(head.v)) return;
 
   if (run.flavor === 'powershell' && !callOp && (head.v.startsWith('$') || head.v.startsWith('[') || head.dyn && head.v.startsWith(DYN) && !head.subs.length || /^[\d'"]/.test(head.v) || head.quoted && !callOp)) {
-    if (head.quoted && words.length === 1) return; // a bare string is just output
+    if (head.quoted && !head.expr && words.length === 1) return; // a bare string is just output
     expression(run, words);
     return;
   }
@@ -1023,6 +1218,8 @@ function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boole
   const rest = words.slice(1);
   const a = args(rest);
   const line = show(words);
+  // an argument can call a method too: Write-Host $f.Delete()
+  for (const w of rest) if (w.expr) methodCalls(run, w.v, line);
 
   if (matchesPrefix(words, run.o.extra?.owner)) { acc.raise('owner', `${line} is on the owner's list in the policy`); return; }
 
@@ -1042,8 +1239,8 @@ function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boole
   const handler = HANDLERS[name];
   if (handler) { handler({ run, name, words, rest, a, line, heredocs }); return; }
 
-  if (READ.has(name) || extraRead) { readArgs(run, a.pos, line); return; }
-  if (SEARCH.has(name)) { readArgs(run, a.pos.slice(a.value('-e', '--regexp', '-pattern', '-f') ? 0 : 1), line); return; }
+  if (READ.has(name) || extraRead) { readArgs(run, WIN_SWITCH[name] ? a.pos.filter((w) => !WIN_SWITCH[name].test(w.v)) : a.pos, line); return; }
+  if (SEARCH.has(name)) { search(run, name, rest, line); return; }
   if (DELETE.has(name)) { remove(run, a, line, name); return; }
   if (MOVE.has(name)) {
     acc.raise('owner', `${line} moves or renames files`, false, 'move');
@@ -1080,6 +1277,65 @@ interface Call { run: Run; name: string; words: Word[]; rest: Word[]; a: Args; l
 
 function readArgs(run: Run, pos: Word[], line: string) {
   if (!addPaths(run, pos, 'reads')) run.acc.raise('ask', `${line} reads a path only known at run time`, true);
+}
+
+/** search programs: options with a value; the first other argument is the pattern unless an option gives it */
+const GREP_LONG = 'after-context before-context context max-count regexp file include exclude exclude-from exclude-dir label binary-files directories devices';
+const SEARCH_ARGS: Record<string, { short: string; long: string; pattern: string[]; none?: string[]; files: string[]; runs?: string[] }> = {
+  grep: { short: 'ABCmefdD', long: GREP_LONG, pattern: ['e', 'f', 'regexp', 'file'], files: ['f', 'file', 'exclude-from'] },
+  rg: {
+    short: 'ABCefgjmMrtTEd', pattern: ['e', 'f', 'regexp', 'file'], none: ['files', 'type-list'], files: ['f', 'file', 'ignore-file'], runs: ['pre', 'hostname-bin'],
+    long: 'after-context before-context color colors context context-separator dfa-size-limit encoding engine field-context-separator field-match-separator file generate glob hostname-bin hyperlink-format iglob ignore-file max-columns max-count max-depth max-filesize path-separator pre pre-glob regex-size-limit regexp replace sort sortr threads type type-add type-clear type-not',
+  },
+  ag: { short: 'ABCGmpW', long: 'after before context depth file-search-regex ignore ignore-dir max-count pager path-to-ignore width workers', pattern: [], files: ['p', 'path-to-ignore'], runs: ['pager'] },
+  ack: { short: 'ABCm', long: 'after-context before-context context max-count pager type ignore-dir ackrc', pattern: [], none: ['f'], files: ['ackrc'], runs: ['pager'] },
+};
+
+function search(run: Run, name: string, rest: Word[], line: string) {
+  if (name === 'findstr') {
+    const files: Word[] = [];
+    const pos: Word[] = [];
+    let given = false;
+    for (const w of rest) {
+      const m = /^[/-]{1,2}([a-z]+)(?::([\s\S]*))?$/i.exec(w.v);
+      if (!m) { pos.push(w); continue; }
+      const o = m[1].toLowerCase();
+      if (o === 'c' || o === 'g') given = true;
+      if (/^[fgd]$/.test(o) && m[2]) files.push(...m[2].split(';').map((v) => ({ ...w, v })));
+    }
+    readArgs(run, [...files, ...pos.slice(given ? 0 : 1)], line);
+    return;
+  }
+  if (name === 'select-string' || name === 'sls') { selectString(run, rest, line); return; }
+  const spec = SEARCH_ARGS[name] ?? SEARCH_ARGS.grep;
+  const u = unixArgs(rest, spec.short, spec.long);
+  const runs = spec.runs ? u.opts.find((o) => spec.runs!.includes(o.name) && (!o.value || o.value.v)) : undefined;
+  if (runs) run.acc.raise('ask', `${line} starts a program for what it searches (--${runs.name})`, true);
+  const given = u.has(...spec.pattern, ...(spec.none ?? []));
+  readArgs(run, [...u.get(...spec.files), ...u.pos.slice(given ? 0 : 1)], line);
+}
+
+/** Select-String [-Pattern] x [-Path] y */
+function selectString(run: Run, rest: Word[], line: string) {
+  const files: Word[] = [];
+  const pos: Word[] = [];
+  let pattern = false;
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i];
+    const m = w.quoted && !/^-[A-Za-z]+:/.test(w.v) ? null : /^-([A-Za-z]+)(?::([\s\S]*))?$/.exec(w.v);
+    if (!m) { pos.push(w); continue; }
+    const o = m[1].toLowerCase();
+    const isPath = /^(pspath|lp|pat?h?|l\w*path|li\w*)$/.test(o) && !/^list$/.test(o);
+    const takes = isPath || /^(pat\w+|inp\w*|inc\w*|exc\w*|enc\w*|co\w*|cu\w*)$/.test(o);
+    if (!takes) continue;
+    const value = m[2] ? { ...w, v: m[2] } : rest[++i];
+    if (isPath && value) {
+      files.push(value);
+      // -Path a, b
+      while (files[files.length - 1].v.endsWith(',') && rest[i + 1]) files.push(rest[++i]);
+    } else if (/^pat/.test(o)) pattern = true;
+  }
+  readArgs(run, [...files, ...pos.slice(pattern ? 0 : 1)], line);
 }
 
 /** What a copy to or from another machine touches here: read and written, as it cannot be told apart. */
@@ -1206,19 +1462,84 @@ function textScan(run: Run, text: string, what: string, line: string) {
   run.acc.raise('work', `${line} runs ${what}`);
 }
 
-function inlineCode(run: Run, code: string, line: string) {
+function inlineCode(run: Run, code: string, line: string, language = '') {
   for (const [re, what] of OWNER_TEXT) if (re.test(code)) { run.acc.raise('owner', `${line}: the code ${what}`); return; }
-  if (CODE_RISK.test(code)) run.acc.raise('ask', `${line} runs inline code that can reach files, processes or the network`, true, 'run');
+  const more = CODE_RISK_IN[language] ?? (/^(lua|php|rscript|julia)$/.test(language) ? CODE_RISK_IN.other : undefined);
+  if (CODE_RISK.test(code) || more?.test(code)) run.acc.raise('ask', `${line} runs inline code that can reach files, processes or the network`, true, 'run');
 }
 
-function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], line: string) {
+/** Perl and Ruby: options are bundled (-pe, -lane), -i edits the files that follow, and those files are read without being named in the code. */
+function perlRuby(run: Run, name: 'perl' | 'ruby', rest: Word[], heredocs: string[], line: string) {
   const { acc } = run;
-  const a = args(rest, ['-m', '-c', '-e', '--eval', '-p', '--print', '-r', '--require', '-W', '-X', '--import', '--loader']);
-  const code = a.value('-c', '-e', '--eval', '-p', '--print');
-  if (a.has('--test') || a.has('--run')) { acc.raise('work', `${line} runs the project's tests or scripts`); return; }
-  if (code && name !== 'deno') { if (code.dyn) acc.raise('ask', `${line} runs code built at run time`, true); else inlineCode(run, code.v, line); return; }
-  const mod = a.value('-m');
-  if (mod && /^py/.test(name)) {
+  const perl = name === 'perl';
+  const code: Word[] = [];
+  let odd = '';
+  let overFiles = false; // -n, -p, -i: the code runs for every line of the files that follow
+  let inPlace: Word | undefined;
+  let i = 0;
+  for (; i < rest.length; i++) {
+    const w = rest[i];
+    if (w.v === '--') { i++; break; }
+    if (!/^-./.test(w.v)) break;
+    if (w.v.startsWith('--')) { if (!/^--(version|help|disable|enable|encoding|yjit|jit)\b/.test(w.v)) odd ||= w.v; continue; }
+    for (let k = 1; k < w.v.length; k++) {
+      const f = w.v[k];
+      const tail = w.v.slice(k + 1);
+      if (f === 'e' || (perl && f === 'E')) { const c = tail ? { ...w, v: tail } : rest[++i]; if (c) code.push(c); break; }
+      if (f === 'i') { inPlace = { ...w, v: tail }; overFiles = true; break; }
+      if (f === 'n' || f === 'p') overFiles = true;
+      if (f === '0' || f === 'l') { k += /^[0-7xXa-fA-F]*/.exec(f === 'l' ? /^[0-7]*/.exec(tail)![0] : tail.replace(/[aceilnp].*$/, ''))![0].length; continue; }
+      if (f === 'F' || f === 'K' || (perl && f === 'C')) break; // a separator, an encoding
+      if (perl ? 'acnpstTuUvVwWXh'.includes(f) : 'acnplsSwWvUhy12'.includes(f)) continue;
+      if ((f === 'M' || f === 'm') && perl && /^(strict|warnings|utf8|feature|List::Util|Data::Dumper|Time::HiRes)(=[\w,]+)?$/.test(tail)) break;
+      if (f === 'r' && !perl) { const lib = tail || rest[++i]?.v; if (!/^(json|set|date|time|securerandom|bigdecimal)$/.test(lib ?? '')) odd ||= '-r'; break; }
+      odd ||= `-${f}`;
+      break;
+    }
+  }
+  const files = rest.slice(i);
+  if (odd) acc.raise('ask', `${line} uses ${name} with ${odd}, which can load code or change what runs`, true);
+  if (inPlace) {
+    // a backup name with a folder or a star puts the old text somewhere else
+    if (inPlace.dyn || /[*\\/]/.test(inPlace.v) || !addPaths(run, code.length ? files : files.slice(1), 'writes')) acc.raise('ask', `${line} edits a file only known at run time`, true);
+    acc.raise('work', `${line} edits files in place`, false, 'edit');
+  }
+  if (!code.length) { if (!files.length && rest.length && rest.every((w) => /^-[vV]$/.test(w.v))) return; programArg(run, name, files[0], heredocs, line); return; }
+  if (code.some((w) => w.dyn)) acc.raise('ask', `${line} runs code built at run time`, true);
+  else inlineCode(run, code.map((w) => w.v).join('\n'), line, name);
+  if (overFiles) acc.raise('ask', `${line} runs inline code over the files it is given`, true, 'run');
+  // Perl opens "cmd |" and "> file" among its arguments as a command and a file to write
+  if (perl && files.some((w) => /^\s*[|<>+]|\|\s*$/.test(w.v))) acc.raise('ask', `${line} hands Perl a name it runs or writes`, true);
+  if (!inPlace) readArgs(run, files, line);
+}
+
+function interpreter(run: Run, name: string, given: Word[], heredocs: string[], line: string) {
+  const { acc } = run;
+  if (name === 'perl' || name === 'ruby') { perlRuby(run, name, given, heredocs, line); return; }
+  const python = /^py/.test(name);
+  const flags = python ? ['-c'] : /^(node|bun|tsx|ts-node)$/.test(name) ? ['-e', '--eval', '-p', '--print'] : ['-e'];
+  // `-p -e code`: -p has no value of its own there
+  const rest = given.filter((w, i) => !(flags.includes(w.v) && flags.includes(given[i + 1]?.v)));
+  const valued = ['-m', '-c', '-e', '--eval', '-p', '--print', '-r', '--require', '-W', '-X', '--import', '--loader'];
+  // what follows the program belongs to it: in `node x.js -p y` nothing is inline code
+  const first = args(rest, valued).pos[0];
+  const own = first ? rest.slice(0, rest.indexOf(first)) : rest;
+  const a = args(rest, valued);
+  const before = args(own, valued);
+  const code = own.flatMap((w, i): Word[] => {
+    const long = /^(--eval|--print)=([\s\S]*)$/.exec(w.v);
+    if (long && flags.includes(long[1])) return [{ ...w, v: long[2] }];
+    return !w.quoted && flags.includes(w.v) && own[i + 1] ? [own[i + 1]] : [];
+  });
+  if (before.has('--test') || before.has('--run')) { acc.raise('work', `${line} runs the project's tests or scripts`); return; }
+  if (code.length && name !== 'deno') {
+    if (code.some((w) => w.dyn)) acc.raise('ask', `${line} runs code built at run time`, true);
+    else inlineCode(run, code.map((w) => w.v).join('\n'), line, name);
+    if (!python && before.has('-r', '--require', '--import', '--loader')) acc.raise('ask', `${line} loads a program before the inline code`, true);
+    return;
+  }
+  const mod = python ? before.value('-m') : undefined;
+  if (mod) {
     const m = mod.v.toLowerCase();
     const after = rest.slice(rest.indexOf(mod) + 1);
     if (m === 'pip') { pip(run, after, line); return; }
@@ -1236,10 +1557,14 @@ function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], l
     if (sub === 'eval') { const c = a.pos[1]; if (!c || c.dyn) acc.raise('ask', `${line} runs code built at run time`, true); else inlineCode(run, c.v, line); return; }
     if (sub === 'run' || sub === 'task') { const f = a.pos[1]; if (f) { const p = resolvePath(run, f); const t = p ? textsOf(run, p) : undefined; if (t && p) for (const x of t) programFile(run, p, x, line); else acc.raise('work', `${line} runs a program; AtlasOS cannot see everything a program does`); } return; }
   }
-  const file = a.pos[0];
+  programArg(run, name, a.pos[0], heredocs, line);
+}
+
+function programArg(run: Run, name: string, file: Word | undefined, heredocs: string[], line: string) {
+  const { acc } = run;
   // `-` is no file: the code comes from the input
   if (!file || (file.v === '-' && !file.quoted)) {
-    if (heredocs.length) { inlineCode(run, heredocs.join('\n'), line); return; }
+    if (heredocs.length) { inlineCode(run, heredocs.join('\n'), line, name); return; }
     acc.raise('ask', `${line} starts an interactive interpreter or reads code from input`, true);
     return;
   }
@@ -1349,7 +1674,7 @@ function npx(run: Run, rest: Word[], line: string) {
   if (BUILD.has(n) || /^(typescript|ts-node|tsx|eslint|prettier|vitest|jest|@biomejs\/biome|@playwright\/test|vue-tsc|svelte-check|concurrently|cross-env|npm-run-all|run-s|run-p|husky|lint-staged|tailwindcss|postcss|sass|less|tsup|unbuild|vite-node|c8|nyc)$/.test(n)) {
     if (/^(cross-env|concurrently|npm-run-all|run-s|run-p)$/.test(n)) {
       // these run other commands; follow them
-      if (n === 'cross-env') { command(run, restArgs.filter((w) => !/^[A-Za-z_]\w*=/.test(w.v)), [], false); return; }
+      if (n === 'cross-env') { for (const w of restArgs) if (/^[A-Za-z_]\w*=/.test(w.v)) programVar(run, w, [tool, ...restArgs]); command(run, restArgs.filter((w) => !/^[A-Za-z_]\w*=/.test(w.v)), [], false); return; }
       for (const w of restArgs) if (!w.v.startsWith('-')) acc.merge(child(run, n.startsWith('run-') || n === 'npm-run-all' ? `npm run ${w.v}` : w.v, 'posix', run.cwd, true));
       acc.raise('work', `${line} runs several commands`);
       return;
@@ -1460,6 +1785,18 @@ function git(c: Call) {
   const pos = a.pos.map((w) => w.v);
   const say = (level: Level, why: string, action?: string) => acc.raise(level, `${c.line} ${why}`, false, action);
   if (cwd !== null && cwd !== run.cwd) acc.reads.add(cwd);
+  const at = { ...run, cwd };
+  const dashes = rest.findIndex((w) => w.v === '--');
+  const options = dashes < 0 ? rest : rest.slice(0, dashes);
+  // git takes long options shortened: --outp=x
+  const saved = sub === 'archive' ? undefined : options.find((w) => /^--outpu?t?(=|$)/.test(w.v));
+  if (saved) {
+    const to = saved.v.includes('=') ? { ...saved, v: saved.v.slice(saved.v.indexOf('=') + 1) } : rest[rest.indexOf(saved) + 1];
+    if (!to || !addPaths(at, [to], 'writes')) acc.raise('ask', `${c.line} writes to a path only known at run time`, true);
+    say('work', 'writes its output to a file', 'edit');
+  }
+  if (sub === 'format-patch') for (const to of unixArgs(options, 'o', 'output-directory').get('o', 'output-directory')) if (!addPaths(at, [to], 'writes')) acc.raise('ask', `${c.line} writes to a path only known at run time`, true);
+  if (/^(ls-remote|archive|fetch|pull|clone)$/.test(sub) && options.some((w) => /^--(uplo?a?d?|exec)/.test(w.v) || (sub === 'clone' && /^-u/.test(w.v)))) acc.raise('ask', `${c.line} names the program that serves the other side`, true);
   const inRepo = (level: Level, why: string, action = 'commit') => { say(level, why, action); if (cwd !== null) acc.writes.add(cwd); else acc.raise('ask', `${c.line} works in a folder AtlasOS cannot work out`, true, 'fixed'); };
 
   switch (sub) {
@@ -1574,7 +1911,24 @@ function git(c: Call) {
     case 'hook': return say('ask', 'runs a git hook');
   }
   if (GIT_READ.has(sub)) {
-    if (sub === 'diff' && a.has('--output')) return say('work', 'writes a diff to a file');
+    if (sub === 'difftool' && !a.has('--tool-help')) {
+      const u = unixArgs(options, 'xt', 'extcmd tool');
+      for (const w of [...u.get('x', 'extcmd'), ...u.opts.flatMap((o) => (/^extc/.test(o.name) && o.name !== 'extcmd' && o.value ? [o.value] : []))]) if (!w.dyn) acc.merge(child(at, w.v, 'posix', cwd));
+      acc.raise('ask', `${c.line} starts a program for every changed file`, true);
+    }
+    if (sub === 'grep') {
+      if (options.some((w) => /^-[abcdghHiIlLnopqrvwWzEGPF]*O/.test(w.v) || /^--open/.test(w.v))) acc.raise('ask', `${c.line} starts a program with the files it finds`, true);
+      const u = unixArgs(rest, 'ABCmef', GREP_LONG);
+      readArgs(at, u.get('f', 'file'), c.line);
+      if (options.some((w) => /^--no-ind/.test(w.v))) readArgs(at, u.pos.slice(u.has('e', 'f', 'regexp', 'file') ? 0 : 1), c.line);
+    }
+    if (sub === 'diff' || sub === 'difftool') {
+      const files = rest.filter((w) => w.v !== '--' && !/^-./.test(w.v));
+      // two files anywhere on the disk; git does the same without the option when one of them lies outside the repository
+      if (options.some((w) => /^--no-ind/.test(w.v))) readArgs(at, files, c.line);
+      else addPaths(at, files.filter((w) => !w.dyn && /^([A-Za-z]:|[\\/~]|\.\.([\\/]|$))/.test(w.v)), 'reads');
+    }
+    if (sub === 'blame' || sub === 'annotate') readArgs(at, unixArgs(options, 'LSCM', 'contents ignore-revs-file').get('contents'), c.line);
     if (sub === 'archive' && a.has('-o', '--output')) { const o = a.value('-o', '--output'); if (o) addPaths(run, [o], 'writes'); return say('work', 'writes an archive'); }
     if (sub === 'ls-remote') acc.network = true;
     return;
@@ -1683,32 +2037,114 @@ function find(c: Call) {
   }
 }
 
+/** Programs that only read whatever names they are given. Not here: what an argument can make write or run (rg --pre, sort -o, git, find). */
+const XARGS_READ = lowerSet(`cat head tail wc ls dir grep egrep fgrep stat file basename dirname realpath readlink md5sum sha1sum sha256sum sha512sum shasum
+  du df diff cmp comm nl od hexdump strings cut echo printf jq test type gc get-content`);
+
 function xargs(c: Call) {
-  const rest = wrapped(c.rest, 'xargs').map((w) => w);
-  if (!rest.length) return;
-  const sub = new Acc();
-  command({ ...c.run, acc: sub }, [...rest, { k: 'w', v: DYN, dyn: true, quoted: false, subs: [] }], [], false);
-  c.run.acc.merge(sub);
+  const { run } = c;
+  const u = unixArgs(c.rest, 'aEILnPsdJRS', 'arg-file delimiter max-args max-procs max-chars', true);
+  // -e, -i and -l take a value only when it is attached
+  readArgs(run, u.get('a', 'arg-file'), c.line);
+  if (!u.pos.length) return;
+  const marks = [...u.get('I', 'J', 'replace'), ...(u.has('i', 'replace') ? [{ v: '{}' }] : [])].map((w) => w.v).filter(Boolean);
+  const inner = (name: Word) => [...u.pos.map((w) => (marks.some((m) => w.v.includes(m)) ? { ...w, v: marks.reduce((v, m) => v.split(m).join(name.v), w.v), dyn: name.dyn || w.dyn } : w)), ...(marks.length ? [] : [name])];
+  const as = (words: Word[]) => { const sub = new Acc(); command({ ...run, acc: sub }, words, [], false); return sub; };
+  const program = u.pos[0];
+  const name = progName(program.v);
+  // the names cannot be known. A command that only reads counts as reading below the folder it runs in; everything else is judged with an unknown path.
+  if (!program.dyn && !marks.some((m) => program.v.includes(m)) && XARGS_READ.has(name)) {
+    const sub = as(inner({ k: 'w', v: '.', dyn: false, quoted: false, subs: [] }));
+    if (sub.level === 'read' && !sub.writes.size) {
+      run.acc.merge(sub);
+      // names the line itself says: echo /etc/passwd | xargs cat
+      const told = [...c.heredocs, ...(run.said ?? []).map((w) => w.v)].flatMap((t) => t.split(/\s+|\\[n0t]/)).filter(Boolean).map((v): Word => ({ k: 'w', v, dyn: v.includes(DYN), quoted: true, subs: [] }));
+      readArgs(run, told, c.line);
+      return;
+    }
+  }
+  if (marks.length) run.acc.raise('ask', `${c.line} puts names it reads from its input into a command that does more than read`, true);
+  if (SHELLS.has(name) || INTERP.has(name)) run.acc.raise('ask', `${c.line} hands names it reads from its input to ${name}`, true);
+  run.acc.merge(as(inner({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] })));
+}
+
+/** the texts of program files given with -f; undefined when one cannot be read */
+function programTexts(run: Run, files: Word[]): string[] | undefined {
+  const out: string[] = [];
+  for (const f of files) {
+    const p = f.dyn ? null : resolvePath(run, f);
+    const t = p ? textsOf(run, p) : undefined;
+    if (!t) return undefined;
+    out.push(...t);
+  }
+  return out;
 }
 
 function sed(c: Call) {
-  const a = args(c.rest, ['-e', '--expression', '-f', '--file']);
-  if (c.a.has('-i', '--in-place') || c.rest.some((w) => /^-[a-z]*i/.test(w.v) && !w.v.startsWith('--'))) {
-    const files = a.value('-e', '--expression') ? a.pos : a.pos.slice(1);
-    if (!addPaths(c.run, files, 'writes')) c.run.acc.raise('ask', `${c.line} edits a file only known at run time`, true);
-    c.run.acc.raise('work', `${c.line} edits files in place`, false, 'edit');
-    return;
+  const { run } = c;
+  const u = unixArgs(c.rest, 'efl', 'expression file line-length');
+  const files = u.get('f', 'file');
+  const given = u.get('e', 'expression');
+  const operands = given.length || files.length ? u.pos : u.pos.slice(1);
+  const inPlace = c.rest.some((w) => /^-[nrszuE]*i/.test(w.v) || /^--in-/.test(w.v));
+  if (inPlace) {
+    if (!addPaths(run, operands, 'writes')) run.acc.raise('ask', `${c.line} edits a file only known at run time`, true);
+    run.acc.raise('work', `${c.line} edits files in place`, false, 'edit');
   }
-  const program = a.value('-e', '--expression')?.v ?? a.pos[0]?.v ?? '';
-  if (/(^|;|\s)[0-9,$]*\s*[we]\s|\/[gpI0-9]*[we]\b/.test(program)) { c.run.acc.raise('ask', `${c.line} has a sed program that writes files or runs commands`, true); return; }
-  readArgs(c.run, a.value('-e', '--expression') ? a.pos : a.pos.slice(1), c.line);
+  const texts = programTexts(run, files);
+  const program = [...(given.length || files.length ? given : u.pos.slice(0, 1)).map((w) => w.v), ...(texts ?? [])].join('\n');
+  if (!texts || /(^|;|\s)[0-9,$]*\s*[we]\s|\/[gpI0-9]*[we]\b/.test(program) || /(^|[;{}\n]|\/I?|\$|\d)\s*!?\s*[rRwWe](\s|$)|(^|[;{}\n]|\$|\d)[rRwW][\/.~]/.test(program) || /(^|[;{}\s\d$,\/!])s([^\w\s\\])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpiIm\d]*[we]/.test(program)) {
+    run.acc.raise('ask', `${c.line} has a sed program that opens other files or runs commands`, true);
+  }
+  readArgs(run, inPlace ? files : [...files, ...operands], c.line);
+}
+
+/** Does an awk program only compute and print? False as soon as something writes, runs, reads another file, or cannot be followed. */
+function awkOnlyPrints(src: string): boolean {
+  let prints = -1; // bracket depth of the print statement being read
+  let depth = 0;
+  let value = false; // the last thing read was a value: then / divides, otherwise it begins a pattern
+  for (let i = 0; i < src.length;) {
+    const rest = src.slice(i);
+    const c = src[i];
+    let m: RegExpExecArray | null;
+    if (c === '\n') { if (value || !/(,|&&|\|\||\\)\s*$/.test(src.slice(0, i))) prints = -1; i++; value = false; continue; }
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '#') { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue; }
+    if (c === '\\' && /^\\\r?\n/.test(rest)) { i += rest.indexOf('\n') + 1; continue; }
+    if (c === '"') { m = /^"(?:\\[\s\S]|[^"\\\n])*"/.exec(rest); if (!m) return false; i += m[0].length; value = true; continue; }
+    if (c === '/' && !value) { m = /^\/(?:\\.|[^/\\\n])*\//.exec(rest); if (!m || /\[[^\]]*\/$/.test(m[0])) return false; i += m[0].length; value = true; continue; }
+    // behind a bracket either could be meant
+    if (c === '/' && src.slice(0, i).trimEnd().endsWith(')') && /^\/[^\n]*\//.test(rest)) return false;
+    m = /^[A-Za-z_]\w*/.exec(rest);
+    if (m) {
+      if (/^(getline|system|ARGV|ARGC|PROCINFO|SYMTAB|FUNCTAB)$/.test(m[0])) return false;
+      if (/^printf?$/.test(m[0])) prints = depth;
+      value = !/^(printf?|return|if|else|while|do|in|case|delete|exit|BEGIN|END)$/.test(m[0]);
+      i += m[0].length;
+      continue;
+    }
+    m = /^(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?/.exec(rest);
+    if (m) { i += m[0].length; value = true; continue; }
+    if (rest.startsWith('||')) { i += 2; value = false; continue; }
+    if (c === '|' || c === '@') return false;
+    if (c === '>') { if (rest[1] === '=' ) { i += 2; value = false; continue; } if (prints >= 0 && depth <= prints) return false; i++; value = false; continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    if (c === ')' || c === ']' || c === '}') depth--;
+    if (c === ';' || c === '}') prints = -1;
+    value = c === ')' || c === ']';
+    i++;
+  }
+  return true;
 }
 
 function awk(c: Call) {
-  const a = args(c.rest, ['-f', '-v', '-F']);
-  const program = a.pos[0]?.v ?? '';
-  if (a.value('-f') || /system\s*\(|\|\s*"|>\s*"|getline|\|&/.test(program)) { c.run.acc.raise('ask', `${c.line} has an awk program that can run commands or write files`, true); return; }
-  readArgs(c.run, a.pos.slice(1), c.line);
+  const u = unixArgs(c.rest, 'FvfieEl', 'field-separator assign file include source exec load', true);
+  const program = u.pos[0];
+  // everything but separators, variables and plain switches can load, run or write something (-f, -i inplace, -o, -d, -l)
+  const odd = u.opts.some((o) => !/^([FvbcMnrsSt]|field-separator|assign|characters-as-bytes|traditional|posix|re-interval|sandbox|version|help|csv)$/.test(o.name));
+  if (odd || program?.dyn || !awkOnlyPrints(program?.v ?? '')) c.run.acc.raise('ask', `${c.line} has an awk program that can run commands or write files`, true);
+  readArgs(c.run, u.pos.slice(1), c.line);
 }
 
 function sortCmd(c: Call) {
@@ -1719,6 +2155,7 @@ function sortCmd(c: Call) {
 
 function cd(c: Call) {
   const { run } = c;
+  if (run.wrote.trap) run.acc.raise('ask', `${c.line} changes the folder in which ${run.wrote.trap} will run`, true);
   if (c.name === 'popd' || c.name === 'pop-location') { run.cwd = null; return; }
   const target = c.a.value('-path', '-literalpath') ?? c.a.pos[0];
   if (!target) { run.cwd = run.o.home; return; }
@@ -1728,6 +2165,7 @@ function cd(c: Call) {
 }
 
 function env(c: Call) {
+  for (const w of c.rest) if (/^[A-Za-z_]\w*=/.test(w.v)) programVar(c.run, w, c.words);
   const rest = c.rest.filter((w, i) => !(w.v.startsWith('-') && i === 0)).filter((w) => !/^[A-Za-z_]\w*=/.test(w.v));
   if (!rest.length) return;
   command(c.run, rest, c.heredocs, false);
@@ -1738,6 +2176,61 @@ function evalLike(c: Call) {
   if (!body.length) return;
   if (body.some((w) => w.dyn)) { c.run.acc.raise('ask', `${c.line} runs a command built at run time`, true); return; }
   c.run.acc.merge(child(c.run, body.map((w) => w.v).join(' '), c.run.flavor, c.run.cwd));
+}
+
+/** trap '…' EXIT: the text is a command that runs later */
+function trap(c: Call) {
+  const { run } = c;
+  const pos = c.rest[0]?.v === '--' ? c.rest.slice(1) : c.rest;
+  const body = pos[0];
+  // -p and -l list, - and '' take the command away, a signal alone resets it
+  if (!body || pos.length < 2 || body.v === '' || /^(-|-p|-l|\d+)$/.test(body.v)) return;
+  if (body.dyn) { run.acc.raise('ask', `${c.line} sets a command built at run time`, true); return; }
+  const here = child(run, body.v, 'posix', run.cwd);
+  run.acc.merge(here);
+  // it runs in the folder the line is in by then
+  const later = child(run, body.v, 'posix', null);
+  if (later.level !== here.level || later.reasons.length !== here.reasons.length) run.wrote.trap = c.line;
+}
+
+/** Import-Module: a file is run like a script; an installed module by its name is one the owner put there. */
+function importModule(c: Call) {
+  const { run } = c;
+  const a = args(c.rest, ['-prefix', '-function', '-cmdlet', '-variable', '-alias', '-argumentlist', '-args', '-minimumversion', '-requiredversion', '-maximumversion', '-version', '-scope']);
+  const named = c.a.value('-name', '-assembly', '-moduleinfo');
+  for (const w of [...(named ? [named] : []), ...a.pos.filter((p) => p !== named)]) {
+    for (const v of w.v.split(',').map((x) => x.trim()).filter(Boolean)) {
+      const one = { ...w, v };
+      if (one.dyn) run.acc.raise('ask', `${c.line} loads a module only known at run time`, true);
+      else if (/\.(psm1|ps1)$/i.test(v)) script(run, one, []);
+      else if (/[\\/]|^\.|\.(psd1|dll|cdxml|xaml)$/i.test(v)) { readArgs(run, [one], c.line); run.acc.raise('ask', `${c.line} loads code from ${v}, which AtlasOS cannot judge`, true); }
+    }
+  }
+}
+
+/** what a pipeline item is asked for by name, without being changed: % FullName */
+const PLAIN_PROPERTY = /^(name|fullname|basename|extension|length|directory|directoryname|parent|root|mode|attributes|exists|isreadonly|linktype|target|versioninfo|lastwritetime\w*|creationtime\w*|lastaccesstime\w*|ps\w+|id|processname|path|line|linenumber|filename|matches|groups|value|key|keys|values|count|status|displayname|version|source|definition|cpu|ws|workingset\w*|handles|starttime|commandline|company|description|title|text|message|date|day|month|year|hour|minute|second|url|uri|type|state|size|sum|average|minimum|maximum|property|group|node|innertext)$/i;
+
+/** gci | % Delete, ForEach-Object -MemberName MoveTo x. Script blocks have been read as groups. */
+function forEach(c: Call) {
+  const { run } = c;
+  const a = args(c.rest, ['-membername', '-argumentlist', '-args', '-inputobject', '-throttlelimit', '-timeoutseconds', '-begin', '-process', '-end', '-remainingscripts', '-parallel']);
+  const given = c.rest.find((w) => /^-m\w*(:.+)?$/i.test(w.v));
+  const member = given ? (given.v.includes(':') ? { ...given, v: given.v.slice(given.v.indexOf(':') + 1) } : c.rest[c.rest.indexOf(given) + 1]) : a.pos[0];
+  if (!member || (!given && /^\d+$/.test(member.v))) return;
+  if (member.dyn) { run.acc.raise('ask', `${c.line} calls a method only known at run time`, true); return; }
+  const withArgs = a.pos.length > (given ? 0 : 1) || c.rest.some((w) => /^-ar\w*/i.test(w.v));
+  if (!withArgs && PLAIN_PROPERTY.test(member.v)) return;
+  methodCalls(run, `${DYN}.${member.v}()`, c.line);
+}
+
+/** uniq in out, xxd in out: the second name is written */
+function secondWritten(c: Call) {
+  const pos = c.name === 'uniq' ? unixArgs(c.rest, 'fsw', 'skip-fields skip-chars check-chars').pos : args(c.rest, ['-c', '-g', '-l', '-o', '-s', '-n', '-R', '-cols', '-len', '-seek', '-name']).pos;
+  readArgs(c.run, pos.slice(0, 1), c.line);
+  if (!pos[1] || pos[1].v === '-') return;
+  if (!addPaths(c.run, [pos[1]], 'writes')) c.run.acc.raise('ask', `${c.line} writes to a path only known at run time`, true);
+  c.run.acc.raise('work', `${c.line} writes a file`, false, 'edit');
 }
 
 function source(c: Call) {
@@ -1792,7 +2285,13 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
   if (/^(move|rename)$/.test(verb)) { run.acc.raise('owner', `${line} moves or renames`); addPaths(run, pathWords, 'writes'); return; }
   if (/^(install|register|publish|send|push|grant|revoke|enable|disable|block|protect|unprotect|lock|unlock|suspend|resume|restart|stop|connect|disconnect|enter|exit|approve|deny|update|set)$/.test(verb)) {
     if (verb === 'set' && /^(content|location|variable|strictmode|psdebug|alias|item)$/.test(noun ?? '')) {
-      if (noun === 'item' && a.all.some((w) => /^(env|variable|alias|function):/i.test(w.v))) return;
+      if (noun === 'item' && a.all.some((w) => /^(env|variable|alias|function):/i.test(w.v))) {
+        const [target, value] = a.pos;
+        const m = /^env:[\\/]?(\w+)$/i.exec((a.value('-path', '-literalpath') ?? target)?.v ?? '');
+        const to = a.value('-value') ?? value;
+        if (m) programVar(run, { k: 'w', v: `${m[1]}=${to?.v ?? DYN}`, dyn: !to || to.dyn, quoted: false, subs: [] }, a.all);
+        return;
+      }
       if (noun === 'content' || noun === 'item') { if (!addPaths(run, pathWords.slice(0, 1), 'writes')) run.acc.raise('ask', `${line} writes to a path only known at run time`, true); run.acc.raise('work', `${line} writes files`, false, 'edit'); }
       return;
     }
@@ -1801,7 +2300,7 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
     return;
   }
   if (/^(new|add|copy|export|expand|compress|import|edit|save|set|out|unblock|initialize|merge|checkpoint|backup|restore|sync|convert|mount|dismount|use)$/.test(verb)) {
-    if (verb === 'import' && (noun === 'module' || noun === 'csv' || noun === 'clixml' || noun === 'localizeddata' || noun === 'powershelldatafile')) { readArgs(run, pathWords, line); return; }
+    if (verb === 'import' && (noun === 'csv' || noun === 'clixml' || noun === 'localizeddata' || noun === 'powershelldatafile')) { readArgs(run, pathWords, line); return; }
     if (verb === 'new' && /^(object|guid|timespan|variable|alias|psdrive)$/.test(noun ?? '')) return;
     if (verb === 'add' && noun === 'type') { run.acc.raise('ask', `${line} compiles and loads code`, true); return; }
     if (verb === 'add' && noun === 'member') return;
@@ -1815,10 +2314,19 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
 
 /** PowerShell expression statements: $x = …, $f.Delete(), [IO.File]::WriteAllText(…) */
 function expression(run: Run, words: Word[]) {
-  const text = words.map((w) => w.v).join(' ');
   const line = show(words);
-  // assignment: classify what is assigned
+  // assignment: classify what is assigned. Written without blanks, $x=git push, it is one word with what follows
+  if (/^\u0000(\.\w+)*[-+*/%]?=[^=]/.test(words[0].v)) {
+    const at = words[0].v.indexOf('=');
+    words = [{ ...words[0], v: words[0].v.slice(0, at).replace(/[-+*/%]$/, ''), quoted: false }, { k: 'w', v: '=', dyn: false, quoted: false, subs: [] }, { ...words[0], v: words[0].v.slice(at + 1), dyn: words[0].v.slice(at + 1).includes(DYN), subs: [], env: undefined }, ...words.slice(1)];
+  }
   const eq = words.findIndex((w) => /^[-+*/%]?=$/.test(w.v));
+  if (eq > 0) {
+    const target = words[0];
+    const value = words[eq + 1];
+    if (target.env && target.v === DYN) programVar(run, { ...target, v: `${target.env}=${words.length === eq + 2 ? value.v : DYN}`, dyn: words.length !== eq + 2 || value.dyn }, words);
+    if (/\.(isreadonly|attributes|creationtime\w*|lastwritetime\w*|lastaccesstime\w*)$/i.test(target.v)) run.acc.raise('ask', `${line} changes a file AtlasOS cannot work out`, true);
+  }
   if (eq > 0 && eq < words.length - 1) {
     const rhs = words.slice(eq + 1);
     if (/^[a-z][\w-]*$/i.test(rhs[0].v) && !rhs[0].quoted) { command(run, rhs, [], false); return; }
@@ -1826,10 +2334,53 @@ function expression(run: Run, words: Word[]) {
     return;
   }
   for (const w of words) for (const s of w.subs) run.acc.merge(child(run, s, 'powershell', run.cwd));
-  const calls = [...text.matchAll(/(\[[\w.]+\]::|\.)(\w+)\s*\(/g)].map((m) => ({ type: m[1], method: m[2] }));
-  for (const { type, method } of calls) {
+  methodCalls(run, words.map((w) => w.v).join(' '), line);
+}
+
+/** The arguments of a call that opens at `at`, as written, split at the commas between them; undefined when the bracket never closes. */
+function callArgs(text: string, at: number): string[] | undefined {
+  let end: number;
+  try { end = closeOf(text, at, 'powershell') - 1; } catch { return undefined; }
+  const out: string[] = [];
+  let from = at + 1;
+  for (let i = from; i < end; i++) {
+    const c = text[i];
+    if (c === '`') i++;
+    else if (c === "'" || c === '"') { const q = text.indexOf(c, i + 1); if (q < 0 || q >= end) return undefined; i = q; }
+    else if (c === '(' || c === '{' || c === '[') { try { i = closeOf(text, i, 'powershell') - 1; } catch { return undefined; } }
+    else if (c === ',') { out.push(text.slice(from, i)); from = i + 1; }
+  }
+  if (text.slice(from, end).trim() || out.length) out.push(text.slice(from, end));
+  return out;
+}
+
+/** [IO.File]::WriteAllText(…), $f.Delete(), $list.ForEach({ … }): what the methods do, and the commands among their arguments */
+function methodCalls(run: Run, text: string, line: string) {
+  // $x.$name(…): the method has no name here
+  if (/(\.|::)\u0000\s*\(/.test(text)) run.acc.raise('ask', `${line} calls a method only known at run time`, true);
+  for (const call of text.matchAll(/(\[[\w.]+\]::|\.|::)(\w+)\s*\(/g)) {
+    const [, type, method] = call;
     const m = method.toLowerCase();
     const t = type.toLowerCase();
+    const given = callArgs(text, call.index + call[0].length - 1);
+    if (!given) { run.acc.raise('ask', `${line} has a call AtlasOS cannot follow`, true); continue; }
+    const lexed = given.map((g): Tok[] => { try { return lexPowerShell(g, { home: run.o.home, cwd: run.cwd ?? run.o.cwd }); } catch { return []; } });
+    for (const tok of lexed.flat()) {
+      if (tok.k === 'group') run.acc.merge(child(run, tok.text, 'powershell', run.cwd));
+      else if (tok.k === 'w') for (const s of tok.subs) run.acc.merge(child(run, s, 'powershell', run.cwd));
+    }
+    /** the path in the n-th argument; one that is computed cannot be known */
+    const place = (n: number, into: 'reads' | 'writes') => {
+      const w = lexed[n];
+      // 'a' + $b is one word when written without blanks
+      if (w?.length !== 1 || /['")]\s*\+|\+\s*['"($]/.test(given[n]) || w[0].k !== 'w' || (w[0].expr && !w[0].quoted && w[0].v.includes('(')) || !addPaths(run, [w[0]], into)) run.acc.raise('ask', `${line} ${into === 'reads' ? 'reads' : 'writes to'} a path AtlasOS cannot work out`, true);
+    };
+    // $list.ForEach('Delete')
+    const named = lexed[0]?.[0];
+    if (m === 'foreach' && named?.k === 'w' && !PLAIN_PROPERTY.test(named.v)) {
+      if (named.dyn || !/^\w+$/.test(named.v)) run.acc.raise('ask', `${line} calls a method only known at run time`, true);
+      else methodCalls(run, `${DYN}.${named.v}()`, line);
+    }
     const fileType = /\[(system\.)?io\.(file|directory|fileinfo|directoryinfo|path)\]::/.test(t);
     if (/\[(system\.)?environment\]::/.test(t) && m === 'setenvironmentvariable') { run.acc.raise('owner', `${line} changes environment variables of the user or the machine`, false, 'fixed'); continue; }
     if (/^(delete|deletefile|deletedirectory)$/.test(m) || fileType && m === 'replace') { run.acc.raise('owner', `${line} deletes files`); continue; }
@@ -1838,13 +2389,12 @@ function expression(run: Run, words: Word[]) {
     if (/^(upload\w*|send\w*|post\w*|put\w*)$/.test(m)) { run.acc.raise('owner', `${line} sends data out`); continue; }
     if (/^(download\w*)$/.test(m)) { run.acc.network = true; run.acc.raise('ask', `${line} downloads to a place AtlasOS cannot check`, true); continue; }
     if (fileType && /^(write\w*|append\w*|create\w*|copy|copyto|open|openwrite|setattributes|setlastwritetime|encrypt|decrypt)$/.test(m)) {
-      const lit = /\(\s*(['"])(.*?)\1/.exec(text.slice(text.toLowerCase().indexOf(m)));
-      if (lit) addPaths(run, [{ k: 'w', v: lit[2], dyn: false, quoted: true, subs: [] }], 'writes');
-      else run.acc.raise('ask', `${line} writes to a path AtlasOS cannot work out`, true);
+      if (m === 'copy') { place(0, 'reads'); place(1, 'writes'); } else place(0, 'writes');
       run.acc.raise('work', `${line} writes files`, false, 'edit');
       continue;
     }
-    if (/^(tostring|trim|trimstart|trimend|split|substring|tolower|toupper|tolowerinvariant|toupperinvariant|contains|startswith|endswith|indexof|lastindexof|replace|join|format|equals|gettype|gethashcode|padleft|padright|insert|remove|add|containskey|containsvalue|getenumerator|toarray|tolist|where|foreach|sort|reverse|clone|parse|tryparse|readalltext|readalllines|readallbytes|exists|getfiles|getdirectories|getfilesystementries|enumeratefiles|enumeratedirectories|getfilename|getfilenamewithoutextension|getextension|getdirectoryname|combine|getfullpath|gettemppath|getrandomfilename|now|today|tostring|frombase64string|tobase64string|getbytes|getstring|matches|match|ismatch|escape|unescape|round|floor|ceiling|abs|sqrt|pow|max|min|sum|count|getvalue|item|keys|values|normalize|compareto|isnullorempty|isnullorwhitespace|concat|getcurrentdirectory|getenvironmentvariable|getenvironmentvariables|getfolderpath|newguid|tochararray|getlength|getupperbound|getlowerbound|exp|log|log10|getcurrentprocess|getprocesses|getprocessesbyname|getattributes|getlastwritetime|getcreationtime)$/.test(m)) continue;
+    if (fileType && /^(readall\w+|get(files|directories|filesystementries)|enumerate(files|directories))$/.test(m)) { place(0, 'reads'); continue; }
+    if (/^(tostring|trim|trimstart|trimend|split|substring|tolower|toupper|tolowerinvariant|toupperinvariant|contains|startswith|endswith|indexof|lastindexof|replace|join|format|equals|gettype|gethashcode|padleft|padright|insert|remove|add|containskey|containsvalue|getenumerator|toarray|tolist|where|foreach|sort|reverse|clone|parse|tryparse|readalltext|readalllines|readallbytes|exists|getfiles|getdirectories|getfilesystementries|enumeratefiles|enumeratedirectories|getfilename|getfilenamewithoutextension|getextension|getdirectoryname|combine|getfullpath|gettemppath|getrandomfilename|now|today|tostring|frombase64string|tobase64string|getbytes|getstring|matches|match|ismatch|escape|unescape|round|floor|ceiling|abs|sqrt|pow|max|min|sum|count|getvalue|item|keys|values|normalize|compareto|isnullorempty|isnullorwhitespace|concat|getcurrentdirectory|getenvironmentvariable|getenvironmentvariables|getfolderpath|newguid|tochararray|getlength|getupperbound|getlowerbound|exp|log|log10|getcurrentprocess|getprocesses|getprocessesbyname|getattributes|getlastwritetime|getcreationtime|add(days|hours|minutes|seconds|months|years)|touniversaltime|tolocaltime|to(short|long)datestring)$/.test(m)) continue;
     run.acc.raise('ask', `${line} calls the method ${method}, which AtlasOS does not know`, true);
   }
 }
@@ -1864,7 +2414,15 @@ const HANDLERS: Record<string, (c: Call) => void> = {
   eval: evalLike, 'invoke-expression': invokeExpression, iex: invokeExpression,
   source, '.': source,
   'start-process': startProcess, saps: startProcess,
-  'invoke-command': invokeCommand, icm: invokeCommand, 'start-job': invokeCommand, 'start-threadjob': invokeCommand, 'foreach-object': () => {}, '%': () => {},
+  'invoke-command': invokeCommand, icm: invokeCommand, 'start-job': invokeCommand, 'start-threadjob': invokeCommand, 'foreach-object': forEach, '%': forEach,
+  trap, 'import-module': importModule, ipmo: importModule, uniq: secondWritten, xxd: secondWritten,
+  // tr only reads its input: its arguments are sets of characters
+  tr: () => {},
+  cut: (c) => readArgs(c.run, unixArgs(c.rest, 'bcdf', 'bytes characters delimiter fields output-delimiter').pos, c.line),
+  ipconfig: (c) => {
+    if (c.rest.every((w) => /^[/-]{1,2}(all|allcompartments|displaydns|showclassid6?|\?)$/i.test(w.v) || !/^[/-]/.test(w.v))) return;
+    c.run.acc.raise('owner', `${c.line} changes the network settings`, false, 'fixed');
+  },
   timeout: (c) => { if (c.rest.some((w) => /^\/t$/i.test(w.v))) return; const r = c.rest.filter((w) => !w.v.startsWith('-')); if (/^\d/.test(r[0]?.v ?? '') && r.length > 1) command(c.run, r.slice(1), c.heredocs, false); else if (r.length && !/^\d/.test(r[0].v)) c.run.acc.raise('ask', `${c.line}: AtlasOS cannot read this timeout command`, true); },
   watch: (c) => { const r = c.rest.filter((w) => !w.v.startsWith('-')); if (r.length) command(c.run, r, [], false); },
   npm: (c) => jsPackage(c.run, 'npm', c.rest, c.line), pnpm: (c) => jsPackage(c.run, 'pnpm', c.rest, c.line), yarn: (c) => jsPackage(c.run, 'yarn', c.rest, c.line),
@@ -1910,12 +2468,13 @@ const HANDLERS: Record<string, (c: Call) => void> = {
     if (!addPaths(c.run, c.a.pos.filter((w) => !/^-/.test(w.v)), 'writes')) c.run.acc.raise('ask', `${c.line} creates a folder only known at run time`, true);
     c.run.acc.raise('work', `${c.line} creates folders`, false, 'edit');
   },
-  'select-string': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath')].filter((w): w is Word => !!w), c.line),
-  'get-childitem': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...c.a.pos.slice(0, 1)].filter((w): w is Word => !!w), c.line),
-  'get-content': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...c.a.pos.slice(0, 1)].filter((w): w is Word => !!w), c.line),
-  echo: () => {}, 'write-output': () => {}, 'write-host': () => {}, printf: () => {}, export: () => {}, set: () => {},
+  // every name counts: Get-Content a, b
+  'get-childitem': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...args(c.rest, ['-filter', '-include', '-exclude', '-depth', '-attributes']).pos].filter((w): w is Word => !!w), c.line),
+  'get-content': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...args(c.rest, ['-totalcount', '-head', '-first', '-tail', '-last', '-readcount', '-encoding', '-delimiter', '-filter', '-include', '-exclude', '-stream']).pos].filter((w): w is Word => !!w), c.line),
+  echo: () => {}, 'write-output': () => {}, 'write-host': () => {}, printf: () => {},
+  export: (c) => { for (const w of c.rest) programVar(c.run, w, c.words); }, set: (c) => { for (const w of c.rest) if (w.v.includes('=')) programVar(c.run, w, c.words); },
 };
-HANDLERS.gci = HANDLERS.ls = HANDLERS.dir = (c) => readArgs(c.run, c.a.pos.filter((w) => !/^\/[a-z]$/i.test(w.v)), c.line);
+HANDLERS.gci = HANDLERS.ls = HANDLERS.dir = (c) => readArgs(c.run, c.a.pos.filter((w) => !(c.name === 'dir' && WIN_SWITCH.dir.test(w.v))), c.line);
 HANDLERS.gc = HANDLERS.cat = HANDLERS.type = (c) => readArgs(c.run, c.a.pos, c.line);
 
 // ───────────────────────── entry ─────────────────────────

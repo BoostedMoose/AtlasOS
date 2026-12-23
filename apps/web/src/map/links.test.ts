@@ -101,7 +101,7 @@ function stage(things: Thing[]): { s: Stage; go: (dt?: number) => { busy: number
   const s: Stage = {
     ctx, view, world, t: 0, dt: 0, frame: 1, phone: false, reduced: false, area: { l: 0, t: 0, r: 1000, b: 600 }, selected: null, hover: null,
     layers: { projects: true, agents: true, apps: true, memory: true, links: true, files: true },
-    at: () => null, box: nodeOf, anchor: (id) => anchors.get(id) ?? null, claim: () => true, busy: () => count.busy++, ambient: () => count.ambient++,
+    at: () => null, box: nodeOf, anchor: (id) => anchors.get(id) ?? null, claim: () => true, busy: () => count.busy++, ambient: () => count.ambient++, later: () => {},
   };
   return { s, anchors, go: (dt = 1 / 60) => { s.dt = dt; s.t += dt; s.frame++; for (const n of world.byKey.values()) n.frame = s.frame; count.busy = count.ambient = count.strokes = 0; layer.draw(s); return { ...count }; } };
 }

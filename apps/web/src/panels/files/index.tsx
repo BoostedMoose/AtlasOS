@@ -146,7 +146,7 @@ export function FileBody({ file, line, onChanged }: { file: Entry; line?: number
         <Btn kind={file.dir ? 'pri' : 'ghost'} onClick={() => fire('file.open', { path: file.path })}>{file.dir ? 'Open' : 'Open in editor'}</Btn>
         <Btn kind="ghost" onClick={() => fire('file.reveal', { path: file.path })}>Reveal in file manager</Btn>
         <Btn kind="ghost" onClick={() => setGive(!give)}>Give to agent as context</Btn>
-        {!file.dir && <Btn kind="ghost" onClick={() => attachToChat(file)} title="Adds the file to the conversation open in Chats, or to a new one">Attach to chat</Btn>}
+        {!file.dir && <Btn kind="ghost" onClick={() => attachToChat(file)} title="Adds the file to the conversation open in History, or to a new one">Attach to chat</Btn>}
       </div>
       {give && <DispatchForm project={project?.id} context={file.path} onDone={() => setGive(false)} />}
       <div className="danger">

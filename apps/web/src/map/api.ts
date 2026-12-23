@@ -40,6 +40,8 @@ export interface MapView {
   highlight(thing: string | null): void;
   /** The camera goes along with an agent until the owner moves the map; null: stop. */
   follow(agent: string | null): void;
+  /** How the camera goes along. subagents: it keeps those at work in view together with their agent (default false). */
+  setFollow(opts: { subagents: boolean }): void;
   home(): void;
   /** Zoom at the middle of the free area; steps > 0: in. */
   zoomBy(steps: number): void;

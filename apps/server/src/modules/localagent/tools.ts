@@ -85,7 +85,7 @@ export function show(cwd: string, abs: string): string {
 function denied(reason: string | undefined, brief: string, files?: string[]): ToolOutcome {
   return {
     ok: false, denied: true, brief, files,
-    output: `Permission denied: ${(reason || 'not allowed').replace(/\.+$/, '')}. Do not retry the same call. Find another way that stays within what is allowed, or call finish and explain what you would need.`,
+    output: `Permission denied: ${(reason || 'not allowed').replace(/\.+$/, '')}. Do not retry the same call and do not try the same thing another way. Go on with what does not depend on it, or call finish and explain what you would need.`,
   };
 }
 

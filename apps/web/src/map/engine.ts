@@ -4,7 +4,8 @@ import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import { createAgents, type AgentsLayer } from './agents.ts';
 import type { Crumb, Layer, MapEvents, MapView } from './api.ts';
 import { Boxes, lifeOf, type Ghost, type Life, type Living, type Look } from './boxes.ts';
-import { fitCam, lasts, pace, path, rubber, type Path } from './flight.ts';
+import { placeOf } from './agents-place.ts';
+import { apart, fitCam, fitGroup, keeps, lasts, pace, path, rubber, type Path } from './flight.ts';
 import { listen, type Listener } from './input.ts';
 import { createLinks } from './links.ts';
 import { keep, type Keep } from './memory.ts';
@@ -23,8 +24,8 @@ const TILT = { home: 0.34, deep: 0.5, page: 0.14 }, TILT_PHONE = { home: 0.18, d
 /** a point of a box that a hand holds: the box may rise meanwhile, the point stays under the hand */
 interface Grip { p: Pt; key: string | null }
 
-/** where the camera wants to be: the overview, a box, or nowhere in particular (the owner moved it) */
-type Aim = { home: true } | { key: string } | null;
+/** where the camera wants to be: the overview, a box (with: together with others), or nowhere in particular (the owner moved it) */
+type Aim = { home: true } | { key: string; with?: string[] } | null;
 
 export class Engine implements MapView {
   readonly view = new View();
@@ -93,6 +94,9 @@ export class Engine implements MapView {
   private crumbs: Crumb[] = [];
   private follows: string | null = null;
   private steps: { key: string; at: number }[] = [];
+  /** the camera keeps the subagents of the one it follows in view, and where they have been of late */
+  private withSubs = false;
+  private helped: { id: string; key: string; at: number }[] = [];
   private framedAt = 0;
   private framedKey = '';
 
@@ -103,6 +107,8 @@ export class Engine implements MapView {
   private last = 0;
   private busy = false;
   private breathes = false;
+  /** ms until a layer wants a frame, although the map is at rest */
+  private due = Infinity;
   private failed = false;
   private claims: Box[] = [];
   /** claims of the layers in the last frame: names of boxes make room for them */
@@ -144,7 +150,7 @@ export class Engine implements MapView {
       area: { l: 0, t: 0, r: 0, b: 0 }, selected: null, hover: null,
       layers: Object.fromEntries(LAYERS.map((l) => [l, true])) as Record<Layer, boolean>,
       at: (p) => this.at(p), box: (id) => this.boxFor(id), anchor: (id) => this.anchor(id), claim: (b) => this.claim(b),
-      busy: () => { this.busy = true; }, ambient: () => { this.breathes = true; },
+      busy: () => { this.busy = true; }, ambient: () => { this.breathes = true; }, later: (ms) => { this.due = Math.min(this.due, ms); },
     };
     this.look = {
       calm: true, weight: this.weight, highlight: null, ghosts: this.ghosts, chips: this.chips, now: Date.now(), floor: 0,
@@ -187,9 +193,17 @@ export class Engine implements MapView {
   follow(agent: string | null) {
     if (agent === this.follows) return;
     this.follows = agent;
-    this.steps = [];
+    this.steps = []; this.helped = [];
     this.framedAt = 0; this.framedKey = '';
     this.emit('follow', agent);
+    this.kick();
+  }
+  setFollow(opts: { subagents: boolean }) {
+    if (opts.subagents === this.withSubs) return;
+    this.withSubs = opts.subagents;
+    this.helped = [];
+    // the owner asked for another frame: it does not wait for its turn
+    this.framedKey = '';
     this.kick();
   }
   home() { this.unfollow(); this.fly({ home: true }); }
@@ -383,6 +397,13 @@ export class Engine implements MapView {
     return fitCam(r, a, { ...o, column: this.phone && contained * r.w < aw * 0.62 });
   }
 
+  /** the camera that shows a box together with others, as far as that leaves it readable */
+  private groupOf(n: Node, others: Node[]) {
+    const a = this.stage.area, pad = this.phone ? 18 : clamp(Math.min(a.r - a.l, a.b - a.t) * 0.08, 24, 64);
+    return fitGroup(this.frameOf(n), n.rect, others.map((x) => x.rect), a, { w: this.w, h: this.h, pad, tiltOf: (zoom) => this.tiltOf(zoom, 0), least: this.phone ? 84 : 120 });
+  }
+  private nodesOf(keys: string[]): Node[] { return keys.map((k) => this.world!.byKey.get(k)).filter((n): n is Node => !!n); }
+
   private snapTo(c: Cam) { this.cam = { ...c }; this.flight = null; this.wheel = null; this.inertia = null; this.busy = true; }
 
   private arrive(to: Cam) { this.snapTo(to); if (this.aim && 'key' in this.aim) this.framed = true; }
@@ -410,9 +431,8 @@ export class Engine implements MapView {
     if (!aim) return;
     const n = 'key' in aim ? this.world!.byKey.get(aim.key) : null;
     if ('key' in aim && !n) { this.aim = null; return; }
-    const to = n ? this.frameOf(n) : this.homeCam, now = this.flight?.to ?? this.cam;
-    const px = Math.hypot(to.x - now.x, to.y - now.y) * to.zoom + Math.abs(Math.log(to.zoom / now.zoom)) * 400;
-    if (px > 1.5) this.flyCam(to);
+    const to = n ? this.groupOf(n, 'key' in aim ? this.nodesOf(aim.with ?? []) : []).cam : this.homeCam, now = this.flight?.to ?? this.cam;
+    if (apart(to, now) > 1.5) this.flyCam(to);
   }
 
   /** false: the thing has no box */
@@ -794,7 +814,7 @@ export class Engine implements MapView {
     if (top?.key === n.key) top.at = t;
     else this.steps.push({ key: n.key, at: t });
     this.steps = this.steps.filter((s) => t - s.at < 25 || s.key === n.key).slice(-6);
-    const lines = this.steps.map((s) => w.byKey.get(s.key)).filter((x): x is Node => !!x).map((x) => this.line(x));
+    const lines = this.nodesOf(this.steps.map((s) => s.key)).map((x) => this.line(x));
     let common: Node = n;
     for (let d = 0; ; d++) { const c = lines[0]?.[d]; if (!c || lines.some((l) => l[d] !== c)) break; common = c; }
     // a file alone says too little: its folder is the place of work. Beyond its project it is another place altogether.
@@ -803,12 +823,32 @@ export class Engine implements MapView {
       const own = this.line(n), p = own.find((x) => x.kind === 'project') ?? own.at(-2) ?? n;
       common = p; this.steps = [{ key: n.key, at: t }];
     }
-    const first = !this.framedKey;
-    if (common.key === this.framedKey || (!first && t - this.framedAt < 3.2)) return;
-    this.framedKey = common.key;
+    const others = this.withSubs ? this.helpers(id, common, t) : [];
+    const first = !this.framedKey, key = [common.key, ...others].join('\n');
+    if (key === this.framedKey || (!first && t - this.framedAt < 3.2)) return;
+    const goal = this.groupOf(common, this.nodesOf(others)), aim = this.aim;
+    this.framedKey = key;
+    if (!first && aim && 'key' in aim && aim.key === common.key && keeps(this.flight?.to ?? this.cam, goal, this.stage.area, { w: this.w, h: this.h })) {
+      // what is in view already belongs to the frame from now on
+      aim.with = [...new Set([...aim.with ?? [], ...others])];
+      return;
+    }
     this.framedAt = t;
-    this.aim = { key: common.key };
-    this.flyCam(this.frameOf(common), first ? 1 : 1.7);
+    this.aim = { key: common.key, with: others };
+    this.flyCam(goal.cam, first ? 1 : 1.7);
+  }
+  /** Keys of the places its subagents work in. One that goes back and forth keeps its last places for a while, also when it
+   *  circles its agent in between; one that has ended keeps none. Where it is on its way around does not count: it is at
+   *  its agent, and the frame stays calm. */
+  private helpers(id: string, main: Node, t: number): string[] {
+    const now = this.agents.helpers(id);
+    for (const h of now) {
+      if (!h.at) continue;
+      const key = placeOf(h.at, main).key, was = this.helped.find((x) => x.id === h.id && x.key === key);
+      if (was) was.at = t; else this.helped.push({ id: h.id, key, at: t });
+    }
+    this.helped = this.helped.filter((x) => t - x.at < 12 && now.some((h) => h.id === x.id));
+    return [...new Set(this.helped.map((x) => x.key))].filter((k) => k !== main.key).sort();
   }
 
   // ───────────────────────── where we are ─────────────────────────
@@ -899,7 +939,7 @@ export class Engine implements MapView {
       this.frame(1 / 60);
       this.ghosts.length = 0;
       for (const e of this.missed) this.agents.event(e);
-      if (this.follows) { this.steps = []; this.framedKey = ''; }
+      if (this.follows) { this.steps = []; this.helped = []; this.framedKey = ''; }
       this.frame(1 / 60);
     } catch (e) { console.error('map: frame failed', e); } finally { S.reduced = this.motion.matches; }
     this.missed.length = 0;
@@ -928,8 +968,9 @@ export class Engine implements MapView {
     else if (this.breathes && !this.stage.reduced) { this.last = 0; this.timer = window.setTimeout(() => { this.timer = 0; this.last = performance.now() - 33; this.kick(); }, 26); }
     else {
       this.last = 0;
-      // at rest, but a folder is still to come: ask again later
-      if (this.boxes.wake < Infinity) this.timer = window.setTimeout(this.kick, Math.max(200, this.boxes.wake * 1000 + 20));
+      // at rest, but a folder is still to come, or somebody is about to leave its place: look again later
+      const wait = Math.min(this.boxes.wake * 1000, this.due);
+      if (wait < Infinity) this.timer = window.setTimeout(this.kick, Math.max(200, wait + 20));
     }
   };
 
@@ -955,7 +996,7 @@ export class Engine implements MapView {
   /** draw one frame; dt in seconds */
   frame(dt: number) {
     const t0 = performance.now(), S = this.stage, ctx = this.ctx;
-    this.busy = false; this.breathes = false;
+    this.busy = false; this.breathes = false; this.due = Infinity;
     S.t += dt; S.dt = dt; S.frame++;
     this.resize();
     this.ensure();

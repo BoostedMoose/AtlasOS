@@ -4,15 +4,21 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Layer } from '../map/api.ts';
 import type { PanelDef } from '../panels.ts';
-import { smallScreen } from '../prefs.ts';
+import { smallScreen, usePrefs } from '../prefs.ts';
 import { useAtlas } from '../state.ts';
-import { CloseIcon, cx, Icon, SlotContext } from '../ui/index.tsx';
+import { Btn, CloseIcon, cx, Icon, SlotContext } from '../ui/index.tsx';
 import type { Slot } from '../ui/index.tsx';
 import { Guard } from '../ui/Guard.tsx';
 import { mapHome, mapZoom, setInsets, setLayers, useMapView } from './mapview.ts';
 import { closeSide, escape } from './nav.ts';
 import { byId, contextFor } from './registry.ts';
 import { useTalk } from '../ui/talk.ts';
+
+/** Beside what says that the map goes along with an agent: whether it keeps the agent's subagents in view too. */
+export function SubagentsToggle() {
+  const on = usePrefs((s) => s.followSubagents), set = usePrefs((s) => s.setPref);
+  return <Btn className={cx(on && 'on')} aria-pressed={on} title={on ? 'The map keeps the subagents in view. Click: only the agent' : 'The map keeps to the agent. Click: its subagents too'} onClick={() => set('followSubagents', !on)}>Subagents</Btn>;
+}
 
 // ── layout helpers ──
 

@@ -27,6 +27,8 @@ writeFileSync(join(root, 'scripts', 'gen.js'), 'console.log("generating")\n');
 writeFileSync(join(root, 'scripts', 'release.py'), 'import subprocess\nsubprocess.run(["git", "push", "origin", "main"])\n');
 writeFileSync(join(root, 'scripts', 'build.ps1'), 'Write-Host "building"\nnpm run build\nRemove-Item -Recurse -Force dist\n');
 writeFileSync(join(root, 'scripts', 'nuke.ps1'), 'Get-ChildItem src | Remove-Item -Recurse -Force\n');
+writeFileSync(join(root, 'scripts', 'mod.psm1'), 'Remove-Item -Recurse src\n');
+writeFileSync(join(root, 'scripts', 'ok.psm1'), 'Write-Host hi\n');
 writeFileSync(join(root, 'Makefile'), 'build:\n\tcc -o app main.c\n\ndeploy:\n\tscp app host:/srv\n\tgit push\n');
 
 const opts = (flavor: Flavor) => ({
@@ -328,4 +330,270 @@ test('a list is read once per value, and every value counts', () => {
   const v = classify('for d in one ../two; do mkdir -p $d/x; done', opts('posix'));
   assert.deepEqual(v.writes.sort(), [join(root, 'one', 'x'), join(root, '..', 'two', 'x')].sort());
   assert.deepEqual(classify('HOME=../two; cat $HOME/x', opts('posix')).reads, [join(root, '..', 'two', 'x')], 'what the line sets counts, not what the name usually holds');
+});
+
+// ── commands that looked harmless and were not, and harmless ones taken for a path outside the project ──
+
+const other = join(root, '..', 'other');
+const slash = (p: string) => p.replace(/\\/g, '/');
+const outside = (paths: string[]) => paths.filter((p) => !p.toLowerCase().startsWith(root.toLowerCase()));
+
+const judged: [string, [string, Flavor, Level][]][] = [
+  ['inline Perl and Ruby', [
+    ["perl -e 'system \"ls\"'", 'posix', 'ask'],
+    ["perl -p -e 'system(\"ls\")' a.txt", 'posix', 'ask'],
+    ["perl -pi -e 's/a/b/' a.txt", 'posix', 'ask'],
+    ["perl -i.bak -pe 's/a/b/' a.txt", 'posix', 'ask'],
+    ["perl -ne 'print' a.txt", 'posix', 'ask'],
+    ["perl -e 'print <>' a.txt", 'posix', 'ask'],
+    ["perl -e 'print `ls`'", 'posix', 'ask'],
+    ["perl -MFile::Copy -e 'copy(1,2)'", 'posix', 'ask'],
+    ["perl -pe 's/x/\"sys\".\"tem\"/ee' a.txt", 'posix', 'ask'],
+    ["perl <<'E'\nsystem \"ls\"\nE", 'posix', 'ask'],
+    ["ruby -e '`ls`'", 'posix', 'ask'],
+    ["ruby -e 'system(\"ls\")'", 'posix', 'ask'],
+    ["ruby -e 'puts %x(ls)'", 'posix', 'ask'],
+    ["ruby -r./evil -e 'puts 1'", 'posix', 'ask'],
+    ["julia -e 'run(`ls`)'", 'posix', 'ask'],
+    ["perl -e 'print 1+1'", 'posix', 'read'],
+    ["ruby -e 'puts 1+1'", 'posix', 'read'],
+  ]],
+  ['options of an interpreter are not mixed up with its code or its program', [
+    ['python -E -c "import os; os.system(1)"', 'posix', 'ask'],
+    ["node -p -e 'require(\"fs\")'", 'posix', 'ask'],
+    ['node -r ./evil.js -e "1"', 'posix', 'ask'],
+    ['python scripts/release.py -m json.tool', 'posix', 'owner'],
+    ['python scripts/release.py -c 1', 'posix', 'owner'],
+    ['node -p "1+1"', 'posix', 'read'],
+    ['node -p -e "1+1"', 'posix', 'read'],
+  ]],
+  ['trap', [
+    ["trap 'rm -rf src' EXIT", 'posix', 'owner'],
+    ["trap 'git push' EXIT INT", 'posix', 'owner'],
+    ['trap "$X" EXIT', 'posix', 'ask'],
+    ["trap 'cat x' EXIT; cd ..", 'posix', 'ask'],
+    ["trap 'rm -rf dist' EXIT", 'posix', 'work'],
+    ["trap 'echo bye' EXIT; ls", 'posix', 'read'],
+    ['trap - EXIT', 'posix', 'read'],
+    ["trap '' INT", 'posix', 'read'],
+    ['trap', 'posix', 'read'],
+  ]],
+  ['git options that start programs or write', [
+    ['git difftool -x ./x.sh', 'posix', 'ask'],
+    ['git difftool --extcmd=./x.sh', 'posix', 'ask'],
+    ['git difftool --extcmd rm', 'posix', 'owner'],
+    ['git difftool', 'posix', 'ask'],
+    ['git grep -O./x.sh foo', 'posix', 'ask'],
+    ['git grep -nO foo', 'posix', 'ask'],
+    ['git grep --open-files-in-pager=./x.sh foo', 'posix', 'ask'],
+    ['git ls-remote --upload-pack=./x.sh .', 'posix', 'ask'],
+    ['git log --output=out.txt', 'posix', 'work'],
+    ['git diff --output=out.txt', 'posix', 'work'],
+    ['git show --outp out.txt', 'posix', 'work'],
+    ['git diff --output-indicator-new=x', 'posix', 'read'],
+    ['git grep -n foo', 'posix', 'read'],
+    ['git grep -e Office -- src', 'posix', 'read'],
+  ]],
+  ['variables that name a program', [
+    ...['GIT_EXTERNAL_DIFF', 'GIT_PAGER', 'GIT_SSH_COMMAND', 'GIT_EDITOR', 'PAGER', 'EDITOR'].flatMap((v): [string, Flavor, Level][] => [
+      [`${v}=./x.sh git diff`, 'posix', 'ask'], [`export ${v}=./x.sh; git diff`, 'posix', 'ask'], [`env ${v}=./x.sh git diff`, 'posix', 'ask'],
+      [`$env:${v} = './x.exe'; git diff`, 'powershell', 'ask'], [`${v}=./x.sh git diff`, 'auto', 'ask'],
+    ]),
+    ["$env:GIT_PAGER='./x.exe'; git log", 'powershell', 'ask'],
+    ['Set-Item env:GIT_PAGER ./x.exe', 'powershell', 'ask'],
+    ['NODE_OPTIONS=--require=./x.js node --version', 'posix', 'ask'],
+    ['GIT_CONFIG_COUNT=1 git log', 'posix', 'ask'],
+    ['GIT_PAGER=cat git log', 'posix', 'read'],
+    ['PAGER= git log', 'posix', 'read'],
+    ['GIT_EDITOR=true git merge --continue', 'posix', 'work'],
+    ['NODE_OPTIONS=--max-old-space-size=4096 npm test', 'posix', 'work'],
+    ['export FOO=bar; git log', 'posix', 'read'],
+  ]],
+  ['rg --pre and awk', [
+    ['rg --pre ./x.sh foo', 'posix', 'ask'],
+    ['rg --pre=./x.sh foo', 'posix', 'ask'],
+    ["rg --pre-glob '*.pdf' foo src", 'posix', 'read'],
+    ["awk '{print > \"out\"}' a.txt", 'posix', 'ask'],
+    ["awk '{print > $1}' a.txt", 'posix', 'ask'],
+    ["awk '{print \"a;\" > $1}' a.txt", 'posix', 'ask'],
+    ["awk '/\"/{print >> f}' a.txt", 'posix', 'ask'],
+    ["awk '{print | \"sh\"}' a.txt", 'posix', 'ask'],
+    ["awk '{print | $1}' a.txt", 'posix', 'ask'],
+    ["awk 'BEGIN{system(\"ls\")}'", 'posix', 'ask'],
+    ["awk 'BEGIN{while ((getline l < \"/etc/x\") > 0) print l}'", 'posix', 'ask'],
+    ["awk 'BEGIN{ARGV[1]=\"/etc/x\";ARGC=2}{print}'", 'posix', 'ask'],
+    ["awk --assign x=1 'BEGIN{system(\"ls\")}'", 'posix', 'ask'],
+    ["awk -i inplace '{print}' a.txt", 'posix', 'ask'],
+    ["awk '$3 > 10 && /foo|bar/ {print $1 \" | \" ($2 > 3)}' a.txt", 'posix', 'read'],
+    ["awk '{s+=$1} END {print s/NR}' a.txt", 'posix', 'read'],
+    ["sed 's|a|b|w out' a.txt", 'posix', 'ask'],
+    ["sed 'r /etc/x' a.txt", 'posix', 'ask'],
+  ]],
+  ['PowerShell: methods, modules, scripts', [
+    ['gci | % Delete', 'powershell', 'owner'],
+    ['gci | ForEach-Object -MemberName Delete', 'powershell', 'owner'],
+    ['gci | ForEach-Object { $_.Delete() }', 'powershell', 'owner'],
+    ["gci | % MoveTo 'x'", 'powershell', 'owner'],
+    ["gci | % CopyTo 'x'", 'powershell', 'ask'],
+    ["gci | % { $_.CopyTo('x') }", 'powershell', 'ask'],
+    ['gci | % $m', 'powershell', 'ask'],
+    ['gci | % { $_.$m() }', 'powershell', 'ask'],
+    ['gci | % { $_.IsReadOnly = $true }', 'powershell', 'ask'],
+    ['(Get-Item a.txt).Delete()', 'powershell', 'owner'],
+    ['Write-Host $f.Delete()', 'powershell', 'owner'],
+    ['$f."Delete"()', 'powershell', 'owner'],
+    ["(gci).ForEach('Delete')", 'powershell', 'owner'],
+    ['$l.ForEach({ Remove-Item $_ })', 'powershell', 'owner'],
+    ['$l.Add((git push))', 'powershell', 'owner'],
+    ['$x=git push', 'powershell', 'owner'],
+    ['$h = @{ a = git push }', 'powershell', 'owner'],
+    ['gci | % FullName', 'powershell', 'read'],
+    ['gci | % { $_.Name.ToUpper() }', 'powershell', 'read'],
+    ['Import-Module .\\scripts\\mod.psm1', 'powershell', 'owner'],
+    ['Import-Module .\\scripts\\ok.psm1', 'powershell', 'work'],
+    ['Import-Module x.psm1', 'powershell', 'ask'],
+    ['Import-Module .\\x.dll', 'powershell', 'ask'],
+    ['Import-Module $m', 'powershell', 'ask'],
+    ['. .\\scripts\\nuke.ps1', 'powershell', 'owner'],
+    ['. .\\none.ps1', 'powershell', 'ask'],
+    ['. (Join-Path a x.ps1)', 'powershell', 'ask'],
+  ]],
+  ['a path only known at run time', [
+    ['Select-String foo $f', 'powershell', 'ask'],
+    ['Select-String foo (Join-Path $a b)', 'powershell', 'ask'],
+    ['Get-Content (Join-Path $a b)', 'powershell', 'ask'],
+    ['Set-Content (Join-Path $a b) x', 'powershell', 'ask'],
+    ['[IO.File]::ReadAllText($f)', 'powershell', 'ask'],
+    ["[IO.File]::ReadAllText('src'+$f)", 'powershell', 'ask'],
+    ["[IO.File]::OpenRead('x')", 'powershell', 'ask'],
+    ['git diff --no-index $A b', 'posix', 'ask'],
+    ['Select-String foo (gci -r *.ts)', 'powershell', 'read'],
+  ]],
+  ['xargs is judged by the command it runs', [
+    ['git ls-files | xargs wc -l', 'posix', 'read'],
+    ['git ls-files | xargs grep foo', 'posix', 'read'],
+    ['git ls-files -z | xargs -0 -P 4 -n 1 grep -n "/api"', 'posix', 'read'],
+    ['git ls-files | xargs -I{} cat {}', 'posix', 'read'],
+    ['git ls-files | xargs wc -l', 'auto', 'read'],
+    ['git ls-files | xargs rm', 'posix', 'owner'],
+    ['git ls-files | xargs -I{} rm {}', 'powershell', 'owner'],
+    ["git ls-files | xargs sh -c 'echo hi'", 'posix', 'ask'],
+    ["git ls-files | xargs -I{} sh -c 'cat {}'", 'posix', 'ask'],
+    ['git ls-files | xargs -I {} cp {} dist/', 'posix', 'ask'],
+    ['git ls-files | xargs sed -i s/a/b/', 'posix', 'ask'],
+    ['git ls-files | xargs tee', 'posix', 'ask'],
+    ['git ls-files | xargs awk', 'posix', 'ask'],
+    ['git ls-files | xargs rg foo', 'posix', 'ask'], // a name could be --pre=…
+    ['echo $X | xargs cat', 'posix', 'ask'],
+  ]],
+  ['read both ways: what only one shell can run is judged as that shell reads it', [
+    ['Get-Process | Where-Object { $_.CPU -gt 10 } | Sort-Object CPU', 'auto', 'read'],
+    ["gci | ? { $_.Name -like '*.ts' } | % { $_.FullName }", 'auto', 'read'],
+    ['Get-Process | % { $_.Name; $_.Id }', 'auto', 'read'],
+    ['$x = Get-Content package.json; $x.Length', 'auto', 'read'],
+    ['(Get-Content package.json | ConvertFrom-Json).scripts', 'auto', 'read'],
+    ['if (Test-Path x) { Get-Content x }', 'auto', 'read'],
+    ['for f in a b; do cat $f; done', 'auto', 'read'],
+    ['if [ -f x ]; then cat x; fi', 'auto', 'read'],
+    ["cat <<'E'\nrm -rf src\nE", 'auto', 'read'],
+    ['NODE_ENV=production npm test', 'auto', 'work'],
+    // nothing else gets lighter by it
+    ['Get-ChildItem | Where-Object { $_.Name }; rm -rf src', 'auto', 'owner'],
+    ['Get-ChildItem | ForEach-Object { $_.Delete() }', 'auto', 'owner'],
+    ['Get-Date(){ rm -rf src; }; Get-Date', 'auto', 'owner'],
+    ['Get-Content x | Where-Object { $(git push) }', 'auto', 'owner'],
+    ['Get-Date; ./evil.sh', 'auto', 'ask'],
+    ['Get-Date; $x', 'auto', 'ask'],
+    ['x=1; $x = 2', 'auto', 'ask'],
+    ['if [ -f x ]; then rm x; fi', 'auto', 'owner'],
+    ['if (ls) then rm x; fi', 'auto', 'owner'],
+    ['if ($true) { git push }', 'auto', 'owner'],
+    ['for f in a b; do rm $f; done', 'auto', 'owner'],
+    ['[[ $a == b && $c =~ (d) ]] && rm x', 'auto', 'owner'],
+    ["cat <<'E' | sh\nrm -rf src\nE", 'auto', 'owner'],
+    ['bash -c "if [ -f x ]; then git push; fi"', 'auto', 'owner'],
+  ]],
+  ['other', [
+    ['ipconfig /release', 'powershell', 'owner'],
+    ['uniq a.txt b.txt', 'posix', 'work'],
+    ['case x in (a) rm -rf src;; esac', 'posix', 'ask'],
+  ]],
+];
+for (const [what, cases] of judged) {
+  test(what, () => {
+    for (const [cmd, flavor, want] of cases) {
+      const v = classify(cmd, opts(flavor));
+      assert.equal(v.level, want, `${flavor}: ${cmd}\n→ ${v.level}: ${v.reasons.join(' | ')}`);
+    }
+  });
+}
+
+test('paths: what is read or written outside the project is reported', () => {
+  const o = slash(other);
+  const reads: [string, Flavor][] = [
+    [`git diff --no-index a.txt ${o}`, 'posix'],
+    [`git diff --no-index -b ${o} a.txt`, 'posix'],
+    [`git diff ${o} a.txt`, 'posix'],
+    [`git grep --no-index foo ${o}`, 'posix'],
+    [`perl -ne 'print' ${o}`, 'posix'],
+    [`perl -e 'print <>' ${o}`, 'posix'],
+    [`Select-String foo ${o}`, 'powershell'],
+    [`Select-String -Path ${o} -Pattern foo`, 'powershell'],
+    [`Select-String -Path a.txt, ${o} -Pattern foo`, 'powershell'],
+    [`Select-String -Pattern foo ${o}`, 'powershell'],
+    [`Select-String -Path a.txt, ${o} foo`, 'powershell'],
+    [`Get-Content a.txt, ${o}`, 'powershell'],
+    [`Get-Content -Path a.txt, ${o} -TotalCount 5`, 'powershell'],
+    [`Get-Content x | sls foo ${o}`, 'powershell'],
+    [`Get-Content "a.txt","${o}"`, 'powershell'],
+    [`[IO.File]::ReadAllText("${o}")`, 'powershell'],
+    [`$t=[System.IO.File]::ReadAllLines('${o}')`, 'powershell'],
+    [`[IO.Directory]::GetFiles('${o}', '*.txt')`, 'powershell'],
+    [`rg --files ${o}`, 'posix'],
+    [`grep -A 3 "/api" ${o}`, 'posix'],
+    [`grep -e "/api" ${o}`, 'posix'],
+    [`grep -f ${o} a.txt`, 'posix'],
+    [`findstr /S foo ${o}`, 'posix'],
+    [`cut -d / -f 2 ${o}`, 'posix'],
+    [`sed 's/a/b/' ${o}`, 'posix'],
+    [`awk -F/ '{print $2}' ${o}`, 'posix'],
+    [`tr / _ < ${o}`, 'posix'],
+    [`dir /b ${o}`, 'powershell'],
+    [`echo ${o} | xargs cat`, 'posix'],
+    [`git ls-files | xargs cat ${o}`, 'posix'],
+  ];
+  for (const [cmd, flavor] of reads) assert.deepEqual(outside(classify(cmd, opts(flavor)).reads), [other], cmd);
+  const writes: [string, Flavor][] = [
+    [`git log --output=${o}`, 'posix'],
+    [`git diff --output ${o}`, 'posix'],
+    [`perl -pi -e 's/a/b/' ${o}`, 'posix'],
+    [`[IO.File]::Copy('a.txt', '${o}')`, 'powershell'],
+  ];
+  for (const [cmd, flavor] of writes) assert.deepEqual(outside(classify(cmd, opts(flavor)).writes), [other], cmd);
+  assert.deepEqual(classify('[IO.File]::ReadAllText("$HOME\\x")', opts('powershell')).reads, [join(home, 'x')], 'variables in the argument are filled in');
+});
+
+test('paths: separators, patterns, programs and /X switches are none', () => {
+  const cases: [string, Flavor[]][] = [
+    ['cut -d / -f 2', ['posix', 'auto']], ['cut -d/ -f2', ['posix', 'auto']], ["cut -d'/' -f1 a.txt", ['posix']],
+    ["tr '/' ' '", ['posix', 'auto']], ['tr / _', ['posix', 'auto']],
+    ['grep -A 3 "/api/x" file.ts', ['posix', 'powershell', 'auto']], ['grep -e "/api" file.ts', ['posix', 'auto']], ['grep -rnE "/api|/x" src', ['posix']],
+    ['rg "/api/x"', ['posix', 'powershell', 'auto']], ["rg -n -g '*.ts' /api src", ['posix']], ['git grep "/api"', ['posix']],
+    ['findstr /S /I foo *.ts', ['posix', 'powershell', 'auto']], ['findstr /S /C:"/api x" *.ts', ['powershell']],
+    ['Select-String "/api/x" src\\a.ts', ['powershell']], ['Select-String -Pattern "/api" -Path src/a.ts', ['powershell', 'auto']], ['gci -r *.ts | Select-String -SimpleMatch "/api"', ['powershell']],
+    ['ipconfig /all', ['posix', 'powershell', 'auto']], ['dir /b', ['posix', 'powershell', 'auto']], ['dir /s /b /a:h /o-d src', ['powershell']], ['where /r', ['posix', 'powershell', 'auto']],
+    ["sed 's/a/b/' file.ts", ['posix', 'powershell', 'auto']], ["sed -E '/api/d' file.ts", ['posix']], ["sed -n -e '/a/,/b/p' file.ts", ['posix']],
+    ["awk -F/ '{print $2}' file.ts", ['posix', 'powershell', 'auto']], ["awk -F / '{print $2}' file.ts", ['posix']],
+  ];
+  for (const [cmd, flavors] of cases) {
+    for (const flavor of flavors) {
+      const v = classify(cmd, opts(flavor));
+      assert.equal(v.level, 'read', `${flavor}: ${cmd} → ${v.reasons.join(' | ')}`);
+      assert.deepEqual(outside(v.reads), [], `${flavor}: ${cmd}`);
+      if (/file\.ts/.test(cmd)) assert.deepEqual(v.reads, [join(root, 'file.ts')], `${flavor}: ${cmd}`);
+    }
+  }
+  // a folder that only looks like a switch stays a path
+  assert.deepEqual(outside(classify('dir /etc', opts('posix')).reads).length, 1);
+  assert.deepEqual(classify('git ls-files | xargs wc -l', opts('posix')).reads, [root], 'names from a pipe count as reading below the folder');
 });

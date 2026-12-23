@@ -30,6 +30,11 @@ process.env.ATLAS_HARNESS = join(base, 'harness');
 process.env.ATLAS_MEMORY = join(base, 'memory');
 process.env.ATLAS_HOME = join(base, 'home');
 process.env.ATLAS_SELF = self;
+// the tests' own folders lie in the system's temporary folder, which a run may otherwise use freely
+process.env.ATLAS_SCRATCH = join(base, 'scratch');
+/** most tests here are about runs that ask for each step; the default (an Autonomous Loop for what Atlas starts) has tests of its own */
+const STEPS = JSON.stringify({ version: 1, freeHand: { byAtlas: 'steps' } });
+writeFileSync(join(base, 'harness', 'policy.json'), STEPS);
 
 const places = [
   { id: 'dev', name: 'Dev', path: dev, kind: 'projects' as const, zone: 'work' as const },
@@ -706,7 +711,7 @@ test('a deleted run is gone for good: its process, its observer and its transcri
 async function ruled(freeHand: Record<string, unknown>) {
   const policy = join(base, 'harness', 'policy.json');
   writeFileSync(policy, JSON.stringify({ version: 1, freeHand }));
-  try { return await world({ harness: true }); } finally { rmSync(policy, { force: true }); }
+  try { return await world({ harness: true }); } finally { writeFileSync(policy, STEPS); }
 }
 const start = (w: World, by: Caller, more: Record<string, Json> = {}) => w.call('agent.dispatch', { project: 'proj', provider: 'claude', task: 'go', ...more }, by) as Promise<{ session: string; freeHand?: boolean; note?: string }>;
 const rest = (w: World, session: string) => { const s = w.store.sessions.get(session)!; s.state = 'idle'; w.store.saveSession(s); };
@@ -811,5 +816,103 @@ test('an agent that is free can take the task instead of a new one; the owner de
     w.owner.says = () => 'deny';
     await assert.rejects(start(w, core), /said no/);
     assert.ok(!options().some((o) => o.startsWith('use:')));
+  } finally { await w.stop(); }
+});
+
+test('without a standing choice the owner says once per task how freely Atlas\'s agent works, then it is not asked for ordinary work', async () => {
+  const w = await ruled({});
+  try {
+    // also where Atlas may start agents without asking
+    w.actions.grants = () => ({ 'agent.dispatch': 'yes', 'agent.send': 'yes' });
+    w.owner.says = () => 'free';
+    const a = await start(w, core, { task: 'write the parser' });
+    assert.equal(w.owner.asked.length, 1);
+    assert.deepEqual(w.owner.asked[0].options!.map((o) => o.id), ['free', 'steps', 'deny']);
+    assert.equal(w.owner.asked[0].options![0].style, 'primary');
+    assert.equal(a.freeHand, true);
+    assert.equal((await w.runs[0].permit(editOf(join(proj, 'a.ts')))).allow, true, 'work in its folder is not asked');
+    assert.equal((await w.runs[0].permit(bash('git add a.ts'))).allow, true);
+    assert.equal((await answering(w, w.runs[0].permit(bash('git push')), 'deny')).allow, false, 'pushing stays the owner\'s decision');
+    // "ask each step" is the other answer
+    w.owner.says = () => 'steps';
+    const b = await start(w, core);
+    assert.equal(b.freeHand, undefined);
+    assert.equal((await answering(w, w.runs[1].permit(editOf(join(proj, 'a.ts'))), 'deny')).allow, false);
+    // a free agent can take the task, with the same choice
+    rest(w, b.session);
+    w.owner.says = (i) => i.options!.find((o) => o.id.startsWith('usefree:'))?.id;
+    const c = await start(w, core, { task: 'now test the parser' });
+    assert.deepEqual(w.owner.asked.at(-1)!.options!.map((o) => o.id), ['free', `usefree:${b.session}`, `use:${b.session}`, 'steps', 'deny']);
+    assert.equal(c.session, b.session);
+    assert.ok(w.store.sessions.get(b.session)!.free, 'the owner chose the loop for this task');
+    // a new task for an agent that asks each step: once again the owner's choice
+    w.owner.says = () => 'steps';
+    const d = await start(w, core);
+    rest(w, d.session);
+    const before = w.owner.asked.length;
+    w.owner.says = () => 'free';
+    await w.call('agent.send', { session: d.session, text: 'go on with the tests' }, core);
+    assert.equal(w.owner.asked.length, before + 1);
+    assert.match(w.owner.asked.at(-1)!.title, /new task for/);
+    assert.deepEqual(w.owner.asked.at(-1)!.options!.map((o) => o.id), ['free', 'steps', 'deny']);
+    assert.ok(w.store.sessions.get(d.session)!.free);
+    w.owner.says = () => 'deny';
+    const e = await start(w, core).catch((x: Error) => x);
+    assert.match((e as Error).message, /said no/);
+  } finally { await w.stop(); }
+});
+
+test('Atlas may start agents without asking, and a free agent in the project is still offered to the owner', async () => {
+  const w = await world({ harness: true });
+  try {
+    w.actions.grants = () => ({ 'agent.dispatch': 'yes' });
+    const first = await start(w, core, { task: 'write the parser' });
+    assert.equal(w.owner.asked.length, 0, 'nobody is free yet');
+    await start(w, core);
+    assert.equal(w.owner.asked.length, 0, 'the first one is at work');
+    rest(w, first.session);
+    // the owner gives it to the one that knows the project
+    w.owner.says = (i) => i.options!.find((o) => o.id.startsWith('use:'))?.id;
+    const again = await start(w, core, { task: 'now test the parser' });
+    const card = w.owner.asked.at(-1)!;
+    assert.deepEqual(card.options!.map((o) => o.id), [`use:${first.session}`, 'new', 'deny']);
+    assert.match(card.detail!, /now test the parser/);
+    assert.match(card.detail!, /write the parser/);
+    assert.equal(again.session, first.session);
+    assert.match(again.note!, /instead of a new agent/);
+    assert.match(w.sent.at(-1)!, /now test the parser$/);
+    // or wants a new one
+    rest(w, first.session);
+    w.owner.says = () => 'new';
+    const fresh = await start(w, core);
+    assert.notEqual(fresh.session, first.session);
+    // no answer: a new one starts, as the standing yes says
+    w.owner.says = () => 'withdrawn';
+    assert.notEqual((await start(w, core)).session, first.session);
+    // or nothing at all
+    w.owner.says = () => 'deny';
+    await assert.rejects(start(w, core), /said no/);
+  } finally { await w.stop(); }
+});
+
+test('"for this session" covers work commands and reads outside, each by its own yes, and holds for a follow-up', async () => {
+  const w = await world({ harness: true });
+  try {
+    const { session } = await start(w, owner);
+    const run = w.runs[0];
+    const add = await answering(w, run.permit(bash('git add a.ts')), 'always');
+    assert.ok(add.options.includes('always'));
+    assert.equal((await run.permit(bash('git add b.ts'))).allow, true);
+    // a yes to commands is not a yes to edits or to reads outside
+    assert.equal((await answering(w, run.permit(editOf(join(proj, 'a.ts'))), 'deny')).allow, false);
+    const out = await answering(w, run.permit(readOf(join(stray, 'notes.txt'))), 'always');
+    assert.ok(out.options.includes('always'));
+    assert.equal((await run.permit(bash(`cat "${join(stray, 'other.txt')}"`))).allow, true);
+    // never for what is the owner's decision
+    assert.deepEqual((await answering(w, run.permit(bash('git push')), 'deny')).options.filter((o) => o === 'always'), []);
+    // the next message to it starts a new turn of the same run
+    rest(w, session);
+    await w.call('agent.send', { session, text: 'go on' }, owner);
+    assert.equal((await w.runs.at(-1)!.permit(bash('git add c.ts'))).allow, true);
   } finally { await w.stop(); }
 });

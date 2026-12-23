@@ -26,7 +26,7 @@ export type Step =
   | { kind: 'result'; toolUseId: string; ts: number; isError: boolean; output: string; images?: SeenImage[] }
   | { kind: 'system'; id: string; ts: number; text: string }
   /** something that ran in the background is over: a subagent (`task` is its agent id) or a command */
-  | { kind: 'ended'; task: string; toolUseId?: string; ts: number; ok: boolean };
+  | { kind: 'ended'; task: string; toolUseId?: string; ts: number; ok: boolean; /** cut off before its end */ cut?: true };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -53,7 +53,7 @@ function promptText(text: string): string | undefined {
 
 function endedTasks(text: string, ts: number): Step[] {
   const head = /<task-notification>\s*<task-id>([\w-]+)<\/task-id>\s*(?:<tool-use-id>([\w-]+)<\/tool-use-id>\s*)?(?:<output-file>[^<]*<\/output-file>\s*)?<status>(\w+)<\/status>/g;
-  return [...text.matchAll(head)].map((m) => ({ kind: 'ended', task: m[1], ...(m[2] ? { toolUseId: m[2] } : {}), ts, ok: m[3] !== 'failed' }));
+  return [...text.matchAll(head)].map((m) => ({ kind: 'ended', task: m[1], ...(m[2] ? { toolUseId: m[2] } : {}), ts, ok: m[3] !== 'failed', ...(m[3] === 'stopped' || m[3] === 'killed' ? { cut: true as const } : {}) }));
 }
 
 function resultText(content: unknown): string {

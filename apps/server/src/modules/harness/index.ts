@@ -1,8 +1,8 @@
 // Harness: the rules every agent works under (charter + policy), mandates, the start context,
 // task reports and Atlas memory. Provides the `policy` and `startContext` services.
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { FreeRules, Json, Session, Sheet, Thing } from '@atlas/protocol';
 import { FREE_ACTIONS } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
@@ -127,6 +127,12 @@ function setup(ctx: ModuleContext) {
     try { const st = statSync(p); if (!st.isFile() || st.size > 256 * 1024) return undefined; return readFileSync(p, 'utf8'); } catch { return undefined; }
   };
   const realHome = homedir();
+  // installed programs and package caches: nothing of the owner's lies there, and builds read them all the time
+  const READABLE = [
+    process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.SystemRoot, dirname(process.execPath),
+    ...(process.platform === 'win32' ? [] : ['/usr', '/bin', '/lib', '/opt', '/etc/ssl']),
+    ...['.npm', join('.cargo', 'registry'), '.rustup', '.nvm', '.pyenv', join('.gradle', 'caches'), join('.m2', 'repository'), join('.nuget', 'packages'), join('AppData', 'Local', 'Programs'), join('AppData', 'Local', 'pip'), join('AppData', 'Local', 'npm-cache'), join('AppData', 'Roaming', 'npm')].map((n) => join(realHome, n)),
+  ].filter((x): x is string => !!x);
   function env(): Env {
     return {
       policy,
@@ -143,6 +149,12 @@ function setup(ctx: ModuleContext) {
       ruleCode: RULE_CODE.map((f) => join(ROOT, f)),
       // every agent is told to read these first, wherever it works
       openToRead: [HARNESS_DIR, join(ROOT, 'harness')].flatMap((d) => [join(d, 'charter.md'), join(d, 'skill')]),
+      scratch: [process.env.ATLAS_SCRATCH ?? tmpdir()],
+      readable: READABLE,
+      secrets: [
+        ...['access', 'connections', 'cert', 'gateway', 'notify', 'signin.json', 'atlas.db', 'atlas.db-wal', 'atlas.db-shm'].map((n) => join(ctx.dataDir(), n)),
+        ...['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.git-credentials', join('.claude', '.credentials.json'), join('.codex', 'auth.json'), join('.config', 'gh')].map((n) => join(realHome, n)),
+      ],
       home: realHome,
       readFile: readSmall,
     };
@@ -237,10 +249,11 @@ function setup(ctx: ModuleContext) {
         ...(m ? {} : { free: freeOf(session, info) }),
       });
       if (d.park) mandates.park(session.id, d.park);
-      return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}), ...(d.action ? { action: d.action } : {}) };
+      return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}), ...(d.scopes ? { scopes: d.scopes } : {}), ...(d.action ? { action: d.action } : {}) };
     },
     freeHand: ({ path, project: ref, provider, model, session }) => freeOffer((ref ? project(ref) : undefined) ?? { path: norm(path), name: basename(path) }, provider, model, session),
     startsFree: () => policy.freeHand.byAtlas === 'free',
+    asksHow: () => policy.freeHand.byAtlas === 'ask',
     zoneOf: (path) => zoneOfIn(env(), path),
     mandateOf: (session) => { const m = mandates.of(session); return m ? mandates.toPublic(m) : undefined; },
     park: (session, question) => mandates.park(session, question),
@@ -481,7 +494,7 @@ Answer {"entries":[]} when nothing qualifies.`;
         const o = freeOffer(info, session.provider, session.model, session);
         ws.push(`The owner started this run as an Autonomous Loop. You work in the owner's own folder: there is no mandate and no worktree. In this project you do these without asking: ${o.allow.join('; ') || 'nothing'}. The owner is asked each time: ${o.ask.join('; ') || 'nothing more'}.${o.never.length ? ` Never, do not try: ${o.never.join('; ')}.` : ''} This is the owner's decision; where it differs from the rules above on what is always asked, it goes before them. Everything outside the project, the harness, Atlas memory, settings and git's configuration, hooks and remotes stay with the owner. Look at the state of the repository first, leave changes that are not yours alone, and say at the end what you changed and which tests ran.`);
       } else {
-        ws.push('No mandate: edits and commands that change things are asked for; read-only commands run without asking.');
+        ws.push('The owner chose "ask each step" for this run: edits and commands that change things are asked for; read-only commands run without asking. The owner can answer a question for the whole session.');
       }
       return assemble({
         charter, memory: memory.forAgents((id) => thingOf(id)?.name), projectName: info?.name,

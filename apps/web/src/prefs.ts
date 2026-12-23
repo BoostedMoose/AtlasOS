@@ -8,10 +8,12 @@ export interface Prefs {
   reasoningOpen: boolean;
   /** Enter sends (else it starts a new line and the button sends); null: by device, a touch screen starts a new line */
   enterSends: boolean | null;
+  /** the map goes along with an agent: keep its subagents in view too */
+  followSubagents: boolean;
 }
 
 const KEY = 'atlas.prefs';
-const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null };
+const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null, followSubagents: false };
 /** 2: reasoning is folded unless the owner says otherwise. Before, every saved choice carried the old default along. */
 const VERSION = 2;
 
@@ -32,7 +34,7 @@ export const usePrefs = create<Prefs & { setPref<K extends keyof Prefs>(key: K, 
   ...load(),
   setPref: (key, value) => {
     set({ [key]: value } as Partial<Prefs>);
-    const { followNewAgents, reasoningOpen, enterSends } = get();
-    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends })); } catch { /* private mode: for this tab only */ }
+    const { followNewAgents, reasoningOpen, enterSends, followSubagents } = get();
+    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends, followSubagents })); } catch { /* private mode: for this tab only */ }
   },
 }));
