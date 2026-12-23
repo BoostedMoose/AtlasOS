@@ -21,5 +21,8 @@
   },
   "mandate": {
     "maxMinutes": 480
+  },
+  "freeHand": {
+    "self": "folder"
   }
 }
