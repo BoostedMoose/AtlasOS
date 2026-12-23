@@ -93,7 +93,8 @@ export function pickBuilds(releases: Release[], on: Parameters<typeof buildsFor>
 type Say = (text: string) => void;
 const mb = (bytes: number) => `${Math.round(bytes / 1048576)} MB`;
 
-async function download(a: Asset, to: string, say: Say) {
+/** Fetch a published file and check it against its SHA-256; without one, or with a wrong one, nothing is kept. Also used by dictation. */
+export async function download(a: Asset, to: string, say: Say) {
   const sum = /^sha256:([0-9a-f]{64})$/i.exec(a.digest ?? '')?.[1]?.toLowerCase();
   if (!sum) throw new Error(`No checksum is published for ${a.name}; nothing was installed.`);
   const res = await fetch(a.browser_download_url, { redirect: 'follow', signal: AbortSignal.timeout(2 * 3_600_000) });

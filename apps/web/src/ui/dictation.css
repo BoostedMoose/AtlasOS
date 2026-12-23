@@ -1,0 +1,10 @@
+/* Dictation: the line above the text while it listens, writes, or needs something first. */
+.dict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding: 4px 7px; font-size: 12px; color: var(--tx2); }
+.dict .tx { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.dict .t { font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--mu); }
+.dict .rec { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex: none; animation: pulse 1.4s ease-in-out infinite; }
+.dict.bad .tx { color: var(--bad); }
+.composer.inrow .dict { flex: 0 0 100%; }
+.composer .mact.rec-on { color: var(--bad); }
+.phone .dict .btn { min-height: 40px; }
+@media (prefers-reduced-motion: reduce) { .dict .rec { animation: none; } }

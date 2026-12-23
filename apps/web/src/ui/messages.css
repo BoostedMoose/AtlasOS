@@ -120,6 +120,8 @@
 .phone .mpick .mt2 { flex-direction: column; }
 .phone .mact, .phone .mpick, .phone .rtog { min-width: 40px; height: 40px; }
 .phone .composer.inrow .cf { flex-basis: 120px; }
+/* a longer text gets the whole width, the buttons a row of their own */
+.phone .composer.inrow.long .cf, .phone .composer.inrow.long .ct { flex: 1 1 100%; }
 .phone .rh { min-height: 40px; }
 .phone .composer textarea { font-size: 16px; }
 .phone .composer .ib { width: 40px; height: 40px; }

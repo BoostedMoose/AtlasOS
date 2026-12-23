@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Attachment, Author, WebStep } from '@atlas/protocol';
 import { AttachButton, Attachments, DraftFiles, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
+import { DictateButton, DictationLine } from './dictation.tsx';
 import { ImageHint, ModelPicker } from './models.tsx';
 import type { PickerProps } from './models.tsx';
 import { touchOnly, usePrefs } from '../prefs.ts';
@@ -188,8 +189,9 @@ export function Composer({ draft, placeholder, label, onSend, onStop, stopLabel 
     }
   };
   return (
-    <form className={cx('composer', className)} autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+    <form className={cx('composer', className, text.length > 30 && 'long')} autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <DraftFiles draft={draft} />
+      <DictationLine draft={draft} />
       {picker && pictures && <ImageHint {...picker} />}
       <div className="cf">
         {lead}
@@ -206,6 +208,7 @@ export function Composer({ draft, placeholder, label, onSend, onStop, stopLabel 
       </div>
       <div className="ct">
         <AttachButton draft={draft} />
+        <DictateButton draft={draft} field={ref} />
         {picker && <ModelPicker {...picker} needsImages={pictures} />}
         {tools}
         <span className="r">
