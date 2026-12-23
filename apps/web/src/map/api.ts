@@ -1,5 +1,5 @@
 // Contract between the map (map/index.ts) and the shell. Data is pushed in; the map never reads React state.
-import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
+import type { AtlasEvent, Relation, Thing, Voice } from '@atlas/protocol';
 import type { Crumb, Layer } from '../atlas/api.ts';
 
 export type { Crumb, Layer } from '../atlas/api.ts';
@@ -32,6 +32,8 @@ export interface MapView {
   setData(things: Thing[], relations: Relation[]): void;
   /** Something happened: a tool call, a file, a hand-over. */
   pulse(event: AtlasEvent): void;
+  /** An agent thinks or writes: its words as they come. Nothing of it is kept. */
+  say(voice: Voice): void;
   /** Fly to a thing and mark it selected; null flies to the overview. */
   focus(thing: string | null): void;
   /** Mark a thing as selected without moving the camera. */

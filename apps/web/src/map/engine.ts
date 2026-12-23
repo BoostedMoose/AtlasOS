@@ -1,6 +1,6 @@
 // The map itself: owns the canvas, the camera and the frame. It turns gestures into camera movements, lets the boxes
 // glide when the data changes, and calls the layers that draw living things on top (agents.ts, links.ts).
-import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
+import type { AtlasEvent, Relation, Thing, Voice } from '@atlas/protocol';
 import { FILL, runBlob, type BlobHandle } from '../atlas/blob.ts';
 import { createAgents, type AgentsLayer } from './agents.ts';
 import type { Crumb, Layer, MapEvents, MapView } from './api.ts';
@@ -186,6 +186,10 @@ export class Engine implements MapView {
   pulse(event: AtlasEvent) {
     if (this.asleep) { this.missed.push(event); if (this.missed.length > 600) this.missed.splice(0, 200); return; }
     this.ensure(); this.agents.event(event); this.links.event(event); this.kick();
+  }
+  say(v: Voice) {
+    if (this.asleep) return;
+    this.ensure(); this.agents.voice(v); this.kick();
   }
   focus(thing: string | null) {
     this.unfollow();
@@ -1044,6 +1048,8 @@ export class Engine implements MapView {
     this.body();
     // the card of a line that is pointed at lies above the agents
     this.layer(() => this.links.over?.(S));
+    // and over everything the card of the agent that is pointed at or chosen
+    this.layer(() => this.agents.over?.(S));
     this.chips.length = 0;
     for (let i = own; i < this.claims.length; i++) this.chips.push(this.claims[i]);
     this.whereabouts();

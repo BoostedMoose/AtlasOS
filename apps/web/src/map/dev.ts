@@ -78,6 +78,7 @@ if (focus) map.focus(focus);
 if (!q.has('still')) {
   const sink = {
     event: (e: AtlasEvent) => map.pulse(e),
+    voice: (v: Parameters<typeof map.say>[0]) => map.say(v),
     put: (t: Thing) => { things.set(t.id, t); push(); },
     remove: (id: string) => { things.delete(id); push(); },
     get: (id: string) => things.get(id),

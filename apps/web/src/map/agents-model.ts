@@ -1,6 +1,7 @@
 // Who is on the map: agents, subagents and Atlas, read from things and events. No canvas, no positions.
-import type { AtlasEvent, Relation, Thing, Verb } from '@atlas/protocol';
+import type { AtlasEvent, Relation, Thing, Verb, Voice } from '@atlas/protocol';
 import { verbOf } from '@atlas/protocol';
+import { Feed, lastLine, type Doing } from './agents-feed.ts';
 import { norm } from './paths.ts';
 import { agentIds, num, palette, RGB, str } from './theme.ts';
 
@@ -8,6 +9,11 @@ export type Mode = 'working' | 'waiting' | 'failed' | 'idle' | 'done';
 
 /** what an agent did last */
 export interface Act { verb: Verb; text: string; add: number; del: number; /** ms; 0: only known from its summary */ ts: number }
+
+/** what an agent thinks or writes just now */
+export interface Says { phase: 'think' | 'write'; /** the end of the text */ text: string; /** how long the whole text is */ n: number; /** ms of the server's clock */ ts: number; /** when it was heard, ms of the clock here */ at: number }
+/** without a new word for this long it is no longer thinking or writing, as far as anybody can tell */
+export const QUIET = 8000;
 
 export interface Mate {
   id: string;
@@ -26,6 +32,8 @@ export interface Mate {
   /** when it touched it, ms of the server's clock */
   fileAt: number;
   act: Act;
+  /** null: it neither thinks nor writes; see speaks() */
+  voice: Says | null;
   /** who sent it: Atlas or another agent, or the one it goes on from */
   from: string | null;
   thing: Thing;
@@ -56,12 +64,23 @@ export const wantOf = (summary: string) => summary.replace(/^(wants|waits for|wa
 /** a tool's bare name says little */
 const PLAIN: Record<Verb, string> = { read: 'reading', edit: 'editing', run: 'running a command', search: 'searching', web: 'on the web', delegate: 'handing work on', other: '' };
 
+/** what it thinks or writes, while it does; a tool call or a silence ends it */
+export const speaks = (m: Mate, now = Date.now()): Says | null => (m.voice && m.mode === 'working' && m.voice.ts >= m.act.ts && now - m.voice.at < QUIET ? m.voice : null);
+
+/** what it is doing, for its sign; null: nothing that has one */
+export function doingOf(m: Mate, now = Date.now()): Doing | null {
+  if (m.mode !== 'working') return null;
+  return speaks(m, now)?.phase ?? (m.act.verb !== 'other' ? m.act.verb : null);
+}
+
 /** what it does right now, one short line */
-export function lineOf(m: Mate): string {
+export function lineOf(m: Mate, now = Date.now()): string {
   if (m.mode === 'waiting') { const w = wantOf(m.thing.summary ?? ''); return w ? `needs you · ${w}` : 'needs you'; }
   if (m.mode === 'failed') { const s = m.thing.summary ?? ''; return s && !/^failed$/i.test(s) ? `failed · ${s}` : 'failed'; }
   if (m.mode === 'done') return 'done';
   if (m.mode === 'idle') return 'idle';
+  const v = speaks(m, now);
+  if (v) return v.phase === 'think' ? 'thinking' : v.text.replace(/\s+/g, ' ').trim() || 'writing';
   const { add, del, verb } = m.act, text = /^\w*$/.test(m.act.text) ? PLAIN[verb] || m.act.text : m.act.text;
   return `${text || (m.kind === 'core' ? 'answering' : 'working')}${add ? ` +${add}` : ''}${del ? ` −${del}` : ''}`;
 }
@@ -76,6 +95,8 @@ export interface Told { mate: Mate; act: Act; /** normalised */ files: string[];
 
 export class Crew {
   mates = new Map<string, Mate>();
+  /** what each one did lately */
+  feed = new Feed();
   /** counts up when somebody came, went or changed */
   rev = 0;
   private family = new Map<string, string>();
@@ -116,7 +137,7 @@ export class Crew {
       if (!m) {
         m = {
           id: t.id, kind, name: t.name, provider: providerOf(t), rgb: RGB.text, mode, since: t.updatedAt, parent: null, cwd: null, file: null, fileAt: 0,
-          act: { verb: kind === 'core' ? 'other' : verbIn(said), text: said, add: 0, del: 0, ts: 0 }, from: null, thing: t, order: 0, said, at: null,
+          act: { verb: kind === 'core' ? 'other' : verbIn(said), text: said, add: 0, del: 0, ts: 0 }, voice: null, from: null, thing: t, order: 0, said, at: null,
         };
         this.mates.set(t.id, m);
       }
@@ -134,6 +155,7 @@ export class Crew {
       m.rgb = kind === 'core' ? RGB.text : palette.rgb(kind === 'sub' ? t.parent! : t.id);
     }
     for (const id of [...this.mates.keys()]) if (!seen.has(id)) this.mates.delete(id);
+    this.feed.keep(seen);
     this.rev++;
   }
 
@@ -143,7 +165,9 @@ export class Crew {
     if (!e.thing) return null;
     if (e.type === 'agent.finished') {
       const m = this.mates.get(e.thing);
-      if (m && m.mode === 'working') { m.mode = str(e.data?.state) === 'failed' ? 'failed' : 'done'; m.since = e.ts; this.rev++; }
+      const failed = str(e.data?.state) === 'failed';
+      if (m) this.feed.add(m.id, { ts: e.ts, what: failed ? 'fail' : 'done', text: '', add: 0, del: 0 });
+      if (m && m.mode === 'working') { m.mode = failed ? 'failed' : 'done'; m.since = e.ts; this.rev++; }
       return null;
     }
     if (e.type !== 'agent.tool') return null;
@@ -154,11 +178,33 @@ export class Crew {
     if (!m) return null;
     const files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string' && f !== '').map(norm) : [];
     const act: Act = { verb, text: e.text ?? tool ?? '', add: num(d.add) ?? 0, del: num(d.del) ?? 0, ts: e.ts };
+    this.feed.add(m.id, { ts: e.ts, what: verb, text: act.text, add: act.add, del: act.del });
     if (e.ts >= m.act.ts) {
       m.act = act;
+      if (m.voice && m.voice.ts <= e.ts) m.voice = null;
       if (files.length) { m.file = files[files.length - 1]; m.fileAt = e.ts; }
       this.rev++;
     }
     return { mate: m, act, files, sub: verb === 'delegate' ? sub : undefined };
+  }
+
+  /** Somebody thinks or writes. true: it began to, or went from the one to the other. */
+  voice(v: Voice): boolean {
+    this.heard(v.ts);
+    const m = this.mates.get(v.thing);
+    if (!m || m.kind === 'core' || v.ts < m.act.ts) return false;
+    const was = speaks(m)?.phase;
+    m.voice = { phase: v.phase, text: v.text, n: v.n, ts: v.ts, at: Date.now() };
+    this.feed.say(m.id, v.phase, lastLine(v.text), v.ts);
+    if (was === v.phase) return false;
+    this.rev++;
+    return true;
+  }
+
+  /** It has said nothing for a while: it does what it did before, as far as the map knows. */
+  hush(m: Mate) {
+    if (!m.voice) return;
+    m.voice = null;
+    this.rev++;
   }
 }

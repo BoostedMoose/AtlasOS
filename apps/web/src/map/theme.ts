@@ -102,6 +102,35 @@ export function fit(ctx: CanvasRenderingContext2D, s: string, max: number, font:
   return lo < 2 ? '' : s.slice(0, lo).replace(/[\s.,_·-]+$/, '') + '…';
 }
 
+/** the longest end of s, with an ellipsis before it, that fits; '' when not even two letters do */
+export function fitEnd(ctx: CanvasRenderingContext2D, s: string, max: number, font: string): string {
+  if (ctx.font !== font) ctx.font = font;
+  if (ctx.measureText(s).width <= max) return s;
+  let lo = 0, hi = s.length - 1;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (ctx.measureText('…' + s.slice(s.length - m)).width <= max) lo = m; else hi = m - 1;
+  }
+  return lo < 2 ? '' : '…' + s.slice(s.length - lo).replace(/^\s+/, '');
+}
+
+/** The last n lines of a text broken at max px, an ellipsis before them when there were more. Measures anew each time. */
+export function wrapEnd(ctx: CanvasRenderingContext2D, text: string, max: number, font: string, n: number): string[] {
+  if (ctx.font !== font) ctx.font = font;
+  const out: string[] = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word;
+      if (!line || ctx.measureText(next).width <= max) line = next; else { out.push(line); line = word; }
+    }
+    if (line) out.push(line);
+  }
+  const last = out.slice(-n).map((l) => (ctx.measureText(l).width > max ? fitEnd(ctx, l, max, font) : l));
+  if (out.length > n && last.length) last[0] = fitEnd(ctx, `… ${last[0]}`, max, font) || last[0];
+  return last;
+}
+
 /** the agents on the map, oldest first: whoever shows agents calls palette.assign with this before asking for colours */
 export function agentIds(things: Iterable<{ id: string; kind: string; attrs: Record<string, unknown> }>): string[] {
   const at = (a: Record<string, unknown>) => (typeof a.startedAt === 'number' ? a.startedAt : 0);

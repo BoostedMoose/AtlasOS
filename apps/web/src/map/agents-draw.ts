@@ -1,9 +1,9 @@
 // How agents look: tokens, their signs, the pills beside them, and the short effects of what they do.
-import type { Verb } from '@atlas/protocol';
 import { along, bend } from './agents-kin.ts';
+import type { Doing } from './agents-feed.ts';
 import type { Mate, Mode } from './agents-model.ts';
 import type { Quad, View } from './view.ts';
-import { C, F_SANS, RGB, clamp, fit, glow, rgba, smooth, textW } from './theme.ts';
+import { C, F_MONO, F_SANS, RGB, clamp, fit, fitEnd, glow, rgba, smooth, textW } from './theme.ts';
 
 type Ctx = CanvasRenderingContext2D;
 const TAU = Math.PI * 2;
@@ -41,9 +41,34 @@ function mark(ctx: Ctx, provider: Mate['provider'], x: number, y: number, u: num
 }
 
 /** the sign of what is being done; t in seconds, still: without loops */
-function sign(ctx: Ctx, verb: Verb, x: number, y: number, u: number, t: number, still: boolean) {
+export function sign(ctx: Ctx, verb: Doing, x: number, y: number, u: number, t: number, still: boolean) {
   ctx.beginPath();
   switch (verb) {
+    case 'think': {
+      // three dots that swell one after the other
+      const was = ctx.lineWidth;
+      for (let i = -1; i <= 1; i++) {
+        const k = still ? 0.5 : 0.5 + 0.5 * Math.sin(t * 3.4 - i * 1.1);
+        ctx.beginPath(); ctx.lineWidth = was * (0.9 + 0.9 * k);
+        ctx.moveTo(x + i * u * 0.66 + 0.01, y - u * 0.22 * k); ctx.lineTo(x + i * u * 0.66, y - u * 0.22 * k); ctx.stroke();
+      }
+      ctx.lineWidth = was;
+      return;
+    }
+    case 'write': {
+      // a line that grows behind its caret, under one that is written
+      const k = still ? 0.7 : (t * 0.8) % 1, to = x - u * 0.8 + u * 1.45 * Math.min(1, k * 1.25);
+      ctx.moveTo(x - u * 0.8, y - u * 0.5); ctx.lineTo(x + u * 0.8, y - u * 0.5);
+      ctx.moveTo(x - u * 0.8, y + u * 0.35); ctx.lineTo(to, y + u * 0.35);
+      if (still || (t * 2.4) % 1 < 0.6) { ctx.moveTo(to + u * 0.28, y - u * 0.05); ctx.lineTo(to + u * 0.28, y + u * 0.75); }
+      break;
+    }
+    case 'done':
+      ctx.moveTo(x - u * 0.8, y + u * 0.05); ctx.lineTo(x - u * 0.2, y + u * 0.65); ctx.lineTo(x + u * 0.85, y - u * 0.6);
+      break;
+    case 'fail':
+      ctx.moveTo(x, y - u * 0.95); ctx.lineTo(x, y + u * 0.2); ctx.moveTo(x, y + u * 0.95); ctx.lineTo(x, y + u * 0.96);
+      break;
     case 'read': {
       ctx.moveTo(x - u * 0.8, y - u * 0.6); ctx.lineTo(x + u * 0.8, y - u * 0.6);
       ctx.moveTo(x - u * 0.8, y); ctx.lineTo(x + u * 0.8, y);
@@ -82,7 +107,7 @@ export interface Look {
   rgb: string;
   mode: Mode;
   /** null: its provider's sign */
-  verb: Verb | null;
+  verb: Doing | null;
   /** 0..1 */
   a: number;
   /** selected or under the pointer */
@@ -95,9 +120,13 @@ export function token(ctx: Ctx, x: number, y: number, r: number, k: Look, t: num
   if (k.a < 0.02 || r < 1) return;
   const waits = k.mode === 'waiting', failed = k.mode === 'failed', quiet = k.mode === 'idle' || k.mode === 'done';
   const ring = waits ? RGB.warn : failed ? RGB.bad : k.rgb;
+  // It breathes while it works: slowly and deeply while it thinks, lightly otherwise. What it does shows in how bright it is.
+  const works = k.mode === 'working', think = works && k.verb === 'think';
+  const br = works && !still ? Math.sin(t * (think ? 1.5 : 2.3) + k.phase * TAU) : 0;
+  const fill = works && k.verb ? FILL[k.verb] ?? 0.36 : 0.36;
   const was = ctx.globalAlpha;
   ctx.globalAlpha = was * k.a * (quiet && !k.hot ? 0.62 : 1);
-  if (!quiet || k.hot) glow(ctx, ring, x, y, r * (k.hot ? 2.7 : 2.1), waits ? 0.6 : k.hot ? 0.55 : 0.34);
+  if (!quiet || k.hot) glow(ctx, ring, x, y, r * ((k.hot ? 2.7 : 2.1) + (think ? 0.55 : 0.16) * br), waits ? 0.6 : k.hot ? 0.55 : 0.34 + (think ? 0.14 : 0.05) * br);
   if (waits && !still) {
     // two slow rings, half a turn apart
     for (let i = 0; i < 2; i++) {
@@ -109,16 +138,17 @@ export function token(ctx: Ctx, x: number, y: number, r: number, k: Look, t: num
   // a dark rim keeps the token apart from whatever lies under it
   shape(ctx, k.provider, x, y, r + 1.5);
   ctx.fillStyle = rgba(DARK, 0.95); ctx.fill();
-  shape(ctx, k.provider, x, y, r * 0.82);
-  ctx.fillStyle = waits ? C.warn : failed ? rgba(RGB.bad, 0.26) : rgba(k.rgb, quiet ? 0.1 : 0.36); ctx.fill();
+  shape(ctx, k.provider, x, y, r * (0.82 + 0.03 * br));
+  ctx.fillStyle = waits ? C.warn : failed ? rgba(RGB.bad, 0.26) : rgba(k.rgb, quiet ? 0.1 : fill + 0.04 * br); ctx.fill();
   ctx.lineWidth = Math.max(1, r * 0.1);
   ctx.strokeStyle = waits ? C.warn : failed ? C.bad : rgba(k.rgb, quiet ? 0.55 : 0.95); ctx.stroke();
 
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   if (k.mode === 'working') {
-    const R = r + 2.5, a = still ? -Math.PI / 2 : (t * 2.1 + k.phase * TAU) % TAU;
+    // the ring turns as fast as the work goes; while it thinks it only drifts
+    const R = r + 2.5, a = still ? -Math.PI / 2 : (t * (think ? 0.7 : 2.1) + k.phase * TAU) % TAU;
     ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.strokeStyle = rgba(k.rgb, 0.2); ctx.lineWidth = 2; ctx.stroke();
-    ctx.beginPath(); ctx.arc(x, y, R, a, a + 1.9); ctx.strokeStyle = rgba(k.rgb, 1); ctx.lineWidth = 2.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, R, a, a + (think ? 1.1 : 1.9)); ctx.strokeStyle = rgba(k.rgb, think ? 0.55 + 0.25 * br : 1); ctx.lineWidth = 2.2; ctx.stroke();
   }
   const u = r * (r < 11 ? 0.46 : 0.4);
   ctx.lineWidth = Math.max(1.2, r * 0.125);
@@ -133,6 +163,26 @@ export function token(ctx: Ctx, x: number, y: number, r: number, k: Look, t: num
     if (k.verb) sign(ctx, k.verb, x, y, u, t + k.phase, still); else mark(ctx, k.provider, x, y, u);
   }
   if (k.hot) { ctx.beginPath(); ctx.arc(x, y, r + 5.5, 0, TAU); ctx.strokeStyle = rgba(RGB.text, 0.85); ctx.lineWidth = 1.4; ctx.stroke(); }
+  ctx.globalAlpha = was;
+}
+
+/** how full a token is by what it does: pale while it thinks or looks, full while it writes */
+const FILL: Partial<Record<Doing, number>> = { think: 0.18, read: 0.28, search: 0.28, web: 0.3, run: 0.4, edit: 0.52, write: 0.48 };
+
+/** The file an agent is at, beside its token on the side its pill leaves free: a page and the file's ending. side: which way it reaches from x */
+/** how wide the badge of a file with this ending is */
+export const badgeW = (ctx: Ctx, ext: string) => 15 + (ext ? textW(ctx, ext, `700 8.5px ${F_SANS}`) + 4 : 0);
+export function badge(ctx: Ctx, x: number, y: number, ext: string, rgb: string, a: number, side: 1 | -1) {
+  if (a < 0.02) return;
+  const was = ctx.globalAlpha, font = `700 8.5px ${F_SANS}`, tw = ext ? textW(ctx, ext, font) + 4 : 0, w = 15 + tw, h = 14, l = side > 0 ? x : x - w, t = y - h / 2;
+  ctx.globalAlpha = was * a;
+  ctx.beginPath(); ctx.roundRect(l, t, w, h, 5); ctx.fillStyle = rgba(DARK, 0.97); ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = rgba(rgb, 0.7); ctx.stroke();
+  // a page with its corner folded
+  const px = l + 4.5, py = t + 3;
+  ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + 3.5, py); ctx.lineTo(px + 6, py + 2.5); ctx.lineTo(px + 6, py + 8); ctx.lineTo(px, py + 8); ctx.closePath();
+  ctx.moveTo(px + 3.5, py); ctx.lineTo(px + 3.5, py + 2.5); ctx.lineTo(px + 6, py + 2.5);
+  ctx.lineJoin = 'round'; ctx.strokeStyle = rgba(rgb, 1); ctx.stroke();
+  if (ext) { ctx.font = font; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.text; ctx.fillText(ext, l + 13, y + 0.5); }
   ctx.globalAlpha = was;
 }
 
@@ -206,29 +256,34 @@ export function cluster(ctx: Ctx, x: number, y: number, r: number, of: Mate[], a
 
 // ── pills ──
 const NAME = `600 12px ${F_SANS}`, LINE = `11px ${F_SANS}`, SMALL = `600 11px ${F_SANS}`, SAID = `10.5px ${F_SANS}`;
-export interface Pill { name: string; line: string; /** "+12 −3" */ nums: string; w: number; h: number; /** a subagent's: all in one line; how far the name goes */ slim?: number }
+export interface Pill { name: string; line: string; /** "+12 −3" */ nums: string; w: number; h: number; /** a subagent's: all in one line; how far the name goes */ slim?: number; /** the line is being written: a caret stands behind it */ caret?: boolean }
+/** a pill whose words are being written keeps this width for them: it must not grow with every letter */
+const STREAM = 190;
 
 /** what fits beside a token of radius r; level 1: the name, 2: also what it does */
-export function pill(ctx: Ctx, m: Mate, line: string, level: 1 | 2, r: number, max: number): Pill {
+export function pill(ctx: Ctx, m: Mate, line: string, level: 1 | 2, r: number, max: number, stream = false): Pill {
   const pre = r + 9, end = 11, room = Math.max(40, max - pre - end);
   const name = fit(ctx, m.name, room, NAME) || m.name.slice(0, 3);
   if (level === 1) return { name, line: '', nums: '', w: pre + textW(ctx, name, NAME) + end, h: 22 };
+  // of what is being written the end counts
+  if (stream) { const lw = Math.min(room, STREAM); return { name, line: fitEnd(ctx, line, lw - 6, LINE), nums: '', w: pre + Math.max(textW(ctx, name, NAME), lw) + end, h: 34, caret: true }; }
   const cut = / [+−]\d+( −\d+)?$/.exec(line), nums = cut ? cut[0] : '', nw = nums ? textW(ctx, nums, LINE) : 0;
   const text = fit(ctx, cut ? line.slice(0, cut.index) : line, Math.max(30, room - nw), LINE);
   return { name, line: text, nums, w: pre + Math.max(textW(ctx, name, NAME), textW(ctx, text, LINE) + nw) + end, h: 34 };
 }
 
 /** the pill of a subagent: its name and what it does in one line */
-export function slim(ctx: Ctx, m: Mate, line: string, level: 1 | 2, r: number, max: number): Pill {
+export function slim(ctx: Ctx, m: Mate, line: string, level: 1 | 2, r: number, max: number, stream = false): Pill {
   const pre = r + 7, end = 9, room = Math.max(40, max - pre - end), full = textW(ctx, m.name, SMALL);
   // the name comes first; what it does gets what is left, if that is enough to say something
   const name = full <= room ? m.name : fit(ctx, m.name, room, SMALL) || m.name.slice(0, 3), nw = textW(ctx, name, SMALL), left = room - nw - 7;
+  if (stream && level === 2 && left >= 34) { const lw = Math.min(left, 150); return { name, line: fitEnd(ctx, line, lw - 6, SAID), nums: '', w: pre + nw + 7 + lw + end, h: 20, slim: nw, caret: true }; }
   const said = level === 2 && left >= 34 ? fit(ctx, line, left, SAID) : '';
   return { name, line: said, nums: '', w: pre + nw + (said ? 7 + textW(ctx, said, SAID) : 0) + end, h: 20, slim: nw };
 }
 
 /** drawn from the middle of the token outwards; w: how wide it is just now */
-export function drawPill(ctx: Ctx, x: number, y: number, r: number, side: 1 | -1, p: Pill, w: number, k: Look) {
+export function drawPill(ctx: Ctx, x: number, y: number, r: number, side: 1 | -1, p: Pill, w: number, k: Look, time = 0, still = true) {
   if (k.a < 0.02 || w < r + 6) return;
   const was = ctx.globalAlpha, waits = k.mode === 'waiting', failed = k.mode === 'failed', quiet = k.mode === 'idle' || k.mode === 'done';
   ctx.globalAlpha = was * k.a * (quiet && !k.hot ? 0.7 : 1);
@@ -240,9 +295,15 @@ export function drawPill(ctx: Ctx, x: number, y: number, r: number, side: 1 | -1
   if (!open) { ctx.save(); ctx.beginPath(); ctx.rect(l, t, w - 3, p.h); ctx.clip(); }
   const tx = side > 0 ? x + r + (p.slim === undefined ? 9 : 7) : l + (p.slim === undefined ? 11 : 9);
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const caret = (font: string, cx: number, cy: number) => {
+    if (!p.caret || !(still || (time * 2.2) % 1 < 0.62)) return;
+    if (ctx.font !== font) ctx.font = font;
+    ctx.fillStyle = rgba(k.rgb, 1); ctx.fillRect(cx + ctx.measureText(p.line).width + 2, cy - 5.5, 1.6, 11);
+  };
   if (p.slim !== undefined) {
     ctx.font = SMALL; ctx.fillStyle = C.text; ctx.fillText(p.name, tx, y + 0.5);
     if (p.line) { ctx.font = SAID; ctx.fillStyle = waits ? C.warn : failed ? C.bad : C.muted; ctx.fillText(p.line, tx + p.slim + 7, y + 0.5); }
+    caret(SAID, tx + p.slim + 7, y + 0.5);
     if (!open) ctx.restore();
     ctx.globalAlpha = was;
     return;
@@ -254,7 +315,85 @@ export function drawPill(ctx: Ctx, x: number, y: number, r: number, side: 1 | -1
     ctx.fillText(p.line, tx, y + 8);
     if (p.nums) { ctx.fillStyle = rgba(k.rgb, 1); ctx.fillText(p.nums, tx + textW(ctx, p.line, LINE), y + 8); }
   }
+  caret(LINE, tx, y + 8);
   if (!open) ctx.restore();
+  ctx.globalAlpha = was;
+}
+
+// ── the card of the one that is pointed at or chosen ──
+export interface CardRow { what: Doing; text: string; nums: string; ago: string }
+export interface Card {
+  name: string; rgb: string; mode: Mode;
+  /** what it does now: its sign and one line */
+  what: Doing | null; line: string;
+  /** "Claude · 12 min" */
+  about: string;
+  /** the file it is at, as far as it is worth saying; '' none */
+  path: string;
+  /** the end of what it thinks or writes, broken into lines; thinks: it is reasoning, not an answer */
+  said: string[]; thinks: boolean;
+  /** newest first */
+  rows: CardRow[];
+  hint: string;
+}
+export const CARD_W = 304;
+const PAD = 11, C_NAME = `600 12.5px ${F_SANS}`, C_ABOUT = `11px ${F_SANS}`, C_LINE = `500 11.5px ${F_SANS}`, C_PATH = `10.5px ${F_MONO}`, C_ROW = `11.5px ${F_SANS}`, C_AGO = `10.5px ${F_SANS}`, C_HINT = `10.5px ${F_SANS}`;
+export const C_SAID = `11.5px ${F_SANS}`, C_THINK = `italic 11.5px ${F_SANS}`;
+/** how wide the lines of what is said may be */
+export const cardRoom = (w: number) => w - PAD * 2 - 9;
+
+export function cardH(c: Card): number {
+  return PAD + 20 + 18 + (c.path ? 16 : 0) + (c.said.length ? 7 + c.said.length * 15 : 0) + (c.rows.length ? 15 + c.rows.length * 17 : 0) + (c.hint ? 20 : 0) + PAD - 2;
+}
+
+export function card(ctx: Ctx, x: number, y: number, w: number, c: Card, a: number, t: number, still: boolean) {
+  if (a < 0.02) return;
+  const was = ctx.globalAlpha, h = cardH(c), waits = c.mode === 'waiting', failed = c.mode === 'failed', tone = waits ? RGB.warn : failed ? RGB.bad : c.rgb;
+  const l = x + PAD, r = x + w - PAD;
+  ctx.globalAlpha = was * a;
+  // nothing shows through it: what lies under it would read as part of it
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 11);
+  ctx.fillStyle = `rgb(${DARK})`; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = rgba(tone, 0.5); ctx.stroke();
+  ctx.textBaseline = 'middle'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  let cy = y + PAD + 9;
+  // who it is
+  const aw = c.about ? textW(ctx, c.about, C_ABOUT) : 0;
+  ctx.font = C_ABOUT; ctx.textAlign = 'right'; ctx.fillStyle = C.muted; if (c.about) ctx.fillText(c.about, r, cy + 0.5);
+  ctx.textAlign = 'left'; ctx.font = C_NAME; ctx.fillStyle = C.text; ctx.fillText(fit(ctx, c.name, w - PAD * 2 - aw - 10, C_NAME), l, cy + 0.5);
+  cy += 19;
+  // what it does
+  ctx.strokeStyle = rgba(tone, 1); ctx.lineWidth = 1.3;
+  sign(ctx, waits || failed ? 'fail' : c.mode === 'done' ? 'done' : c.what ?? 'other', l + 5, cy, 4.6, t, still);
+  ctx.font = C_LINE; ctx.fillStyle = waits ? C.warn : failed ? C.bad : C.text2; ctx.fillText(fit(ctx, c.line, w - PAD * 2 - 18, C_LINE), l + 17, cy + 0.5);
+  cy += 9;
+  if (c.path) { cy += 8; ctx.font = C_PATH; ctx.fillStyle = C.muted; ctx.fillText(fitEnd(ctx, c.path, w - PAD * 2 - 17, C_PATH), l + 17, cy + 0.5); cy += 8; }
+  // what it says, as it comes
+  if (c.said.length) {
+    cy += 7;
+    ctx.fillStyle = rgba(c.rgb, c.thinks ? 0.4 : 0.8); ctx.fillRect(l + 1, cy + 1, 2, c.said.length * 15 - 2);
+    const font = c.thinks ? C_THINK : C_SAID;
+    ctx.font = font; ctx.fillStyle = c.thinks ? C.muted : C.text2;
+    c.said.forEach((s, i) => ctx.fillText(s, l + 9, cy + 7.5 + i * 15));
+    if (!c.thinks && (still || (t * 2.2) % 1 < 0.62)) { ctx.fillStyle = rgba(c.rgb, 1); ctx.fillRect(l + 9 + ctx.measureText(c.said[c.said.length - 1]).width + 2, cy + (c.said.length - 1) * 15 + 2, 1.6, 11); }
+    cy += c.said.length * 15;
+  }
+  // what it did, the newest first
+  if (c.rows.length) {
+    cy += 7;
+    ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.fillRect(l, cy, w - PAD * 2, 1);
+    cy += 8;
+    c.rows.forEach((row, i) => {
+      const my = cy + 8.5 + i * 17, gw = textW(ctx, row.ago, C_AGO), nw = row.nums ? textW(ctx, row.nums, C_ROW) : 0;
+      ctx.strokeStyle = i ? C.muted : rgba(c.rgb, 1); ctx.lineWidth = 1.2;
+      sign(ctx, row.what, l + 5, my, 4, 0, true);
+      ctx.font = C_AGO; ctx.textAlign = 'right'; ctx.fillStyle = C.muted; ctx.fillText(row.ago, r, my + 0.5); ctx.textAlign = 'left';
+      const text = fit(ctx, row.text, w - PAD * 2 - 17 - gw - 10 - nw, C_ROW);
+      ctx.font = C_ROW; ctx.fillStyle = i ? C.text2 : C.text; ctx.fillText(text, l + 17, my + 0.5);
+      if (row.nums) { ctx.fillStyle = rgba(c.rgb, 1); ctx.fillText(row.nums, l + 17 + textW(ctx, text, C_ROW), my + 0.5); }
+    });
+    cy += c.rows.length * 17;
+  }
+  if (c.hint) { ctx.font = C_HINT; ctx.fillStyle = C.muted; ctx.fillText(fit(ctx, c.hint, w - PAD * 2, C_HINT), l, cy + 12.5); }
   ctx.globalAlpha = was;
 }
 

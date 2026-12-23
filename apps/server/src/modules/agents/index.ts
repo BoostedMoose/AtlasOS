@@ -13,6 +13,7 @@ import { fitModel, offeredModels } from '../../kernel/modelname.ts';
 import { newId } from '../../kernel/store.ts';
 import { actOf } from './act.ts';
 import { activityOf, atWork, Calm, SHOW_MS } from './activity.ts';
+import { voiceOf } from './voice.ts';
 import { condense } from './condense.ts';
 import { agentName } from './names.ts';
 import { turnEnd } from './turn.ts';
@@ -82,6 +83,8 @@ function create(ctx: ModuleContext) {
   const erased = new Set<string>();
 
   const thingId = (s: Session) => `agent:${s.id}`;
+  /** the map shows what an agent thinks or writes while it does */
+  const say = (item: Item) => { const v = voiceOf(item); if (v) store.voice(v); };
   const activity = activityOf(store);
   /** who started a run, where its author alone does not say: the thing of another agent, or Atlas behind a proposal */
   const sender = new Map<string, string>();
@@ -651,6 +654,7 @@ function create(ctx: ModuleContext) {
           if (i.parentItem) item.parentItem = i.parentItem;
           if (erased.has(s.id)) return item;
           store.saveItem(item);
+          say(item);
           if (item.tool) {
             const act = activity.call(s.id, { id: item.id, parentItem: item.parentItem, ...item.tool, cwd: run.cwd });
             // a subagent's tools show on the map, but the session's step stays with its own work
@@ -661,6 +665,7 @@ function create(ctx: ModuleContext) {
         update: (item) => {
           if (erased.has(s.id)) return;
           store.saveItem(item);
+          say(item);
           if (item.tool) activity.result(s.id, item.id, item.tool.status, item.tool.output);
         },
         patch: (fields) => {

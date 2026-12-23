@@ -519,6 +519,7 @@ function life(w: World) {
       // what it waited for was answered or is no longer needed
       if (s.state !== 'waiting') for (const a of w.attention.values()) if (a.session === s.id && a.id.startsWith('wants-')) { w.attention.delete(a.id); broadcast({ t: 'attention', item: { ...a, state: 'resolved' } }); }
     },
+    voice: (voice) => broadcast({ t: 'voice', voice }),
     event: (e) => {
       const agent = e.type === 'attention.added' ? w.things.get(e.thing ?? '') : undefined;
       if (!agent) return putEvent(w, e);

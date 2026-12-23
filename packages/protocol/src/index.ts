@@ -509,6 +509,7 @@ export type ServerMessage =
   | { t: 'session'; session: Session }
   | { t: 'session.removed'; id: string }
   | { t: 'item'; item: Item }
+  | { t: 'voice'; voice: Voice }
   | { t: 'attention'; item: AttentionItem }
   | { t: 'limits'; limits: LimitGauge[] }
   | { t: 'stats'; stats: MachineStats }
@@ -523,6 +524,18 @@ export type ServerMessage =
   | { t: 'service.entry'; entry: ServiceEntry }
   | { t: 'ui'; command: UiCommand }
   | { t: 'result'; id: string; ok: boolean; result?: Json; error?: string };
+
+/** What an agent thinks or writes right now, for the map. It passes by: sent to the browsers, never stored. */
+export interface Voice {
+  /** the agent's or subagent's thing */
+  thing: string;
+  phase: 'think' | 'write';
+  /** the end of the text so far */
+  text: string;
+  /** how long the whole text is */
+  n: number;
+  ts: number;
+}
 
 export type ClientMessage =
   | { t: 'action'; id: string; name: string; params?: Record<string, Json> }

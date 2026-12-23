@@ -1,17 +1,18 @@
 // The agents on the map: where they are, what they do, and what they have just touched.
 // Every agent is a body with a place of its own on the ground. In every frame it is given a seat at the box it works in
 // and moves towards it: gently when the boxes change under it (zoom), in a flight when it goes on to another file.
-import type { AtlasEvent, Relation, Thing, Verb } from '@atlas/protocol';
+import type { AtlasEvent, Relation, Thing, Voice } from '@atlas/protocol';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
 import { clipBelow, heightOf, hiddenAt, surfaceOf, type Quad } from './view.ts';
-import { Crew, lineOf, rank, type Mate } from './agents-model.ts';
+import { Crew, doingOf, lineOf, QUIET, rank, speaks, type Mate } from './agents-model.ts';
+import { ago, told, type Doing } from './agents-feed.ts';
 import { COOL, Heat, type Spot } from './agents-heat.ts';
 import { ALL, FEW, above, along, beside, highOf, NAMED, shownOf, slotsOf, SMALL, tailW, type Kin } from './agents-kin.ts';
 import { angleOf, elder, leaves, placeAt, rimOf, ringsOf, settled, TURN, turnTo, type Ring } from './agents-orbit.ts';
 import { beginAt, docked, drawnFor, edge, ground, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
 import * as D from './agents-draw.ts';
 import { base, norm } from './paths.ts';
-import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth } from './theme.ts';
+import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth, wrapEnd } from './theme.ts';
 
 export interface AgentsLayer extends MapLayer {
   /** where an agent, a subagent or Atlas is on the screen now; one that circles its agent: the ring. null: not there */
@@ -22,10 +23,14 @@ export interface AgentsLayer extends MapLayer {
   home(id: string): Node | null;
   /** the subagents of an agent that are at work, and the boxes they work in now; at null: it has no place, it circles its agent */
   helpers(id: string): { id: string; at: Node | null }[];
+  /** somebody thinks or writes: the words as they come */
+  voice(v: Voice): void;
 }
 
 /** events older than this are history: they leave heat, but nothing moves for them */
 const LIVE = 10e3;
+/** how long the file an agent touched stays on its shoulder, ms */
+const AT_FILE = 20e3;
 /** a done agent steps back after this time, ms */
 const REST = 25e3;
 
@@ -57,7 +62,11 @@ interface Body {
   level: 0 | 1 | 2; wide: number; pill: D.Pill | null; side: 1 | -1; turned: number; room: number; free: number;
   /** when it left the map, s; it fades out */
   left: number | null;
-  verb: Verb | null; line: string;
+  verb: Doing | null; line: string;
+  /** its line is what it writes just now; how many letters of that are shown, and those letters */
+  stream: boolean; typed: number; shownText: string;
+  /** the file it is at, beside its token: how clearly, the file's ending, and whether there is room for it */
+  badge: number; ext: string; tag: boolean;
   look: D.Look;
   /** an agent: its subagents without a place of their own, how they stand, when one of the family was looked at last */
   kids: Body[]; way: Kin; /** none of them found room in the last frame */ folded: boolean; /** how many are shown one by one; a last place counts the rest */ few: number; tailFrom: number; hotAt: number; plus: { x: number; y: number; r: number; of: Body[] }[];
@@ -106,7 +115,7 @@ export function createAgents(): AgentsLayer {
     return {
       id: m.id, m, gx: 0, gy: 0, gu: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: standsAt(m), aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
       r: 0, a: 0, rw: 0, aw: 0, phase: (hashStr(m.id) % 997) / 997, level: 0, wide: 0, pill: null, side: 1, turned: -9, room: 0, free: 0, left: null,
-      verb: null, line: '', look: { provider: m.provider, rgb: m.rgb, mode: m.mode, verb: null, a: 0, hot: false, phase: 0 },
+      verb: null, line: '', stream: false, typed: 0, shownText: '', badge: 0, ext: '', tag: false, look: { provider: m.provider, rgb: m.rgb, mode: m.mode, verb: null, a: 0, hot: false, phase: 0 },
       kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: [], ox: 0, oy: 0, done: null, mode: m.mode, dock: false,
       crowd: [], rings: [], rim: 0, clear: 0, turn: 0, who: [], base: [], team: 0, shade: 1, ang: 0, rad: 0, rode: -1, dx: 0, dy: 0,
     };
@@ -125,10 +134,32 @@ export function createAgents(): AgentsLayer {
     }
     for (const b of bodies.values()) {
       if (!crew.mates.has(b.id)) b.left ??= t;
-      b.verb = b.m.mode === 'working' && b.m.act.verb !== 'other' ? b.m.act.verb : null;
+      b.verb = doingOf(b.m);
       b.line = lineOf(b.m);
+      b.ext = /\.([a-z0-9]{1,4})$/i.exec(b.m.file ?? '')?.[1].toLowerCase() ?? '';
     }
     list = [...bodies.values()].sort((p, q) => rank(p.m) - rank(q.m) || p.m.order - q.m.order || (p.id < q.id ? -1 : 1));
+  }
+
+  /** What is being written appears letter by letter, a little behind the words as they arrive. Who has said nothing for
+   *  a while is no longer thinking or writing. */
+  function voices(s: Stage) {
+    const now = Date.now(), dt = Math.min(s.dt, 0.1);
+    for (const b of list) {
+      const m = b.m, v = speaks(m, now);
+      if (!v) { if (m.voice) { crew.hush(m); s.busy(); } b.stream = false; continue; }
+      s.later(QUIET - (now - v.at) + 40);
+      b.stream = v.phase === 'write';
+      if (!b.stream) { b.shownText = v.text; continue; }
+      let lag = v.n - b.typed;
+      // another answer, or too far behind to catch up letter by letter
+      if (lag < 0) b.typed = 0; else if (lag > 110) b.typed = v.n - 110;
+      if (s.reduced || first) b.typed = v.n;
+      lag = v.n - b.typed;
+      if (lag > 0) { b.typed = Math.min(v.n, b.typed + dt * Math.max(45, lag * 4)); s.busy(); }
+      b.shownText = v.text.slice(0, Math.max(0, v.text.length - Math.max(0, Math.floor(v.n - b.typed))));
+      b.line = b.shownText.replace(/\s+/g, ' ').trim() || 'writing';
+    }
   }
 
   /** a light runs along the thread: a subagent is sent, or reports back */
@@ -171,6 +202,7 @@ export function createAgents(): AgentsLayer {
     on = s.layers.agents !== false;
     if (!on) { packs = []; chips = []; tags = []; return; }
     sync(s.t);
+    voices(s);
     const now = crew.now(), size = s.phone ? 32 : 28;
     const far = clamp((s.view.cam.zoom - 0.05) / 0.4, 0, 1), tok = size * lerp(0.86, 1, far);
     seat(s, tok, now);
@@ -181,6 +213,7 @@ export function createAgents(): AgentsLayer {
     speak(s);
     family(s);
     circle(s);
+    badges(s);
     move(s);
     point(s);
     label(s, false);
@@ -486,7 +519,7 @@ export function createAgents(): AgentsLayer {
       show(s, b, level, max, hot);
       if (b.way === 'tail' && b.kids.length) {
         // the subagents stand behind the pill, if there is room; their agent counts them otherwise
-        const r = b.kids[0].rw, n = places(b), from = level && b.pill ? D.pill(s.ctx, b.m, b.line, level, inner(b), max).w : inner(b) + 2, w = tailW(n, r);
+        const r = b.kids[0].rw, n = places(b), from = level && b.pill ? D.pill(s.ctx, b.m, b.line, level, inner(b), max, b.stream).w : inner(b) + 2, w = tailW(n, r);
         const x = b.side > 0 ? b.tx + from + 2 : b.tx - from - w - 2;
         if (x < s.area.l || x + w > s.area.r || (s.phone && !hot && from + w > b.room + 8) || !take(s, { x, y: b.ty - r - 3, w, h: r * 2 + 6 })) b.way = 'fold';
         else b.tailFrom = from;
@@ -505,7 +538,7 @@ export function createAgents(): AgentsLayer {
     const n = b.kids.length, bad = b.kids.filter((k) => k.m.mode === 'failed').length;
     return `${bad ? `${bad} of ` : ''}${n} subagent${n > 1 ? 's' : ''}${bad ? ' failed' : ''} · ${b.line.replace(/ [+−]\d+( −\d+)?$/, '')}`;
   };
-  const card = (s: Stage, b: Body, level: 1 | 2, max: number) => (b.m.kind === 'sub' ? D.slim : D.pill)(s.ctx, b.m, says(b), level, inner(b), max);
+  const card = (s: Stage, b: Body, level: 1 | 2, max: number) => (b.m.kind === 'sub' ? D.slim : D.pill)(s.ctx, b.m, says(b), level, inner(b), max, b.stream);
   /** it closes at once when room is taken, and opens only when there was room for a moment */
   function show(s: Stage, b: Body, level: 0 | 1 | 2, max: number, hot: boolean) {
     const dt = Math.min(s.dt, 0.1);
@@ -542,7 +575,7 @@ export function createAgents(): AgentsLayer {
           const box = { x: b.tx - r - 2, y: b.ty - r - 2, w: r * 2 + 4, h: r * 2 + 4 };
           s.claim(box); taken.push(box);
           max = hot ? 300 : clamp(p.room - o.x - 4, 80, 240);
-          const c = D.slim(s.ctx, b.m, b.line, 2, b.rw, max);
+          const c = D.slim(s.ctx, b.m, b.line, 2, b.rw, max, b.stream);
           if (hot && b.tx + c.w > s.area.r) b.side = -1;
           if (take(s, { x: b.side > 0 ? b.tx + r + 3 : b.tx - c.w, y: b.ty - c.h / 2, w: c.w - r - 3, h: c.h }) || hot) level = 2;
         }
@@ -589,11 +622,24 @@ export function createAgents(): AgentsLayer {
         let level: 0 | 1 | 2 = 0;
         // its name begins beyond the ring; nobody else of the ring may stand in it
         if (held && i < few && !b.fly && !p.crowd.some((o) => o !== b && Math.abs(o.oy - b.oy) < b.rw + 9 && side * (o.ox - b.ox) > 0)) {
-          const c = D.slim(s.ctx, b.m, b.line, 2, b.rw, 300), l = side > 0 ? Math.max(b.tx + b.rw + 3, p.tx + p.rim + 1) : b.tx - c.w, r = side > 0 ? b.tx + c.w : Math.min(b.tx - b.rw - 3, p.tx - p.rim - 1);
+          const c = D.slim(s.ctx, b.m, b.line, 2, b.rw, 300, b.stream), l = side > 0 ? Math.max(b.tx + b.rw + 3, p.tx + p.rim + 1) : b.tx - c.w, r = side > 0 ? b.tx + c.w : Math.min(b.tx - b.rw - 3, p.tx - p.rim - 1);
           if (r > l && l > s.area.l && r < s.area.r && take(s, { x: l, y: b.ty - c.h / 2, w: r - l, h: c.h })) { level = 2; b.side = side; }
         }
         show(s, b, level, 300, held);
       });
+    }
+  }
+  /** The file an agent reads or edits stands beside its token, on the side its pill leaves free, while there is room:
+   *  names and other agents come first. */
+  function badges(s: Stage) {
+    for (const b of list) {
+      b.tag = false;
+      if (b.m.kind !== 'agent' || b.as !== 'seat' || b.left !== null || b.fly || (b.verb !== 'read' && b.verb !== 'edit') || b.m.file === null || b.rw < 9) continue;
+      const left = AT_FILE - crew.age(b.m.fileAt);
+      if (left <= 0) continue;
+      s.later(left + 40);
+      const w = D.badgeW(s.ctx, b.ext), R = Math.max(b.rw, b.rim) + 5, x = b.side > 0 ? b.tx - R - w : b.tx + R;
+      b.tag = x > s.area.l && x + w < s.area.r && take(s, { x: x - 2, y: b.ty - 9, w: w + 4, h: 18 });
     }
   }
   function ride(s: Stage, p: Body, b: Body, ang: number, rad: number, on: boolean) {
@@ -710,6 +756,9 @@ export function createAgents(): AgentsLayer {
       } else if (s.t - f.t0 > f.dur) { fx.splice(i, 1); continue; }
       s.busy();
     }
+    // the file beside its token comes and goes softly
+    const dt = Math.min(s.dt, 0.1);
+    for (const b of list) b.badge = first ? (b.tag ? 1 : 0) : near(s, b.badge, b.tag ? 1 : 0, dt, 0.02);
     // nothing tells when a subagent has been at its file for long enough
     for (const b of list) if (b.m.kind === 'sub' && b.left === null) { const ms = leaves(b.m, crew.age(b.m.fileAt)); if (ms !== null) s.later(ms); }
     if (s.reduced) return;
@@ -742,12 +791,13 @@ export function createAgents(): AgentsLayer {
     // the most urgent on top, and over all others the family that is looked at
     const lit = list.filter((b) => shown(b) && looked(s, b));
     for (const part of [list, lit]) {
-      for (let i = part.length - 1; i >= 0; i--) { const b = part[i]; if (b.pill && b.wide > b.r + 6 && shown(b)) D.drawPill(ctx, b.x, b.y, Math.max(b.r, b.clear), b.side, b.pill, b.wide, b.look); }
+      for (let i = part.length - 1; i >= 0; i--) { const b = part[i]; if (b.pill && b.wide > b.r + 6 && shown(b)) D.drawPill(ctx, b.x, b.y, Math.max(b.r, b.clear), b.side, b.pill, b.wide, b.look, s.t, s.reduced); }
       for (let i = part.length - 1; i >= 0; i--) {
         const b = part[i];
         if (!shown(b)) continue;
         if (b.m.kind === 'core') { D.orb(ctx, b.x, b.y, b.r, b.look, s.t, s.reduced); continue; }
         D.token(ctx, b.x, b.y, b.r, b.look, s.t, s.reduced);
+        if (b.badge > 0.02) D.badge(ctx, b.x - b.side * (Math.max(b.r, b.clear) + 5), b.y, b.ext, b.m.rgb, b.a * b.badge, -b.side as 1 | -1);
         for (const q of b.plus) D.count(ctx, b.x + q.x, b.y + q.y, q.r, `+${q.of.length}`, b.m.rgb, b.a);
         if (b.kids.length && b.way === 'fold' && b.level < 2 && b.as === 'seat') D.count(ctx, b.x + b.r * 0.85, b.y - b.r * 0.85, 7.5, String(b.kids.length), b.m.rgb, b.a);
       }
@@ -835,6 +885,63 @@ export function createAgents(): AgentsLayer {
       // the pill says it already, unless it is closed or the box itself is in view
       if (f.kind === 'edit' && (f.add || f.del) && b.as !== 'out' && (b.level < 2 || (node?.kind === 'file' && node.path === f.path))) D.rising(ctx, b.x, b.y - b.r - 8, f.add, f.del, rgb, p);
     }
+  }
+
+  // ── the card of the one that is pointed at or chosen ──
+  const shownCard = { id: '', a: 0, key: '', said: [] as string[] };
+  const PROVIDER: Record<Mate['provider'], string> = { claude: 'Claude', codex: 'Codex', local: 'Local model' };
+  /** What it does, where, what it says and what it did before, beside the agent under the pointer; the chosen one keeps
+   *  it open, with more of its history. It never lies on its own family. */
+  function over(s: Stage) {
+    if (!on) return;
+    const able = (id: string | null) => {
+      const b = id ? bodies.get(id) : undefined;
+      return b && b.m.kind !== 'core' && b.left === null && shown(b) && b.a > 0.3 && b.as !== 'pack' && b.as !== 'out' && !b.fly ? b : null;
+    };
+    const hover = able(s.hover), b = hover ?? able(s.selected);
+    if (!b) { shownCard.id = ''; shownCard.a = 0; return; }
+    if (shownCard.id !== b.id) { shownCard.id = b.id; shownCard.a = s.reduced ? 1 : 0; shownCard.key = ''; }
+    if (shownCard.a < 1) { shownCard.a = Math.min(1, shownCard.a + Math.min(s.dt, 0.1) * 6); s.busy(); }
+    const m = b.m, now = crew.now(), v = speaks(m), pinned = !hover || b.id === s.selected;
+    const w = Math.min(D.CARD_W, s.area.r - s.area.l - 12);
+    if (w < 180) return;
+    // what it says, broken anew only when it has said more
+    const text = v ? (b.stream ? b.shownText : v.text) : '', key = `${w}\n${v?.phase}\n${text}`;
+    if (key !== shownCard.key) { shownCard.key = key; shownCard.said = text.trim() ? wrapEnd(s.ctx, text, D.cardRoom(w), v!.phase === 'think' ? D.C_THINK : D.C_SAID, v!.phase === 'think' ? 2 : 3) : []; }
+    const rows: D.CardRow[] = [], most = pinned ? (s.phone ? 5 : 8) : 4, feed = crew.feed.of(m.id);
+    for (let i = feed.length - 1; i >= 0 && rows.length < most; i--) {
+      const e = feed[i];
+      // what it does now stands above already
+      if ((e.open && v) || (i === feed.length - 1 && !v && m.mode === 'working' && e.ts === m.act.ts)) continue;
+      rows.push({ what: e.what, text: told(e), nums: `${e.add ? ` +${e.add}` : ''}${e.del ? ` −${e.del}` : ''}`, ago: ago(now - e.ts) });
+    }
+    const started = num(m.thing.attrs.startedAt), boss = m.kind === 'sub' ? crew.mates.get(m.parent ?? '') : undefined;
+    const file = m.file && m.mode === 'working' && crew.age(m.fileAt) < 120e3 ? m.file : null;
+    const c: D.Card = {
+      name: m.name, rgb: m.rgb, mode: m.mode, what: b.verb, line: b.stream ? 'writing' : b.line,
+      about: boss ? `for ${boss.name}` : `${PROVIDER[m.provider]}${started ? ` · ${ago(now - started)}` : ''}`,
+      path: file ? (m.cwd && file.startsWith(m.cwd + '/') ? file.slice(m.cwd.length + 1) : file) : '',
+      said: shownCard.said, thinks: v?.phase === 'think', rows,
+      hint: s.phone ? '' : pinned ? '' : 'Click: keep this open',
+    };
+    // below its family, or above it where there is no room
+    const root = (m.kind === 'sub' ? bodies.get(m.parent ?? '') : null) ?? b, R = Math.max(root.r, root.clear, 17);
+    let top = Math.min(root.y - R, b.y - b.r - 4), low = Math.max(root.y + R, b.y + b.r + 4);
+    for (const k of list) if (k.m.parent === root.id && k.m.kind === 'sub' && shown(k) && k.a > 0.05) { top = Math.min(top, k.y - k.r - 10); low = Math.max(low, k.y + k.r + 10); }
+    const h = D.cardH(c), x = clamp(b.x - 30, s.area.l + 6, Math.max(s.area.l + 6, s.area.r - w - 6));
+    // of the two places the one that hides fewer of the others
+    const hides = (y: number) => list.reduce((n, o) => n + (o !== b && o.m.parent !== root.id && o !== root && shown(o) && o.a > 0.2 && o.x > x - 8 && o.x < x + w + 8 && o.y > y - 8 && o.y < y + h + 8 ? 1 : 0), 0);
+    const below = low + 10 + h <= s.area.b - 6 ? low + 10 : null, above = top - 10 - h >= s.area.t + 6 ? top - 10 - h : null;
+    const y = below !== null && above !== null ? (hides(above) < hides(below) ? above : below) : below ?? above ?? clamp(low + 10, s.area.t + 6, Math.max(s.area.t + 6, s.area.b - h - 6));
+    D.card(s.ctx, x, y, w, c, shownCard.a, s.t, s.reduced);
+    // the times in it go on
+    s.later(1000);
+  }
+
+  function voice(v: Voice) {
+    // what was said while nobody looked is not news
+    if (crew.now() - v.ts > LIVE) return;
+    crew.voice(v);
   }
 
   // ── from outside ──
@@ -930,12 +1037,13 @@ export function createAgents(): AgentsLayer {
       const d = Math.hypot(x - b.x, y - b.y) - b.r;
       if (d < Math.max(pad, touch ? 22 - b.r : 0) && d < near) { near = d; best = b; }
     }
-    if (best) return { id: best.id, tip: tip(best) };
+    // with a mouse its card says more than a line at the pointer could
+    if (best) return { id: best.id, tip: touch || best.m.kind === 'core' ? tip(best) : undefined };
     for (const p of list) if (p.as === 'seat') for (const q of p.plus) if (Math.hypot(x - p.x - q.x, y - p.y - q.y) < 9 + pad) return { id: p.id, tip: q.of.map((b) => `${b.m.name}: ${b.line}`).join('\n') };
     for (const p of packs) if (Math.hypot(x - p.x, y - p.y) < p.r + pad) return { id: p.node.id ?? p.of[0].id, tip: p.of.map((b) => `${b.m.name}: ${b.line}`).join('\n') };
     for (const b of list) if (b.pill && b.wide > b.r + 10 && shown(b) && b.left === null) {
       const l = b.side > 0 ? b.x : b.x - b.wide;
-      if (x >= l && x <= l + b.wide && Math.abs(y - b.y) <= b.pill.h / 2 + pad / 2) return { id: b.id, tip: tip(b) };
+      if (x >= l && x <= l + b.wide && Math.abs(y - b.y) <= b.pill.h / 2 + pad / 2) return { id: b.id, tip: touch ? tip(b) : undefined };
     }
     for (const b of list) {
       const p = ends(b);
@@ -949,5 +1057,5 @@ export function createAgents(): AgentsLayer {
     return `${b.m.name}: ${b.line}${at}`;
   }
 
-  return { data, event, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, hit, anchor, atlas: atlasNow, home, helpers };
+  return { data, event, voice, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, over, hit, anchor, atlas: atlasNow, home, helpers };
 }

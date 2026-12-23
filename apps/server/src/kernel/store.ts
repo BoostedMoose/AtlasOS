@@ -2,7 +2,7 @@
 // Modules write into it; the browser, the panels and Atlas read it. Every change is broadcast.
 import { randomUUID } from 'node:crypto';
 import type {
-  AtlasEvent, AttentionItem, Chat, ChatEntry, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, Session, Thing, UiCommand, CoreMessage, CoreState,
+  AtlasEvent, AttentionItem, Chat, ChatEntry, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, Session, Thing, UiCommand, CoreMessage, CoreState, Voice,
 } from '@atlas/protocol';
 import { DETAIL_EVENTS, effectOf, levelOf } from '@atlas/protocol';
 import type { Db } from './db.ts';
@@ -380,6 +380,11 @@ export class Store {
   /** Ask every open browser to do something (focus the map, open a page, show a toast). */
   ui(command: UiCommand) {
     this.out({ t: 'ui', command });
+  }
+
+  /** What an agent thinks or writes just now, for the map. Nothing of it is kept. */
+  voice(voice: Voice) {
+    this.out({ t: 'voice', voice });
   }
 
   core(message: CoreMessage) {

@@ -2,7 +2,7 @@
 // the same actions Atlas uses. Live data arrives over one WebSocket and lands in this store.
 import { create } from 'zustand';
 import type {
-  ActionInfo, AtlasEvent, AttentionItem, Chat, ChatEntry, ClientMessage, CoreMessage, CoreState, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, ServiceEntry, ServiceTalk, Session, Thing, UiCommand,
+  ActionInfo, AtlasEvent, AttentionItem, Chat, ChatEntry, ClientMessage, CoreMessage, CoreState, Item, Json, LimitGauge, MachineStats, ModelJob, Relation, ServerMessage, ServiceEntry, ServiceTalk, Session, Thing, UiCommand, Voice,
 } from '@atlas/protocol';
 
 export interface Message { id: number; text: string; level: 'ok' | 'warn' | 'bad'; ts: number }
@@ -120,6 +120,14 @@ const eventListeners = new Set<EventListener>();
 export function onEvent(fn: EventListener) {
   eventListeners.add(fn);
   return () => { eventListeners.delete(fn); };
+}
+
+type VoiceListener = (voice: Voice) => void;
+const voiceListeners = new Set<VoiceListener>();
+/** What agents think and write as it comes, for the map. It is kept nowhere. */
+export function onVoice(fn: VoiceListener) {
+  voiceListeners.add(fn);
+  return () => { voiceListeners.delete(fn); };
 }
 
 type SessionListener = (session: Session) => void;
@@ -271,6 +279,9 @@ function receive(msg: ServerMessage) {
       useAtlas.setState({ sessions, ...(s.watching === msg.id ? { items: [] } : {}) });
       break;
     }
+    case 'voice':
+      for (const fn of voiceListeners) fn(msg.voice);
+      break;
     case 'item':
       if (msg.item.session === s.watching) {
         useAtlas.setState({ items: upsert(s.items, msg.item) });

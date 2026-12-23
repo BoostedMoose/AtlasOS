@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AtlasEvent } from '@atlas/protocol';
 import type { CreateMap, MapView } from '../map/api.ts';
-import { api, onEvent, useAtlas } from '../state.ts';
+import { api, onEvent, onVoice, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
 import { attach, useMapView } from './mapview.ts';
 import { followFiles, keepInView, listFolder, overlay, previewFile, refresh, showInFiles, thingOf, thumbFile, useOverlay } from './overlay.ts';
@@ -33,6 +33,7 @@ function events(v: MapView) {
   };
   const offs = [
     onEvent((e) => { live = Math.min(live, e.id); last = Math.max(last, e.id); v.pulse(e); followFiles(e); }),
+    onVoice((voice) => v.say(voice)),
     // the things come right after the connection
     useAtlas.subscribe((s, prev) => {
       if (s.connection === 'online' && prev.connection !== 'online') { owed = true; live = Infinity; }

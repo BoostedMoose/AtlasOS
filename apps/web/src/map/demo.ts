@@ -1,7 +1,7 @@
 // A living estate without a server, for the test page (dev.html) and the app's ?fixture mode: the mock's estate
 // (atlas/fixture.ts) plus what the server publishes for this map: every drive, pins, Atlas itself, subagents, and
 // agents that say what they do with which file. `demoLife` lets the agents work; `demoList` answers for any folder.
-import type { AtlasEvent, Json, Relation, Thing, Verb } from '@atlas/protocol';
+import type { AtlasEvent, Json, Relation, Thing, Verb, Voice } from '@atlas/protocol';
 import { fixture } from '../atlas/fixture.ts';
 import { hashStr } from '../atlas/util.ts';
 
@@ -93,7 +93,14 @@ export function demoList(path: string): DemoEntry[] {
   return [...out].map(([name, dir]) => ({ name, path: join(path, name), dir, size: dir ? 0 : 300 + (hashStr(low + name) % 90_000), modified: NOW - (hashStr(name + low) % 40) * 86400e3 }));
 }
 
-export interface DemoSink { event(e: AtlasEvent): void; put(t: Thing): void; remove(id: string): void; get(id: string): Thing | undefined }
+export interface DemoSink { event(e: AtlasEvent): void; put(t: Thing): void; remove(id: string): void; get(id: string): Thing | undefined; /** what an agent thinks or writes, as it comes */ voice?(v: Voice): void }
+
+/** what the agents of the demo think and write between their tool calls */
+const THOUGHTS = ['The counter is read in two places, but only one of them holds the lock. I should check who calls it first.', 'Before changing the layout I want to know how the labels are measured, otherwise the fix moves the problem.'];
+const REPLIES = [
+  'The queue drops a message when two writers arrive in the same tick. I am moving the check in front of the write and add a test that sends both at once.',
+  'Found it: the conversion rounds twice. I keep the exact value until the page is drawn and round only there.\nNext I run the tests for the import.',
+];
 
 /** Lets the agents work: a tool call every `every` ms, now and then one that starts, waits, is sent or ends. Returns stop. */
 export function demoLife(sink: DemoSink, every = 900): () => void {
@@ -101,10 +108,22 @@ export function demoLife(sink: DemoSink, every = 900): () => void {
   const emit = (type: string, of: string, to?: string, text?: string, data?: Record<string, Json>) => sink.event({ id: ++id, ts: Date.now(), type, thing: of, to, text, data });
   const names = Object.keys(WORK).filter((x) => x !== 'sensor-setup');
   const turn = new Map<string, number>();
+  /** somebody thinks or writes for a while: the words come a few at a time, and its tools rest meanwhile */
+  const speaking = new Map<string, ReturnType<typeof setInterval>>();
+  const speak = (thing: string, phase: Voice['phase'], text: string) => {
+    let at = 0;
+    const timer = setInterval(() => {
+      at = Math.min(text.length, at + 14 + (hashStr(thing + at) % 16));
+      sink.voice?.({ thing, phase, text: text.slice(Math.max(0, at - 280), at), n: at, ts: Date.now() });
+      if (at >= text.length) { clearInterval(timer); setTimeout(() => speaking.delete(thing), 900); }
+    }, 300);
+    speaking.set(thing, timer);
+  };
   const step = () => {
     n++;
     const name = names[(n * 5 + (n >> 3)) % names.length], a = sink.get(`agent:${name}`);
-    if (!a || (a.state !== 'running' && a.state !== 'starting')) return;
+    if (!a || (a.state !== 'running' && a.state !== 'starting') || speaking.has(a.id)) return;
+    if (sink.voice && (n + hashStr(name)) % 5 === 0) { const think = (n >> 2) % 2 === 0, of = think ? THOUGHTS : REPLIES; speak(a.id, think ? 'think' : 'write', of[n % of.length]); return; }
     const k = (turn.get(name) ?? 0) + 1;
     turn.set(name, k);
     const [tool, verb] = TOOLS[(k + hashStr(name)) % TOOLS.length], dirs = WORK[name], [dir, files] = dirs[(k >> 2) % dirs.length];
@@ -132,5 +151,5 @@ export function demoLife(sink: DemoSink, every = 900): () => void {
     }
   };
   const timer = setInterval(step, every);
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); for (const t of speaking.values()) clearInterval(t); };
 }
