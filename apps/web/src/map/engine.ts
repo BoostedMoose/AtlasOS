@@ -10,12 +10,18 @@ import { createLinks } from './links.ts';
 import { keep, type Keep } from './memory.ts';
 import { C, F_SANS, clamp, fit, lerp, smooth, str, textW } from './theme.ts';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
-import { MAX_TILT, View, type Cam } from './view.ts';
+import { fills, Relief } from './relief.ts';
+import { heightOf, surfaceOf, View, type Cam } from './view.ts';
 import { buildWorld } from './world.ts';
 
 const LAYERS: Layer[] = ['projects', 'agents', 'apps', 'memory', 'links', 'files'];
 /** seconds a box takes to its new place */
 const GLIDE = 0.55;
+/** Tilt of the camera, radians: over everything, and once one has gone into a project. An opened file lies almost flat. */
+const TILT = { home: 0.34, deep: 0.5, page: 0.14 }, TILT_PHONE = { home: 0.18, deep: 0.36, page: 0.1 };
+
+/** a point of a box that a hand holds: the box may rise meanwhile, the point stays under the hand */
+interface Grip { p: Pt; key: string | null }
 
 /** where the camera wants to be: the overview, a box, or nowhere in particular (the owner moved it) */
 type Aim = { home: true } | { key: string } | null;
@@ -61,9 +67,10 @@ export class Engine implements MapView {
   private aim: Aim = { home: true };
   private flight: { path: Path; t: number; T: number; moving: boolean; to: Cam } | null = null;
   /** a wheel turn on its way: towards log zoom, around a point of the ground */
-  private wheel: { to: number; x: number; y: number; p: Pt; quick: boolean } | null = null;
-  private grab: { p: Pt } | null = null;
-  private pinching: { p: Pt; zoom: number; x: number; y: number } | null = null;
+  private wheel: { to: number; x: number; y: number; g: Grip; quick: boolean } | null = null;
+  private grab: Grip | null = null;
+  private pinching: { g: Grip; zoom: number; x: number; y: number } | null = null;
+  private relief = new Relief();
   private inertia: { vx: number; vy: number } | null = null;
   private held = false;
   /** a tap on empty ground waits for a second one */
@@ -140,7 +147,7 @@ export class Engine implements MapView {
       busy: () => { this.busy = true; }, ambient: () => { this.breathes = true; },
     };
     this.look = {
-      calm: true, weight: this.weight, highlight: null, ghosts: this.ghosts, chips: this.chips, now: Date.now(),
+      calm: true, weight: this.weight, highlight: null, ghosts: this.ghosts, chips: this.chips, now: Date.now(), floor: 0,
       need: (n, what) => {
         const a = n.thing?.attrs, p = str(a?.path) ?? str(a?.mount) ?? n.path;
         if (n.id && p !== null && p !== undefined) this.emit('need', n.id, p || '/', what);
@@ -243,7 +250,7 @@ export class Engine implements MapView {
       const was = a && old ? old.byKey.get(n.key) : undefined;
       if (a && was) {
         n.live = was.live;
-        n.open = was.open; n.shown = was.shown; n.pw = was.pw; n.ph = was.ph; n.frame = was.frame;
+        n.open = was.open; n.shown = was.shown; n.pw = was.pw; n.ph = was.ph; n.frame = was.frame; n.lift = was.lift; n.up = was.up; n.back = was.back; n.lit = was.lit;
         const r = n.rect, p = was.rect;
         if (r.x !== p.x || r.y !== p.y || r.w !== p.w || r.h !== p.h) { a.from = { ...n.live }; a.glide = 0; }
         // listed now: when the listing is dropped later, it may be asked for again
@@ -264,7 +271,7 @@ export class Engine implements MapView {
     if (old) for (const [key, n] of old.byKey) {
       if (next.byKey.has(key)) continue;
       this.life.delete(key);
-      if (n.frame >= this.stage.frame - 1 && n.shown > 0.2 && this.ghosts.length < 80 && n.parent && next.byKey.has(n.parent.key)) this.ghosts.push({ rect: { ...n.live }, lum: 0.5, age: 0 });
+      if (n.frame >= this.stage.frame - 1 && n.shown > 0.2 && this.ghosts.length < 80 && n.parent && next.byKey.has(n.parent.key)) this.ghosts.push({ rect: { ...n.live }, up: n.up, lum: 0.5, age: 0 });
     }
     this.world = this.stage.world = next;
     this.inform(next);
@@ -337,7 +344,7 @@ export class Engine implements MapView {
     if (a) return a;
     const n = this.boxFor(id);
     if (!n) return null;
-    const r = n.live, q = this.view.at(r.x + r.w / 2, r.y + r.h / 2);
+    const r = n.live, q = this.view.at(r.x + r.w / 2, r.y + r.h / 2, heightOf(n, this.stage.frame));
     return { x: q.x, y: q.y, r: Math.min(r.w, r.h) * q.s * 0.5 };
   }
   private claim(b: Box): boolean {
@@ -348,13 +355,14 @@ export class Engine implements MapView {
 
   // ───────────────────────── camera ─────────────────────────
 
-  /** seen slightly from the front at the overview, from straight above further in */
-  private tiltOf = (zoom: number) => {
-    const most = MAX_TILT * (this.phone ? 0.2 : 0.38);
-    return most * (1 - smooth(clamp(Math.log(zoom / this.homeCam.zoom) / Math.log(5), 0, 1)));
-  };
+  /** Seen from the front, more so further in, where the boxes stand out like buildings; page (0..1): a file is looked at,
+   *  and it is read from above. */
+  private tiltOf(zoom: number, page: number): number {
+    const t = this.phone ? TILT_PHONE : TILT, k = smooth(clamp(Math.log(zoom / this.homeCam.zoom) / Math.log(6), 0, 1));
+    return lerp(lerp(t.home, t.deep, k), t.page, page);
+  }
   private aimHome() {
-    const r = this.world!.root.rect, a = this.stage.area, most = MAX_TILT * (this.phone ? 0.2 : 0.38);
+    const r = this.world!.root.rect, a = this.stage.area, most = (this.phone ? TILT_PHONE : TILT).home;
     if (a.r - a.l < 10) return;
     const o = { w: this.w, h: this.h, pad: this.phone ? 8 : 18, tiltOf: () => most };
     const all = fitCam(r, a, o);
@@ -365,7 +373,7 @@ export class Engine implements MapView {
   /** the camera that shows a box well */
   private frameOf(n: Node): Cam {
     const a = this.stage.area, r = n.rect, aw = a.r - a.l, ah = a.b - a.t;
-    const o = { w: this.w, h: this.h, pad: this.phone ? 10 : clamp(Math.min(aw, ah) * 0.05, 14, 44), tiltOf: this.tiltOf };
+    const o = { w: this.w, h: this.h, pad: this.phone ? 10 : clamp(Math.min(aw, ah) * 0.05, 14, 44), tiltOf: (zoom: number) => this.tiltOf(zoom, n.kind === 'file' ? fills(r, zoom, a) : 0) };
     if (n.kind === 'app' || n.kind === 'more') {
       // nothing to look into: it is shown among its neighbours
       const k = this.phone ? 1.7 : 3;
@@ -420,13 +428,38 @@ export class Engine implements MapView {
   private go(n: Node) {
     // what cannot be opened and is well in view already needs no journey
     if (n.kind === 'app' && n.frame >= this.stage.frame - 1 && n.pw > (this.phone ? 70 : 90)) {
-      const q = this.view.quad(n.live), a = this.stage.area;
+      const q = this.view.quad(surfaceOf(n), n.up), a = this.stage.area;
       if (q && q.x0 > a.l && q.x1 < a.r && q.y0 > a.t && q.y1 < a.b) { this.framed = false; this.kick(); return; }
     }
     this.fly({ key: n.key });
   }
 
-  private setView() { this.view.set(this.cam, this.w, this.h, this.cx, this.cy); }
+  /** takes the view the camera has now: which boxes rise there, and how much it is tilted */
+  private setView() {
+    const c = this.cam;
+    if (this.world) { this.relief.set(this.world.root, c.x, c.y, c.zoom, this.stage.area, this.look.now); this.look.floor = -this.relief.plane; }
+    c.tilt = this.tiltOf(c.zoom, this.relief.page);
+    this.view.set(c, this.w, this.h, this.cx, this.cy);
+  }
+
+  /** what a hand takes hold of at a point of the screen */
+  private grip(x: number, y: number): Grip {
+    this.setView();
+    const n = this.boxes.hit(this.stage, x, y, false)?.n ?? null;
+    return { p: this.view.ground(x, y, this.relief.topOf(n)), key: n?.key ?? null };
+  }
+  /** Moves the camera so that what is held lies under (x, y) again. While it moves, boxes rise and sink, and with them
+   *  what is held: a few rounds bring the two together. */
+  private hold(g: Grip, x: number, y: number) {
+    const n = g.key ? this.world?.byKey.get(g.key) ?? null : null, c = this.cam;
+    for (let i = 0; i < 8; i++) {
+      this.setView();
+      const q = this.view.at(g.p.x, g.p.y, this.relief.topOf(n)), dx = q.x - x, dy = q.y - y;
+      if (Math.abs(dx) + Math.abs(dy) < 0.05) return;
+      c.x += dx / q.s; c.y += dy / q.s / Math.cos(c.tilt);
+    }
+    this.setView();
+  }
 
   /** how close it makes sense to come at a point */
   private closest(x: number, y: number): number {
@@ -437,12 +470,10 @@ export class Engine implements MapView {
     return (aw / r.w) * (hit.kind === 'file' ? 5 : hit.kind === 'app' ? 0.6 : 2);
   }
 
-  /** zoom so that a point of the ground stays under a point of the screen */
-  private zoomAbout(p: Pt, x: number, y: number, zoom: number) {
+  /** zoom so that what is held stays under a point of the screen */
+  private zoomAbout(g: Grip, x: number, y: number, zoom: number) {
     this.cam.zoom = zoom;
-    this.cam.tilt = this.tiltOf(zoom);
-    this.setView();
-    this.view.pin(p, x, y);
+    this.hold(g, x, y);
   }
 
   private zoomSoft(x: number, y: number, by: number, quick: boolean) {
@@ -455,7 +486,9 @@ export class Engine implements MapView {
     const from = this.wheel?.to ?? Math.log(this.cam.zoom);
     const lo = Math.log(this.whole * 0.94), hi = Math.max(Math.log(this.closest(x, y)), Math.log(this.cam.zoom));
     if (by < 0 && from + by <= Math.log(this.whole * 1.03)) { this.leave(); if (this.phone && this.whole < this.homeCam.zoom * 0.95) this.flyWhole(); else this.home(); return; }
-    this.wheel = { to: clamp(from + by, lo, hi), x, y, p: this.view.ground(x, y), quick };
+    // one turn of the wheel holds on to one point, however many notches it has
+    const g = this.wheel && Math.hypot(this.wheel.x - x, this.wheel.y - y) < 3 ? this.wheel.g : this.grip(x, y);
+    this.wheel = { to: clamp(from + by, lo, hi), x, y, g, quick };
     if (by < 0) this.outward = this.stage.t;
     this.kick();
   }
@@ -497,13 +530,12 @@ export class Engine implements MapView {
       f.t = Math.min(1, f.t + dt / f.T);
       const c = f.path.at(pace(f.t, f.moving));
       cam.x = c.x; cam.y = c.y; cam.zoom = c.zoom;
-      cam.tilt = this.tiltOf(cam.zoom);
       if (f.t >= 1) { this.flight = null; if (this.aim && 'key' in this.aim) this.framed = true; }
       this.busy = true;
     } else if (this.wheel) {
       const w = this.wheel, now = Math.log(cam.zoom), k = 1 - Math.exp(-dt * (w.quick ? 34 : 15));
       const next = Math.abs(w.to - now) < 0.0015 ? w.to : now + (w.to - now) * k;
-      this.zoomAbout(w.p, w.x, w.y, Math.exp(next));
+      this.zoomAbout(w.g, w.x, w.y, Math.exp(next));
       if (next === w.to) this.wheel = null;
       this.busy = true;
     } else if (this.inertia) {
@@ -515,7 +547,6 @@ export class Engine implements MapView {
       if (Math.hypot(v.vx, v.vy) < 12) this.inertia = null;
       this.busy = true;
     }
-    cam.tilt = this.tiltOf(cam.zoom);
     // back into the limits, unless a hand holds the map or a flight knows where it goes
     if (!this.held && !this.flight && this.world?.root.kids.length) {
       const l = this.limits(), gx = clamp(cam.x, l.x0, l.x1), gy = clamp(cam.y, l.y0, l.y1);
@@ -537,8 +568,7 @@ export class Engine implements MapView {
     const S = this.stage;
     const drag = (x: number, y: number) => {
       if (!this.grab) return;
-      this.setView();
-      this.view.pin(this.grab.p, x, y);
+      this.hold(this.grab, x, y);
       const l = this.limits(), c = this.cam;
       const x2 = rubber(c.x, l.x0, l.x1, l.hw * 0.5), y2 = rubber(c.y, l.y0, l.y1, l.hh * 0.5);
       c.x = x2; c.y = y2;
@@ -557,9 +587,8 @@ export class Engine implements MapView {
         clearTimeout(this.ground);
         this.flight = null; this.aim = null;
         this.unfollow();
-        this.setView();
         // beyond the limits the hand feels a resistance, measured from where it began
-        this.grab = { p: this.view.ground(x, y) };
+        this.grab = this.grip(x, y);
       },
       drag,
       dragEnd: (vx, vy) => {
@@ -575,7 +604,7 @@ export class Engine implements MapView {
         this.unfollow();
         this.setView();
         this.begin();
-        this.pinching = { p: this.view.ground(x, y), zoom: this.cam.zoom, x, y };
+        this.pinching = { g: this.grip(x, y), zoom: this.cam.zoom, x, y };
       },
       pinch: (x, y, scale) => {
         const P = this.pinching;
@@ -583,7 +612,7 @@ export class Engine implements MapView {
         const hi = Math.max(this.closest(x, y), P.zoom);
         const z = Math.exp(rubber(Math.log(P.zoom * scale), Math.log(this.whole), Math.log(hi), 0.4));
         if (z < this.cam.zoom) this.outward = S.t;
-        this.zoomAbout(P.p, x, y, z);
+        this.zoomAbout(P.g, x, y, z);
         P.x = x; P.y = y;
         this.kick();
       },
@@ -594,7 +623,7 @@ export class Engine implements MapView {
         const z = this.cam.zoom, hi = this.closest(P.x, P.y);
         if (z < this.whole * 1.02 && this.whole < this.homeCam.zoom * 0.95) this.flyWhole();
         else if (z < this.whole * 1.02) { this.leave(); this.home(); }
-        else if (Math.abs(Math.log(carry)) > 0.02 && !S.reduced) { this.setView(); this.wheel = { to: clamp(Math.log(z * carry), Math.log(this.whole), Math.max(Math.log(hi), Math.log(z))), x: P.x, y: P.y, p: this.view.ground(P.x, P.y), quick: false }; }
+        else if (Math.abs(Math.log(carry)) > 0.02 && !S.reduced) { this.wheel = { to: clamp(Math.log(z * carry), Math.log(this.whole), Math.max(Math.log(hi), Math.log(z))), x: P.x, y: P.y, g: P.g, quick: false }; }
         this.kick();
       },
       cancel: () => { this.held = false; this.grab = null; this.pinching = null; this.kick(); },
@@ -602,7 +631,7 @@ export class Engine implements MapView {
         this.held = false;
         clearTimeout(this.ground);
         this.setView();
-        const hit = this.hit(x, y, touch), p = this.view.ground(x, y);
+        const hit = this.hit(x, y, touch), p = this.grip(x, y).p;
         first = { n: hit?.n ?? null, p, id: hit?.id ?? null };
         this.kick();
         // empty ground: a second tap may follow and mean something else
@@ -616,11 +645,11 @@ export class Engine implements MapView {
         first = null;
         if (f?.n?.kind === 'file' && f.n.id) { this.emit('open', f.n.id); return; }
         this.unfollow();
-        const base = f?.n && f.n.kind !== 'app' ? this.frameOf(f.n) : this.cam, p = f?.p ?? this.view.ground(x, y);
+        const base = f?.n && f.n.kind !== 'app' ? this.frameOf(f.n) : this.cam, p = f?.p ?? this.grip(x, y).p;
         this.aim = null;
         // around the point that was tapped, wherever the first tap has led meanwhile
         const z = Math.min(base.zoom * 2.1, Math.max(this.closest(x, y), base.zoom)), k = base.zoom / z;
-        this.flyCam(f?.n ? { x: p.x + (base.x - p.x) * k, y: p.y + (base.y - p.y) * k, zoom: z, tilt: this.tiltOf(z) } : { x: p.x + (this.cam.x - p.x) * k, y: p.y + (this.cam.y - p.y) * k, zoom: z, tilt: this.tiltOf(z) });
+        this.flyCam(f?.n ? { x: p.x + (base.x - p.x) * k, y: p.y + (base.y - p.y) * k, zoom: z, tilt: 0 } : { x: p.x + (this.cam.x - p.x) * k, y: p.y + (this.cam.y - p.y) * k, zoom: z, tilt: 0 });
         if (touch) this.pointer = null;
       },
       menu: (x, y, px, py, touch) => {
@@ -855,7 +884,7 @@ export class Engine implements MapView {
       this.pointer = this.hovered = null;
       this.tip.a = 0;
       if (this.flight) this.arrive(this.flight.to);
-      if (this.wheel) { const w = this.wheel; this.zoomAbout(w.p, w.x, w.y, Math.exp(w.to)); }
+      if (this.wheel) { const w = this.wheel; this.zoomAbout(w.g, w.x, w.y, Math.exp(w.to)); }
       this.wheel = null; this.inertia = null;
       this.kept.flush();
       return;
@@ -935,6 +964,7 @@ export class Engine implements MapView {
     ctx.fillRect(0, 0, this.w, this.h);
     if (!this.world) return;
     if (this.wanted && (S.t > this.wanted.until || this.flyTo(this.wanted.id))) this.wanted = null;
+    this.look.now = Date.now();
     this.glide(dt);
     this.stepFollow();
     this.stepCamera(dt);
@@ -948,9 +978,9 @@ export class Engine implements MapView {
     S.hover = this.hovered?.id ?? null;
     this.claims.length = 0;
     this.look.calm = !this.flight || this.flight.t > 0.75;
-    this.look.now = Date.now();
     this.look.highlight = this.highlighted;
     this.boxes.draw(S, this.look);
+    S.covers = this.boxes.covers;
     if (this.selected) { const n = this.world.byId.get(this.selected); if (n) this.boxes.mark(S, n, 1, false); }
     if (this.keyed && document.activeElement === this.cv) { const n = this.middle(); if (n && n !== this.fill && n.id !== this.selected) this.boxes.mark(S, n, 0.5, false); }
     if (this.highlighted) { const n = this.boxFor(this.highlighted); if (n && n.frame === S.frame) this.boxes.mark(S, n, 0.9, true); }

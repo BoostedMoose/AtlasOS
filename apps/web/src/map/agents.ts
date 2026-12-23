@@ -3,11 +3,11 @@
 // and moves towards it: gently when the boxes change under it (zoom), in a flight when it goes on to another file.
 import type { AtlasEvent, Relation, Thing, Verb } from '@atlas/protocol';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
-import type { Quad } from './view.ts';
+import { clipBelow, heightOf, hiddenAt, surfaceOf, type Quad } from './view.ts';
 import { Crew, lineOf, rank, type Mate } from './agents-model.ts';
 import { COOL, Heat, type Spot } from './agents-heat.ts';
 import { ALL, FEW, above, along, beside, highOf, NAMED, shownOf, slotsOf, SMALL, tailW, type Kin } from './agents-kin.ts';
-import { edge, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
+import { beginAt, drawnFor, edge, ground, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
 import * as D from './agents-draw.ts';
 import { base, norm } from './paths.ts';
 import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth } from './theme.ts';
@@ -28,7 +28,7 @@ interface Body {
   id: string;
   m: Mate;
   /** its place on the ground, and on the screen in this frame */
-  gx: number; gy: number;
+  gx: number; gy: number; /** height of the box it stands on */ gu: number;
   x: number; y: number;
   vx: number; vy: number;
   /** where it wants to be, on the screen */
@@ -62,6 +62,8 @@ interface Body {
 
 interface Fx { kind: 'read' | 'edit' | 'search' | 'web' | 'spark'; who: string; to?: string; path: string | null; t0: number | null; until: number; dur: number; add: number; del: number }
 interface Pack { key: string; node: Node; x: number; y: number; r: number; of: Body[]; tag: string; tw: number }
+/** those who share a place: a box, or a tile on it that is too small for them */
+interface Group { node: Node; tile: Node; vis: Vis; mid: Pt; of: Body[] }
 interface Glow { a: number; want: number; rgb: string; /** by nobody we know: it must not outshine the agents */ quiet: boolean; spot: Spot }
 interface Pointer extends Chip { b: Body | null; name: string; more: Body[] }
 
@@ -84,7 +86,7 @@ export function createAgents(): AgentsLayer {
 
   function body(m: Mate): Body {
     return {
-      id: m.id, m, gx: 0, gy: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: m.file, aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
+      id: m.id, m, gx: 0, gy: 0, gu: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: m.file, aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
       r: 0, a: 0, rw: 0, aw: 0, phase: (hashStr(m.id) % 997) / 997, level: 0, wide: 0, pill: null, side: 1, turned: -9, room: 0, free: 0, left: null,
       verb: null, line: '', look: { provider: m.provider, rgb: m.rgb, mode: m.mode, verb: null, a: 0, hot: false, phase: 0 },
       kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: null, ox: 0, oy: 0, done: null, mode: m.mode,
@@ -122,28 +124,25 @@ export function createAgents(): AgentsLayer {
     const home = m.kind === 'sub' ? null : m.parent;
     for (let i = 0; i < 2; i++) {
       const path = ways[i];
-      if (i === 1 && home) { const n = s.world.byId.get(home); if (n && !vague(n)) return pick(s, [n], s.box(home)); }
+      if (i === 1 && home) { const n = s.world.byId.get(home); if (n && !vague(n)) return pick(s, n); }
       if (!path) continue;
-      const all = s.world.around(path);
-      if (!all.length || (vague(all[0]) && (i === 0 ? home !== null || m.cwd !== null : false))) continue;
-      // a folder can be there twice: every box of the finest path counts
-      const len = all[0].path?.length ?? 0;
-      return pick(s, all.filter((n) => (n.path?.length ?? 0) === len), s.at(path));
+      // a folder can be there twice, pinned and on its drive: the first box is the pinned one
+      const fine = s.world.around(path)[0];
+      if (!fine || (vague(fine) && (i === 0 ? home !== null || m.cwd !== null : false))) continue;
+      return pick(s, fine);
     }
     const n = home ? s.world.nodeOf(home) : null;
-    return n ? pick(s, [n], s.box(n.id ?? '')) : null;
+    return n ? pick(s, n) : null;
   }
-  function pick(s: Stage, fine: Node[], drawn: Node | null) {
-    for (const n of fine) if (seen(s, n)) return { fine: n, drawn: drawn && seen(s, drawn) ? drawn : n };
-    return { fine: fine[0], drawn: null };
-  }
+  /** Never another box because this one has left the view: somebody works in one place, wherever the map is moved. */
+  const pick = (s: Stage, fine: Node) => ({ fine, drawn: seen(s, fine) ? drawnFor(fine, s.frame) : null });
   function seen(s: Stage, n: Node): Vis | null {
-    const q = s.view.quad(n.live);
+    const q = s.view.quad(n.live, heightOf(n, s.frame));
     return q && visible(q, s.area);
   }
   /** the middle of a box, also when it lies outside the view */
   function middle(s: Stage, n: Node): Pt {
-    const r = n.live, p = s.view.at(r.x + r.w / 2, r.y + r.h / 2);
+    const r = n.live, p = s.view.at(r.x + r.w / 2, r.y + r.h / 2, heightOf(n, s.frame));
     const cx = (s.area.l + s.area.r) / 2, cy = (s.area.t + s.area.b) / 2, d = Math.hypot(p.x - cx, p.y - cy), far = 2400;
     return d > far ? { x: cx + ((p.x - cx) / d) * far, y: cy + ((p.y - cy) / d) * far } : p;
   }
@@ -171,7 +170,7 @@ export function createAgents(): AgentsLayer {
 
   // ── 1 where everybody belongs ──
   function seat(s: Stage, tok: number, now: number) {
-    const groups = new Map<string, { node: Node; vis: Vis; of: Body[] }>(), sub = Math.max(tok * 0.31, s.phone ? 10 : 8.5);
+    const groups = new Map<string, Group>(), sub = Math.max(tok * 0.31, s.phone ? 10 : 8.5);
     // agents first: where a subagent stands depends on where its agent is
     for (const kind of ['agent', 'sub'] as const) for (const b of list) {
       const m = b.m;
@@ -197,7 +196,7 @@ export function createAgents(): AgentsLayer {
         }
         const at = b.aim && b.aim !== p.aim ? whereabouts(s, m, b.aim) : null;
         const host = at?.drawn ? roomy(at.drawn, tok * 1.1, tok * 0.8) : null;
-        if (host && host !== p.host) { b.host = host; b.as = 'seat'; join(groups, s, host, b); }
+        if (host && host !== p.host) { b.host = host; b.as = 'seat'; join(groups, s, host, at!.drawn!, b, tok); }
         else if (at && !at.drawn && p.as === 'seat') { const q = middle(s, at.fine); b.host = at.fine; b.as = 'out'; b.tx = q.x; b.ty = q.y; }
         else { b.host = p.host; b.as = 'kin'; p.kids.push(b); }
         continue;
@@ -207,11 +206,12 @@ export function createAgents(): AgentsLayer {
       if (!at.drawn) { const p = middle(s, at.fine); b.host = at.fine; b.as = 'out'; b.tx = p.x; b.ty = p.y; continue; }
       const host = roomy(at.drawn, tok * 1.35, tok * 0.95);
       b.host = host; b.as = 'seat';
-      join(groups, s, host, b);
+      join(groups, s, host, at.drawn, b, tok);
     }
     packs = [];
     const stand: { x: number; y: number; r: number; group: string; of: Body | Pack }[] = [];
     for (const [key, g] of groups) {
+      if (g.tile !== g.node) g.vis = beginAt(g.vis, stands(s, g.node)!, g.of.length, tok);
       const way = share(g.of.length, g.vis.r - g.vis.l, g.vis.b - g.vis.t, tok, ways.get(key));
       ways.set(key, way);
       if (way === 'pack') {
@@ -241,24 +241,37 @@ export function createAgents(): AgentsLayer {
     }
     if (ways.size > 400) for (const k of ways.keys()) if (!groups.has(k)) ways.delete(k);
     part(stand);
+    // who works below what has risen is out of sight; who works beside it stands in the dark with its box
+    for (const b of list) if (b.host && (b.as === 'seat' || b.as === 'pack') && b.aw > 0) b.aw *= (0.6 + 0.4 * b.host.lit) * (1 - hiddenAt(s.covers, b.host, b.tx, b.ty));
     for (const p of stand) if ('m' in p.of) { p.of.tx = p.x; p.of.ty = p.y; } else {
       p.of.x = p.x; p.of.y = p.y;
       for (const b of p.of.of) { b.tx = p.x; b.ty = p.y; }
     }
   }
-  function join(groups: Map<string, { node: Node; vis: Vis; of: Body[] }>, s: Stage, node: Node, b: Body) {
-    const g = groups.get(node.key);
-    if (g) { g.of.push(b); return; }
-    const vis = seen(s, node);
-    if (vis) groups.set(node.key, { node, vis, of: [b] });
-    else { const p = middle(s, node); b.as = 'out'; b.tx = p.x; b.ty = p.y; }
+  function stands(s: Stage, n: Node): Vis | null {
+    const q = seen(s, n) && s.view.quad(surfaceOf(n), heightOf(n, s.frame));
+    return q && ground(q, s.area, !n.kids.length);
+  }
+  /** node: the box with room for a token; tile: the one it works in, which may be too small for that */
+  function join(groups: Map<string, Group>, s: Stage, node: Node, tile: Node, b: Body, tok: number) {
+    let key = node.key;
+    const vis = stands(s, tile);
+    if (!vis || (tile !== node && !seen(s, node))) { const p = middle(s, tile); b.as = 'out'; b.tx = p.x; b.ty = p.y; return; }
+    const mid = { x: (vis.l + vis.r) / 2, y: (vis.t + vis.b) / 2 };
+    // on small tiles only those are put together that would stand on each other
+    if (tile !== node) {
+      for (const g of groups.values()) if (g.node === node && g.tile !== node && Math.abs(g.mid.x - mid.x) < tok * 1.1 && Math.abs(g.mid.y - mid.y) < tok * 1.1) { g.of.push(b); return; }
+      key += '\0' + tile.key;
+    }
+    const g = groups.get(key);
+    if (g) g.of.push(b); else groups.set(key, { node, tile, vis, mid, of: [b] });
   }
   /** Atlas rests in the head of its machine, between its name and what is said about it */
   function atlas(s: Stage, b: Body, tok: number) {
     const n = b.m.parent ? s.world.nodeOf(b.m.parent) : s.world.machines[0] ?? null;
     b.rw = tok * 0.46; b.host = n;
     if (!n) { b.as = 'none'; b.aw = 0; return; }
-    const r = n.live, p = s.view.at(r.x + r.w * 0.47, r.y + n.head * 0.5);
+    const r = n.live, p = s.view.at(r.x + r.w * 0.47, r.y + n.head * 0.5, heightOf(n, s.frame));
     // further in it would only lie in the way
     const inn = r.w * p.s < (s.area.r - s.area.l) * 1.05 && p.x > s.area.l && p.x < s.area.r && p.y > s.area.t && p.y < s.area.b;
     b.as = inn ? 'seat' : 'out'; b.aw = inn ? 1 : 0; b.tx = p.x; b.ty = inn ? Math.max(p.y, s.area.t + b.rw + 3) : p.y; b.room = 200;
@@ -295,7 +308,7 @@ export function createAgents(): AgentsLayer {
     for (const kind of ['agent', 'sub'] as const) for (const b of list) {
       if ((b.m.kind === 'sub') !== (kind === 'sub')) continue;
       if (b.left !== null) {
-        if (b.put) { const p = s.view.at(b.gx, b.gy); b.x = p.x; b.y = p.y; }
+        if (b.put) { const p = s.view.at(b.gx, b.gy, b.gu); b.x = p.x; b.y = p.y; }
         b.a = s.reduced ? 0 : Math.max(0, b.a - dt / 0.45);
         if (b.a > 0 && s.t - b.left < 1.2) { b.r *= 1 - dt * 1.2; s.busy(); } else { bodies.delete(b.id); crewRev = -1; }
         continue;
@@ -321,8 +334,8 @@ export function createAgents(): AgentsLayer {
       } else {
         // a box that moves (new neighbours, a new order) takes its agents along
         const h = b.host;
-        if (h && h.key === b.on) { b.gx += h.live.x - b.hx; b.gy += h.live.y + h.live.h - b.hy; }
-        const q = s.view.at(b.gx, b.gy);
+        if (h && h.key === b.on) { b.gx += h.live.x - b.hx; b.gy += h.live.y + h.live.h - b.hy; b.gu = heightOf(h, s.frame); }
+        const q = s.view.at(b.gx, b.gy, b.gu);
         b.x = q.x; b.y = q.y;
       }
       b.on = b.host?.key ?? null;
@@ -345,7 +358,8 @@ export function createAgents(): AgentsLayer {
         if (Math.abs(b.x - b.tx) + Math.abs(b.y - b.ty) < 0.4 && Math.abs(b.vx) + Math.abs(b.vy) < 4) { b.x = b.tx; b.y = b.ty; b.vx = b.vy = 0; }
         else s.busy();
       }
-      const g = s.view.ground(b.x, b.y);
+      b.gu = heightOf(b.host, s.frame);
+      const g = s.view.ground(b.x, b.y, b.gu);
       b.gx = g.x; b.gy = g.y;
       b.r = near(s, b.r, b.rw, dt, 0.05);
       b.a = near(s, b.a, b.aw, dt, 0.01);
@@ -554,7 +568,8 @@ export function createAgents(): AgentsLayer {
     for (const g of glows.values()) {
       const n = g.spot.node, { edits, exact, add, del } = g.spot;
       if (g.spot.clash > 1 !== clash || n.frame !== s.frame || (!clash && (g.quiet || g.want < 0.01 || edits < (exact ? 2 : 1)))) continue;
-      const q = s.view.quad(n.live), v = q && visible(q, s.area);
+      const q = s.view.quad(surfaceOf(n), n.up), v = q && visible(q, s.area);
+      if (v && hiddenAt(s.covers, n, v.r - 20, v.b - 12) > 0.2) continue;
       if (!v || v.r - v.l < 84 || v.b - v.t < 40) continue;
       const text = clash ? `${g.spot.clash} agents` : `${edits} edit${edits === 1 ? '' : 's'}${exact && (add || del) ? ` +${add} −${del}` : ''}`;
       const w = D.tagW(s.ctx, text), x = v.r - w - 5;
@@ -626,24 +641,29 @@ export function createAgents(): AgentsLayer {
     for (const g of glows.values()) {
       const n = g.spot.node;
       if (n.frame !== s.frame || n.shown < 0.05) continue;
-      const q = view.quad(n.live);
+      const q = view.quad(surfaceOf(n), n.up);
       if (!q) continue;
       // a box that fills the view does not glow: one is in it
       const big = 1 - smooth(clamp((Math.max(q.x1 - q.x0, q.y1 - q.y0) / Math.max(1, s.area.r - s.area.l) - 0.75) / 0.5, 0, 1));
-      const own = g.spot.exact || !n.kids.length, a = g.a * n.shown * big * (own ? 1 : 0.6), clash = g.spot.clash > 1, round = clamp(Math.min(n.pw, n.ph) * 0.07, 2.5, 13);
+      const own = g.spot.exact || !n.kids.length, a = g.a * n.shown * big * (own ? 1 : 0.6) * (0.3 + 0.7 * n.lit), clash = g.spot.clash > 1;
       if (a < 0.01 && !clash) continue;
-      const w = q.x1 - q.x0, h = q.y1 - q.y0;
-      if (g.quiet && !clash) {
-        if (w > 20) { view.trace(ctx, q, round); ctx.lineWidth = 1; ctx.strokeStyle = rgba(g.rgb, 0.22 * a); ctx.stroke(); }
-        continue;
-      }
-      if (own) { view.trace(ctx, q, round); ctx.fillStyle = rgba(g.rgb, lerp(0.2, 0.06, clamp((Math.min(w, h) - 60) / 180, 0, 1)) * a); ctx.fill(); }
-      else glow(ctx, g.rgb, (q.x2 + q.x3) / 2, q.y1, Math.min(w, h) * 0.5, a * 0.22);
-      if (w < 6) continue;
-      view.trace(ctx, q, round);
-      ctx.lineWidth = 5; ctx.strokeStyle = rgba(clash ? RGB.warn : g.rgb, 0.15 * (clash ? big : a)); ctx.stroke();
-      ctx.lineWidth = clash ? 2 : 1.5; ctx.strokeStyle = rgba(clash ? RGB.warn : g.rgb, clash ? 0.9 * big : 0.85 * a); ctx.stroke();
+      const cut = clipBelow(ctx, s.covers, n, view.w, view.h);
+      flame(s, g, q, a, big, own, clash);
+      if (cut) ctx.restore();
     }
+  }
+  function flame(s: Stage, g: Glow, q: Quad, a: number, big: number, own: boolean, clash: boolean) {
+    const { ctx, view } = s, w = q.x1 - q.x0, h = q.y1 - q.y0;
+    if (g.quiet && !clash) {
+      if (w > 20) { view.trace(ctx, q, 0); ctx.lineWidth = 1; ctx.strokeStyle = rgba(g.rgb, 0.22 * a); ctx.stroke(); }
+      return;
+    }
+    if (own) { view.trace(ctx, q, 0); ctx.fillStyle = rgba(g.rgb, lerp(0.2, 0.06, clamp((Math.min(w, h) - 60) / 180, 0, 1)) * a); ctx.fill(); }
+    else glow(ctx, g.rgb, (q.x2 + q.x3) / 2, q.y1, Math.min(w, h) * 0.5, a * 0.22);
+    if (w < 6) return;
+    view.trace(ctx, q, 0);
+    ctx.lineWidth = 5; ctx.strokeStyle = rgba(clash ? RGB.warn : g.rgb, 0.15 * (clash ? big : a)); ctx.stroke();
+    ctx.lineWidth = clash ? 2 : 1.5; ctx.strokeStyle = rgba(clash ? RGB.warn : g.rgb, clash ? 0.9 * big : 0.85 * a); ctx.stroke();
   }
 
   /** the two ends of the thread of a subagent; null: nothing to join */
@@ -678,7 +698,7 @@ export function createAgents(): AgentsLayer {
         ctx.beginPath(); ctx.arc(x, y, 2.8, 0, Math.PI * 2); ctx.fillStyle = rgba(RGB.text, 1 - p * p); ctx.fill();
         continue;
       }
-      const node = (f.path && s.at(f.path)) || b.host, q: Quad | null = node && !vague(node) ? view.quad(node.live) : null;
+      const at = f.path ? s.world.around(f.path)[0] : undefined, node = (at && pick(s, at).drawn) || b.host, q: Quad | null = node && !vague(node) && hiddenAt(s.covers, node, b.x, b.y) < 0.3 ? view.quad(surfaceOf(node), heightOf(node, s.frame)) : null;
       if (node && q) {
         const w = q.x1 - q.x0, h = q.y1 - q.y0, wide = w > (s.area.r - s.area.l) * 0.9, exact = node.path === f.path;
         if (f.kind === 'read' && exact && w > 14) D.scan(ctx, view, q, rgb, p);

@@ -5,6 +5,7 @@ import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { MapLayer, Node, Pt, Stage, World } from './types.ts';
 import { agentIds, clamp, glow, hashStr, palette, RGB, smooth, C } from './theme.ts';
 import { norm } from './paths.ts';
+import { heightOf, surfaceOf } from './view.ts';
 import { Body, bow, curve, distance, dodge, leave, pointAt, pullIn } from './links-geo.ts';
 import { AGENTISH, farEnd, nameOf, readRels, touch, ups, verbFor, WIDE, wordsFor } from './links-model.ts';
 import type { Rel } from './links-model.ts';
@@ -246,19 +247,19 @@ export class Links implements MapLayer {
     } else {
       let n = s.world.nodeOf(e.id);
       if (!n) { e.ok = false; return; }
-      if (n.frame !== s.frame && s.view.sees(n.live)) {
+      if (n.frame !== s.frame && s.view.sees(n.live, heightOf(n, s.frame))) {
         // in view but not drawn: it is inside of something closed, which then stands for it
         n = s.box(e.id);
         if (!n || n.kind === 'world' || (n.open > 0.6 && !AGENTISH.has(t.kind))) { e.ok = false; return; }
       }
       e.node = n; e.key = n.key;
-      const l = n.live, quad = s.view.quad(l);
+      const l = n.live, up = heightOf(n, s.frame), quad = s.view.quad(surfaceOf(n), up);
       if (quad) {
         const x0 = Math.max(A.l, (quad.x0 + quad.x3) / 2), x1 = Math.min(A.r, (quad.x1 + quad.x2) / 2), y0 = Math.max(A.t, quad.y0), y1 = Math.min(A.b, quad.y1);
         if (x1 - x0 > 4 && y1 - y0 > 4) { e.x = (x0 + x1) / 2; e.y = (y0 + y1) / 2; e.hw = (x1 - x0) / 2; e.hh = (y1 - y0) / 2; }
         else e.off = true;
       } else e.off = true;
-      if (e.off) { const at = s.view.at(l.x + l.w / 2, l.y + l.h / 2); e.x = at.x; e.y = at.y; e.hw = e.hh = 0; }
+      if (e.off) { const at = s.view.at(l.x + l.w / 2, l.y + l.h / 2, up); e.x = at.x; e.y = at.y; e.hw = e.hh = 0; }
       e.wx = l.x + l.w / 2; e.wy = l.y + l.h / 2;
     }
     if (e.x < A.l - 6 || e.x > A.r + 6 || e.y < A.t - 6 || e.y > A.b + 6) e.off = true;

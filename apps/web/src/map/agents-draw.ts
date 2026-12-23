@@ -297,7 +297,7 @@ export function scan(ctx: Ctx, view: View, q: Quad, rgb: string, p: number) {
   const k = smooth(p), y = q.y0 + (q.y1 - q.y0) * k, a = Math.sin(Math.PI * p);
   const l = q.x0 + (q.x3 - q.x0) * k, r = q.x1 + (q.x2 - q.x1) * k, band = Math.min(26, (q.y1 - q.y0) * 0.3);
   ctx.save();
-  view.trace(ctx, q, 6); ctx.clip();
+  view.trace(ctx, q, 0); ctx.clip();
   for (let i = 0; i < 4; i++) { ctx.fillStyle = rgba(rgb, 0.05 * a); ctx.fillRect(l, y - band * (1 - i / 4), r - l, band * (1 - i / 4)); }
   ctx.fillStyle = rgba(rgb, 0.7 * a); ctx.fillRect(l, y - 0.75, r - l, 1.5);
   ctx.restore();
@@ -306,9 +306,9 @@ export function scan(ctx: Ctx, view: View, q: Quad, rgb: string, p: number) {
 /** the edge of a box flares up and lets go of a ring */
 export function pulse(ctx: Ctx, view: View, q: Quad, rgb: string, p: number) {
   const a = (1 - p) * (1 - p), d = smooth(p) * 9;
-  view.trace(ctx, q, 7); ctx.fillStyle = rgba(rgb, 0.2 * a); ctx.fill();
+  view.trace(ctx, q, 0); ctx.fillStyle = rgba(rgb, 0.2 * a); ctx.fill();
   ctx.lineWidth = 2.4; ctx.strokeStyle = rgba(rgb, a); ctx.stroke();
-  view.trace(ctx, { x0: q.x0 - d, x1: q.x1 + d, x2: q.x2 + d, x3: q.x3 - d, y0: q.y0 - d, y1: q.y1 + d }, 7 + d);
+  view.trace(ctx, { x0: q.x0 - d, x1: q.x1 + d, x2: q.x2 + d, x3: q.x3 - d, y0: q.y0 - d, y1: q.y1 + d }, d);
   ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(rgb, 0.7 * a); ctx.stroke();
 }
 
@@ -316,7 +316,7 @@ export function pulse(ctx: Ctx, view: View, q: Quad, rgb: string, p: number) {
 export function radar(ctx: Ctx, view: View, q: Quad, x: number, y: number, R: number, rgb: string, p: number) {
   const a = Math.sin(Math.PI * Math.min(1, p * 1.02)), head = p * TAU * 1.15 - Math.PI / 2;
   ctx.save();
-  view.trace(ctx, q, 7); ctx.clip();
+  view.trace(ctx, q, 0); ctx.clip();
   for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, R, head - 0.16 * (i + 1), head); ctx.closePath(); ctx.fillStyle = rgba(rgb, 0.045 * a); ctx.fill(); }
   ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(head) * R, y + Math.sin(head) * R); ctx.strokeStyle = rgba(rgb, 0.65 * a); ctx.lineWidth = 1.4; ctx.stroke();
   ctx.beginPath(); ctx.arc(x, y, R * smooth(p), 0, TAU); ctx.strokeStyle = rgba(rgb, 0.28 * a); ctx.lineWidth = 1; ctx.stroke();

@@ -3,7 +3,7 @@
 // Everything is plain data and canvas: no React, no DOM besides the canvas itself.
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Layer } from '../atlas/api.ts';
-import type { View } from './view.ts';
+import type { Quad, View } from './view.ts';
 
 /** a box on the ground, in world units; y grows towards the viewer (down the screen) */
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -58,6 +58,15 @@ export interface Node {
   open: number;
   /** 0..1: opacity it was drawn with */
   shown: number;
+  /** 0..1: how far it has risen out of its surroundings, because it is gone into (relief.ts) */
+  lift: number;
+  /** height of its surface above the one the camera keeps to, world units: pass it to view.at and view.quad (view.ts heightOf) */
+  up: number;
+  /** By how much its surface begins further to the front than the box, world units: seen from the front a slab stands up
+   *  over its back edge, and it must not cover what is written there. surfaceOf in view.ts. */
+  back: number;
+  /** 1: in front; less, where it lies in the dark below something that has risen */
+  lit: number;
 }
 
 export interface World {
@@ -77,8 +86,13 @@ export interface World {
 /** A label or chip asks for its screen box; the first one gets it. */
 export interface Box { x: number; y: number; w: number; h: number }
 
+/** a box that has risen: it hides what lies below it and is not in it */
+export interface Cover { n: Node; q: Quad }
+
 /** What the engine offers its layers in every frame. Positions on the screen are CSS px. */
 export interface Stage {
+  /** the boxes that have risen in this frame, the lowest first, and where they lie on the screen */
+  covers?: Cover[];
   ctx: CanvasRenderingContext2D;
   view: View;
   world: World;

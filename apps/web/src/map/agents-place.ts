@@ -16,6 +16,27 @@ export function visible(q: Quad, a: Area): Vis | null {
   return b - t < min || r - l < min ? null : { l, t, r, b };
 }
 
+/** Where somebody stands on a box: at a place of the box itself, also when the owner moves the map and it leaves the view.
+ *  Only on something larger than the view that has no parts (a page one reads) do they stay in sight. */
+export function ground(q: Quad, a: Area, whole: boolean): Vis {
+  const v = { l: q.x3, t: q.y0, r: q.x2, b: q.y1 };
+  if (whole && q.y1 - q.y0 > a.b - a.t) { v.t = Math.max(v.t, a.t); v.b = Math.min(v.b, a.b); }
+  if (whole && q.x2 - q.x3 > a.r - a.l) { v.l = Math.max(v.l, a.l); v.r = Math.min(v.r, a.r); }
+  return v;
+}
+/** The place of n tokens at a tile that is too small for them, on the box around it: they begin at the tile, not
+ *  somewhere on the box. */
+export function beginAt(tile: Vis, box: Vis, n: number, token: number): Vis {
+  const need = n * (token + GAP) + 22;
+  return { l: Math.min(tile.l, box.r - token), t: Math.min(box.t, tile.t), r: Math.max(box.r, tile.r), b: Math.min(box.b, Math.max(tile.b, box.t + need)) };
+}
+
+/** the box itself, or the closed one around it that stands for it in this frame */
+export function drawnFor(n: Node, frame: number): Node {
+  for (let c: Node | null = n; c; c = c.parent) if (c.frame === frame) return c;
+  return n;
+}
+
 /** boxes that say nothing about where somebody works */
 export const vague = (n: Node) => n.kind === 'world' || n.kind === 'machine' || n.kind === 'drive';
 

@@ -30,19 +30,6 @@ export const SURFACE = { ground: C.ground, machine: '#121215', panel: '#17171b',
 
 export const rgba = (rgb: string, a: number) => `rgba(${rgb},${a < 0 ? 0 : a > 1 ? 1 : +a.toFixed(3)})`;
 
-const TYPE_RGB: [RegExp, string][] = [
-  [/\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte)$/i, '96,165,250'],
-  [/\.(py|rb|lua|sh|ps1|bat|cmd)$/i, '163,230,53'],
-  [/\.(c|h|cpp|hpp|cc|rs|go|java|kt|cs|swift|zig|asm|s)$/i, '167,139,250'],
-  [/\.(css|scss|less|html|svg)$/i, '244,114,182'],
-  [/\.(json|ya?ml|toml|ini|xml|cfg|conf|lock|dts|dtsi)$/i, '148,163,184'],
-  [/\.(md|txt|rst|pdf|docx?|odt|rtf|tex)$/i, '226,232,240'],
-  [/\.(png|jpe?g|gif|webp|bmp|ico|heic|tiff?|mp4|mov|mkv|webm|mp3|wav|flac|ogg)$/i, '251,146,96'],
-  [/\.(kicad_\w+|step|stp|stl|3mf|gcode|gbr|dxf|blend|obj|glb|fbx)$/i, '97,209,194'],
-];
-/** a faint tint by kind of file, so that a folder can be read at a glance */
-export const typeRgb = (name: string): string => TYPE_RGB.find(([re]) => re.test(name))?.[1] ?? RGB.muted;
-
 /** a soft round glow, prepared once per colour */
 const glows = new Map<string, HTMLCanvasElement>();
 export function glow(ctx: CanvasRenderingContext2D, rgb: string, x: number, y: number, r: number, a: number) {

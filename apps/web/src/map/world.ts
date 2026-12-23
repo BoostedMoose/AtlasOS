@@ -170,7 +170,7 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
   const make = (key: string, id: string | null, thing: Thing | null, kind: NodeKind, name: string, parent: Node | null, rect: Rect): Node => {
     const n: Node = {
       key, id, thing, kind, name, path: null, parent, depth: parent ? parent.depth + 1 : 0, rect, live: { x: rect.x, y: rect.y, w: rect.w, h: rect.h },
-      head: 0, kids: [], listed: true, more: 0, last: happened(thing), frame: 0, pw: 0, ph: 0, open: 0, shown: 0,
+      head: 0, kids: [], listed: true, more: 0, last: happened(thing), frame: 0, pw: 0, ph: 0, open: 0, shown: 0, lift: 0, up: 0, back: 0, lit: 1,
     };
     byKey.set(key, n);
     if (id && !byId.has(id)) byId.set(id, n);
