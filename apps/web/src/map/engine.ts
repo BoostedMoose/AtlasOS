@@ -1,6 +1,7 @@
 // The map itself: owns the canvas, the camera and the frame. It turns gestures into camera movements, lets the boxes
 // glide when the data changes, and calls the layers that draw living things on top (agents.ts, links.ts).
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
+import { FILL, runBlob, type BlobHandle } from '../atlas/blob.ts';
 import { createAgents, type AgentsLayer } from './agents.ts';
 import type { Crumb, Layer, MapEvents, MapView } from './api.ts';
 import { Boxes, lifeOf, type Ghost, type Life, type Living, type Look } from './boxes.ts';
@@ -123,6 +124,8 @@ export class Engine implements MapView {
   private asleep = false;
   /** what agents did meanwhile */
   private missed: AtlasEvent[] = [];
+  /** Atlas's body: on a canvas of its own, so that it can move all the time while the map is at rest */
+  private atlas: { cv: HTMLCanvasElement; run: BlobHandle; working: boolean; side: number };
   /** says to a screen reader what is looked at */
   private voice: HTMLElement;
   private told: { selected: string | null; fill: string | null } | null = null;
@@ -144,6 +147,11 @@ export class Engine implements MapView {
     this.voice.setAttribute('aria-live', 'polite');
     this.voice.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none';
     canvas.parentElement?.append(this.voice);
+    const cv = document.createElement('canvas');
+    cv.setAttribute('aria-hidden', 'true');
+    cv.style.cssText = 'position:absolute;inset:auto;left:0;top:0;width:0;height:0;display:none;pointer-events:none';
+    canvas.after(cv);
+    this.atlas = { cv, run: runBlob(cv), working: false, side: 0 };
     const motion = this.motion = matchMedia('(prefers-reduced-motion: reduce)');
     this.stage = {
       ctx: this.ctx, view: this.view, world: null as unknown as World, t: 0, dt: 0, frame: 1, phone: false, reduced: motion.matches,
@@ -166,7 +174,7 @@ export class Engine implements MapView {
     document.addEventListener('visibilitychange', onHidden);
     const size = new ResizeObserver(() => this.kick());
     size.observe(canvas);
-    this.off.push(() => { removeEventListener('pagehide', this.kept.flush); this.kept.flush(); }, () => motion.removeEventListener('change', onMotion), () => document.removeEventListener('visibilitychange', onHidden), () => size.disconnect(), () => this.hand.off(), () => this.voice.remove());
+    this.off.push(() => { removeEventListener('pagehide', this.kept.flush); this.kept.flush(); }, () => motion.removeEventListener('change', onMotion), () => document.removeEventListener('visibilitychange', onHidden), () => size.disconnect(), () => this.hand.off(), () => this.voice.remove(), () => { this.atlas.run.stop(); cv.remove(); });
     this.hand = this.hands();
     this.sleep();
     this.kick();
@@ -919,6 +927,7 @@ export class Engine implements MapView {
     const to = this.covered || document.hidden;
     if (to === this.asleep) return;
     this.asleep = to;
+    this.atlas.run.rest(to);
     if (to) {
       this.rest();
       this.hand.letGo();
@@ -1032,6 +1041,7 @@ export class Engine implements MapView {
     this.links.step(S);
     this.layer(() => this.links.draw(S));
     this.layer(() => this.agents.draw(S));
+    this.body();
     // the card of a line that is pointed at lies above the agents
     this.layer(() => this.links.over?.(S));
     this.chips.length = 0;
@@ -1042,6 +1052,18 @@ export class Engine implements MapView {
     this.tell();
     this.cost.push(performance.now() - t0);
     if (this.cost.length > 240) this.cost.shift();
+  }
+
+  /** Atlas's body goes where the agents' layer has it in this frame */
+  private body() {
+    const at = this.agents.atlas(), b = this.atlas, css = b.cv.style;
+    css.display = at ? 'block' : 'none';
+    if (!at) return;
+    const side = Math.round((at.r * 1.75) / FILL);
+    if (side !== b.side) { b.side = side; css.width = css.height = `${side}px`; }
+    css.transform = `translate(${(at.x - side / 2).toFixed(2)}px,${(at.y - side / 2).toFixed(2)}px)`;
+    css.opacity = at.a.toFixed(3);
+    if (at.working !== b.working) b.run.set(b.working = at.working);
   }
 
   /** a layer leaves the canvas as it found it */

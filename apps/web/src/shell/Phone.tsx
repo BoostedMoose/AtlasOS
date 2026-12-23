@@ -150,7 +150,7 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
           <button type="button" className="pback" onClick={goOut} aria-label="One level out"><Chevron dir="left" /></button>
           <MapTrail />
         </> : <>
-          <AtlasBlob size={24} className="ptop-blob" />
+          <AtlasBlob size={30} className="ptop-blob" />
           <b>AtlasOS</b><span className="mu">{working ? `${working} working` : 'all quiet'}</span>
         </>}
       </div>

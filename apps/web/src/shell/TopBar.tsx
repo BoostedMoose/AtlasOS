@@ -15,7 +15,7 @@ const LIVE = new Set(['running', 'starting', 'waiting']);
 
 export const Brand = () => (
   <div className="brand">
-    <AtlasBlob size={26} className="brand-blob" />
+    <AtlasBlob size={28} className="brand-blob" />
     <b>AtlasOS</b>
   </div>
 );

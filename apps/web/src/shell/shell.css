@@ -8,11 +8,6 @@
 
 /* map */
 .map { position: fixed; inset: 0; }
-.mapblob { position: fixed; z-index: 6; top: calc(var(--top) + 8px); left: 50%; transform: translateX(-50%); pointer-events: auto; cursor: pointer; transition: transform .25s var(--ease), opacity .25s; }
-.mapblob:hover { transform: translateX(-50%) scale(1.1); }
-.mapblob canvas { filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.15)); }
-.aside .mapblob { transform: translateX(calc(-50% - var(--colR) / 2)); }
-.wide .mapblob, .tiled .mapblob { opacity: 0; pointer-events: none; }
 .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 .map .labels { position: absolute; inset: 0; pointer-events: none; }
 .map .vig { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 80% 75% at 50% 50%, transparent 60%, var(--veil) 100%); }
@@ -24,8 +19,7 @@
 .top { position: fixed; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 12px; padding: 0 16px; background: linear-gradient(var(--page) 55%, transparent); z-index: 7; }
 .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; flex: none; }
 .brand b { font-size: 14px; font-weight: 600; }
-.brand-blob { flex: none; border-radius: 50%; cursor: pointer; transition: transform .2s var(--ease); }
-.brand-blob:hover { transform: scale(1.08); }
+.brand-blob { flex: none; margin: -4px -3px; }
 .homeb { border-radius: 9px; padding: 4px 6px 4px 0; flex: none; }
 .dock { display: flex; gap: 2px; flex: none; }
 .dock > button, .dock .popb { position: relative; height: 34px; min-width: 34px; padding: 0 8px; border-radius: 9px; color: var(--tx2); display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 12.5px; white-space: nowrap; transition: background .15s, color .15s; }

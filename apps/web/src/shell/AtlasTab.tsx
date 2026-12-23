@@ -1,21 +1,12 @@
-// Atlas's place in the bottom bar: larger than the others, its mark is the 3D blob (blob3d.ts).
-import { useEffect, useRef } from 'react';
-import { useAtlas } from '../state.ts';
+// Atlas's place in the bottom bar: larger than the others, its body moves (atlas/blob.ts).
 import { cx } from '../ui/index.tsx';
-import { runBlob, type BlobHandle } from './blob3d.ts';
+import { AtlasBlob, useWorking } from './AtlasBlob.tsx';
 
 export function AtlasTab({ name, on, onClick }: { name: string; on: boolean; onClick: () => void }) {
-  const working = useAtlas((s) => !!s.coreState?.busy || s.core.some((m) => m.role === 'core' && !m.done));
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const handle = useRef<BlobHandle>(null);
-  useEffect(() => {
-    const h = handle.current = runBlob(canvas.current!, { size: 32 });
-    return () => h.stop();
-  }, []);
-  useEffect(() => handle.current?.set(working), [working, on]);
+  const working = useWorking();
   return (
     <button type="button" className={cx('patlas', on && 'on', working && 'busy')} aria-current={on ? 'page' : undefined} onClick={onClick}>
-      <span><canvas ref={canvas} aria-hidden="true" /></span>{name}
+      <span><AtlasBlob pale={on} /></span>{name}
     </button>
   );
 }

@@ -16,7 +16,7 @@
 .pwhere { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; overflow: hidden; }
 .pwhere.home { gap: 9px; padding: 0 16px 0 13px; font-size: 14px; white-space: nowrap; }
 .pwhere.home b { font-weight: 600; } .pwhere.home .mu { font-size: 12.5px; }
-.ptop-blob { flex: none; border-radius: 50%; }
+.ptop-blob { flex: none; margin: 0 -4px 0 -5px; }
 .pback { flex: none; width: 44px; height: 44px; display: grid; place-items: center; color: var(--tx); }
 .pback svg { width: 17px; height: 17px; }
 .pwhere .maptrail { overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain; padding-right: 10px; -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); }
@@ -75,11 +75,12 @@
 .ptabs span, .pm-i { position: relative; display: grid; }
 /* Atlas in the middle, larger than the rest; the bar grows into the gap below the text field for it */
 .sheetin + .ptabs { margin-top: -5px; }
-.ptabs .patlas { --px: var(--tealT); --px-core: var(--tx); height: 66px; align-content: end; gap: 0; padding-bottom: 5px; color: var(--tx2); }
+.ptabs .patlas { height: 66px; align-content: end; gap: 0; padding-bottom: 5px; color: var(--tx2); }
 .patlas span { margin-bottom: -3px; width: 46px; height: 46px; place-items: center; border-radius: 50%; background: linear-gradient(var(--tealS), var(--tealS)) var(--c1); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tealT) 38%, transparent), 0 0 14px color-mix(in srgb, var(--tealT) 14%, transparent); transition: transform .15s, background-color .2s, box-shadow .2s; }
+/* as large as its disc: the body has room to swell in it */
 .patlas canvas { width: 46px; height: 46px; }
 .patlas.busy span { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tealT) 75%, transparent), 0 0 18px color-mix(in srgb, var(--tealT) 30%, transparent); }
-.ptabs .patlas.on { --px: var(--tx); color: var(--tealT); }
+.ptabs .patlas.on { color: var(--tealT); }
 .patlas.on span { background: var(--teal); box-shadow: inset 0 0 0 1.5px var(--tealT), 0 0 16px color-mix(in srgb, var(--tealT) 32%, transparent); }
 .patlas:active span { transform: scale(.92); }
 .ptabs i, .pm-i i { position: absolute; left: 55%; top: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: var(--page); font: 600 11px/18px var(--mono); text-align: center; }

@@ -168,16 +168,14 @@ export function orbit(ctx: Ctx, x: number, y: number, rad: number, rgb: string, 
   ctx.beginPath(); ctx.arc(x, y, rad, 0, TAU); ctx.lineWidth = 1; ctx.strokeStyle = rgba(rgb, 0.24 * a); ctx.stroke();
 }
 
-/** Atlas: a calm white orb; it breathes while it answers */
+/** What lies under Atlas's body: its light, which breathes while it answers. The body moves on a canvas of its own (engine.ts). */
 export function orb(ctx: Ctx, x: number, y: number, r: number, k: Look, t: number, still: boolean) {
   if (k.a < 0.02) return;
   const was = ctx.globalAlpha, on = k.mode === 'working', b = on && !still ? 0.5 + 0.5 * Math.sin(t * 2.2) : on ? 0.7 : 0;
   ctx.globalAlpha = was * k.a;
   glow(ctx, RGB.teal, x, y, r * (2.2 + b * 1.1), on ? 0.6 + b * 0.35 : 0.32);
-  ctx.beginPath(); ctx.arc(x, y, r + 1, 0, TAU); ctx.fillStyle = rgba(DARK, 0.95); ctx.fill();
-  ctx.lineWidth = 1.3; ctx.strokeStyle = rgba(RGB.teal, on ? 0.95 : 0.6); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, r * (0.42 + b * 0.16), 0, TAU); ctx.fillStyle = rgba(RGB.text, on ? 1 : 0.8); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(x, y, r * 0.98, r * 0.34, -0.45, 0, TAU); ctx.lineWidth = 1.1; ctx.strokeStyle = rgba(RGB.text, on ? 0.6 : 0.32); ctx.stroke();
+  // names and lines must not show through its gaps
+  ctx.beginPath(); ctx.arc(x, y, r * 0.74, 0, TAU); ctx.fillStyle = rgba(DARK, 0.88); ctx.fill();
   if (k.hot) { ctx.beginPath(); ctx.arc(x, y, r + 5, 0, TAU); ctx.strokeStyle = rgba(RGB.text, 0.85); ctx.lineWidth = 1.4; ctx.stroke(); }
   ctx.globalAlpha = was;
 }

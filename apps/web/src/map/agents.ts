@@ -16,6 +16,8 @@ import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth } from './them
 export interface AgentsLayer extends MapLayer {
   /** where an agent, a subagent or Atlas is on the screen now; one that circles its agent: the ring. null: not there */
   anchor(id: string): { x: number; y: number; r: number } | null;
+  /** where Atlas's body is on the screen now, and how clearly it shows; null: not there */
+  atlas(): { x: number; y: number; r: number; a: number; working: boolean } | null;
   /** the box of the world an agent works in now, for the camera that follows it; null: nowhere */
   home(id: string): Node | null;
   /** the subagents of an agent that are at work, and the boxes they work in now; at null: it has no place, it circles its agent */
@@ -889,6 +891,11 @@ export function createAgents(): AgentsLayer {
     return { x: b.x, y: b.y, r: b.r + 3 };
   }
 
+  function atlasNow() {
+    const b = on ? list.find((x) => x.m.kind === 'core') : null;
+    return b && b.put && shown(b) ? { x: b.x, y: b.y, r: b.r, a: b.a, working: b.m.mode === 'working' } : null;
+  }
+
   function home(id: string): Node | null {
     const m = crew.mates.get(id);
     if (!m || !world) return null;
@@ -942,5 +949,5 @@ export function createAgents(): AgentsLayer {
     return `${b.m.name}: ${b.line}${at}`;
   }
 
-  return { data, event, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, hit, anchor, home, helpers };
+  return { data, event, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, hit, anchor, atlas: atlasNow, home, helpers };
 }
