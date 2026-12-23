@@ -1,5 +1,7 @@
 # AtlasOS
 
+![AtlasOS with demo data: two machines, their projects and the agents at work on one map](docs/hero.png)
+
 A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Atlas") that operates it for you. The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
 
 ## Start
