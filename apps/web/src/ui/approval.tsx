@@ -48,8 +48,8 @@ export function ApprovalCard({ item, nav, pop = false, inRun = false }: { item: 
       </button>
       {nav}
       </div>
-      {phone ? <div className="aw">{item.detail?.replace(/[`\s]+/g, ' ').trim() || session?.title || 'Needs your approval'}</div>
-        : <div className="aw" title={session?.title}>{who}{session && <span> · {session.title || sessionName(session)}</span>}</div>}
+      {phone ? <div className="aw">{item.detail?.replace(/[`\s]+/g, ' ').trim() || session?.task || session?.title || 'Needs your approval'}</div>
+        : <div className="aw" title={session?.task ?? session?.title}>{who}{session && <span> · {session.title || sessionName(session)}</span>}</div>}
       <div className="ac" title={what}>{what}</div>
       {open && (
         <div className="ad">

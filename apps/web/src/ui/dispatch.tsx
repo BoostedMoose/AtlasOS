@@ -106,7 +106,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     if (r?.session) {
       const s = useAtlas.getState().sessions[r.session];
       if (usePrefs.getState().followNewAgents) openRun(r.session);
-      else notify({ t1: 'Agent started', t2: s ? s.title || sessionName(s) : undefined, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: () => openRun(r.session) } });
+      else notify({ t1: 'Agent started', t2: s ? [s.title || sessionName(s), s.task].filter(Boolean).join(': ') : undefined, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: () => openRun(r.session) } });
     }
   };
 

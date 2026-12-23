@@ -108,6 +108,8 @@ const ENDED: Record<string, number> = { failed: 0, stopped: 1, finished: 1 };
 const URGENCY = { 1: 'urgent', 2: 'soon', 3: 'optional' } as const;
 const age = (ms: number) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.round(ms / 86_400_000)} d`);
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+/** the name of a run and what it is for */
+const named = (s: Session, n: number) => (s.task ? `${s.title}, "${short(s.task, n)}"` : `"${short(s.title, n)}"`);
 
 /** Compact live state, a few hundred tokens at most. */
 export function digest(d: DigestInput): string {
@@ -138,14 +140,14 @@ export function digest(d: DigestInput): string {
   if (live.length) {
     lines.push(`Agents working (${live.length}):`);
     for (const s of live.slice(0, 10)) {
-      lines.push(`- ${s.id} ${s.provider} on ${s.project?.replace(/^project:/, '') ?? s.cwd}: ${s.state}, "${short(s.title, 60)}"${s.step ? `, now: ${short(s.step, 50)}` : ''}${s.controllable ? '' : ' (view only)'}`);
+      lines.push(`- ${s.id} ${s.provider} on ${s.project?.replace(/^project:/, '') ?? s.cwd}: ${s.state}, ${named(s, 60)}${s.step ? `, now: ${short(s.step, 50)}` : ''}${s.controllable ? '' : ' (view only)'}`);
     }
   } else {
     lines.push('Agents working: none');
   }
   const now = d.now.getTime();
   const ended = d.sessions.filter((s) => s.state in ENDED).sort((a, b) => ENDED[a.state] - ENDED[b.state] || b.updatedAt - a.updatedAt).slice(0, 3);
-  if (ended.length) lines.push(`Recently ended: ${ended.map((s) => `${s.id} ${s.provider} on ${s.project?.replace(/^project:/, '') ?? '?'} ${s.state} ${age(now - s.updatedAt)} ago, "${short(s.title, 40)}"`).join('; ')}`);
+  if (ended.length) lines.push(`Recently ended: ${ended.map((s) => `${s.id} ${s.provider} on ${s.project?.replace(/^project:/, '') ?? '?'} ${s.state} ${age(now - s.updatedAt)} ago, ${named(s, 40)}`).join('; ')}`);
 
   if (d.apps.length) {
     lines.push(`Apps: ${d.apps.slice(0, 20).map((a) => `${a.name} (${a.id.replace(/^app:/, '')}) ${a.state ?? 'unknown'}`).join(', ')}`);

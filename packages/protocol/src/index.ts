@@ -95,7 +95,10 @@ export interface Session {
   nativeId?: string;
   project?: string; // thing id
   cwd: string;
+  /** its name: "Agent Smith" for runs started from AtlasOS, the subject for those only observed */
   title: string;
+  /** what it was asked for, in one line; runs started from AtlasOS since they carry names */
+  task?: string;
   state: SessionState;
   /** started from AtlasOS (true) or only observed (false, view-only) */
   controllable: boolean;

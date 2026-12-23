@@ -164,7 +164,7 @@ function setup(ctx: ModuleContext) {
     // notes content is a Markdown string (harness/sheets/README.md); the file name is the sheet id
     const id = `review-${m.id}`;
     const sheet: Pick<Sheet, 'template' | 'title' | 'author' | 'content'> = {
-      template: 'notes', title: `Review: ${s?.title ?? m.projectName}`, author: 'AtlasOS', content: markdown,
+      template: 'notes', title: `Review: ${s?.task ?? s?.title ?? m.projectName}`, author: 'AtlasOS', content: markdown,
     };
     if (ctx.actions.has('sheet.put')) {
       try {
@@ -197,7 +197,7 @@ function setup(ctx: ModuleContext) {
   function taskOf(s: Session): string {
     let t = tasks.get(s.id);
     if (t === undefined) {
-      t = store.items(s.id, 50).find((i) => i.type === 'user')?.text ?? s.title;
+      t = store.items(s.id, 50).find((i) => i.type === 'user')?.text ?? s.task ?? s.title;
       tasks.set(s.id, t);
     }
     return t;

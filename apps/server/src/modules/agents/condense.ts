@@ -8,7 +8,7 @@ const NAMES: Record<string, string> = { owner: 'Owner', core: 'Atlas', system: '
 export async function condense(s: Session, items: Item[], maxChars: number): Promise<string> {
   // loaded when needed: the harness reads its folders on import
   const { buildReport } = await import('../harness/tasks.ts');
-  const task = items.find((i) => i.type === 'user')?.text ?? s.title;
+  const task = items.find((i) => i.type === 'user')?.text ?? s.task ?? s.title;
   const facts = buildReport({ session: s, items, task, projectRoot: s.cwd, projectName: s.project ?? s.cwd });
   const said = items.filter((i) => !i.parentItem && (i.text?.trim() || i.attachments?.length) && ['user', 'assistant', 'result'].includes(i.type));
   const head = [

@@ -65,7 +65,8 @@ function useRows(now: number): Row[] {
       const name = (s.project && things[s.project]?.name) || '';
       const folder = folderName(s.cwd);
       const key = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const about = s.mandate ? `${name || folder} · worktree` : !name ? folder : key(name) === key(folder) ? name : `${name} (${folder})`;
+      const at = s.mandate ? `${name || folder} · worktree` : !name ? folder : key(name) === key(folder) ? name : `${name} (${folder})`;
+      const about = [at, s.task].filter(Boolean).join(' · ');
       return {
         key: `r${s.id}`, to: { kind: 'run', id: s.id }, title: s.title || sessionName(s), about, path: s.cwd, by: s.controllable ? byWords(s.startedBy) : 'outside AtlasOS',
         model: `${PROVIDER_NAMES[s.provider] ?? s.provider}${s.model ? ` ${shortModel(s.model)}` : ''}`,

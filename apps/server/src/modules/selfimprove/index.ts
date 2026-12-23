@@ -140,7 +140,7 @@ function setup(ctx: ModuleContext) {
   store.on('mandate.granted', (e) => {
     const sid = typeof e.data?.session === 'string' ? e.data.session : '';
     const s = store.sessions.get(sid);
-    const pid = s ? proposalOfTask(s.title) : undefined;
+    const pid = s ? proposalOfTask(s.task ?? s.title) : undefined;
     if (!pid) return;
     const p = scan().find((x) => x.id === pid);
     const wt = typeof e.data?.worktree === 'string' ? e.data.worktree : undefined;

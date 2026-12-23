@@ -321,7 +321,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
 
   // one that has just been sent has no steps yet
   const subStart = sub ? items?.find((x) => x.id === sub) : undefined;
-  const goal = list.find((i) => i.type === 'user')?.text || s.title;
+  const goal = list.find((i) => i.type === 'user')?.text || s.task || s.title;
   const from = Math.max(0, list.length - shown);
   const tokens = (s.usage?.inputTokens ?? 0) + (s.usage?.outputTokens ?? 0);
   const elapsed = (live || s.state === 'idle' ? now : s.updatedAt) - s.startedAt;

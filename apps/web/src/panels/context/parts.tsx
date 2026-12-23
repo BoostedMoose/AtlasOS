@@ -85,7 +85,7 @@ export function SessionLine({ s, now, showProject = true }: { s: Session; now: n
       <Dot tone={s.state === 'waiting' ? 'warn' : s.state === 'failed' ? 'bad' : live ? 'ok' : 'idle'} />
       <span style={{ minWidth: 0 }}>
         <div className="n">{sessionName(s)}<small>{s.provider}{showProject && project ? ` · ${project.name}` : ''}{s.state === 'waiting' ? ' · waiting' : ''}{s.controllable ? '' : ' · view-only'}</small></div>
-        <div className="d">{s.state === 'waiting' ? <><span className="warn">waiting on you</span>{s.step ? ` · ${s.step}` : ''}</> : s.step ?? (sessionName(s) !== s.title ? s.title : '')}</div>
+        <div className="d">{s.state === 'waiting' ? <><span className="warn">waiting on you</span>{s.step ? ` · ${s.step}` : ''}</> : s.step ?? s.task ?? (sessionName(s) !== s.title ? s.title : '')}</div>
       </span>
       <span className="e">{live ? fmtDur(now - s.startedAt) : s.state}</span>
     </button>

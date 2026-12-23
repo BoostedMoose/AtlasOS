@@ -13,6 +13,7 @@ import { newId } from '../../kernel/store.ts';
 import { actOf } from './act.ts';
 import { activityOf, atWork, Calm, SHOW_MS } from './activity.ts';
 import { condense } from './condense.ts';
+import { agentName } from './names.ts';
 import { turnEnd } from './turn.ts';
 import type { AgentProvider, AgentRuntime, FreeOffer, RunContext, RunHandle, ToolRequest } from '../../kernel/services.ts';
 
@@ -508,7 +509,7 @@ function create(ctx: ModuleContext) {
             id: newId('s'), provider: provider.id, project: thing?.id, cwd, state: 'starting', controllable: true, startedBy: by,
             ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}),
             ...(req.takeover ? { continues: req.takeover.from.id } : {}),
-            title: (req.takeover?.from.title ?? req.task.split('\n')[0]).slice(0, 70) || basename(cwd), model, startedAt: now, updatedAt: now,
+            title: agentName(store.sessions.values()), task: (req.takeover ? req.takeover.from.task ?? req.takeover.from.title : req.task.split('\n')[0]).slice(0, 70) || basename(cwd), model, startedAt: now, updatedAt: now,
             ...(req.free ? { free: { since: now } } : {}),
           };
       if (files) ctx.use('attachments')!.use(req.files!, `session:${s.id}`);
@@ -720,7 +721,7 @@ export default defineModule({
       const m = ctx.use('policy')?.mandateOf(s.id) as (Mandate & { branch?: string }) | undefined;
       const branch = m?.branch ?? m?.scope.branch ?? (typeof project?.attrs.branch === 'string' ? project.attrs.branch : undefined);
       return {
-        session: s.id, provider: s.provider, model: s.model ?? null, project: s.project ?? null, name: project?.name ?? basename(s.cwd), path: s.cwd,
+        session: s.id, agent: s.title, provider: s.provider, model: s.model ?? null, project: s.project ?? null, name: project?.name ?? basename(s.cwd), path: s.cwd,
         ...(branch ? { branch } : {}), ...(m?.worktree ? { worktree: m.worktree, mandate: m.id } : {}),
       };
     };
@@ -854,7 +855,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'agent.list',
-      description: 'List agent sessions: id, project, provider, state, current step. Live ones first.',
+      description: 'List agent sessions: id, name, task, project, provider, state, current step. Live ones first.',
       params: { type: 'object', properties: { all: { type: 'boolean', description: 'include ended sessions (default: live and the last ten)' } } },
       handler: (p) => {
         const all = [...store.sessions.values()].sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.updatedAt - a.updatedAt);
@@ -862,7 +863,7 @@ export default defineModule({
         const list = p.all ? all.slice(0, 100) : [...live, ...all.filter((s) => !LIVE.has(s.state)).slice(0, 10)];
         return list.map((s) => ({
           session: s.id, project: s.project?.replace(/^project:/, '') ?? null, provider: s.provider, state: s.state,
-          title: s.title, step: s.step ?? null, controllable: s.controllable,
+          name: s.title, task: s.task ?? null, step: s.step ?? null, controllable: s.controllable,
         }));
       },
     });

@@ -278,7 +278,7 @@ export class Mandates {
     const s = m.session ? this.d.store.sessions.get(m.session) : undefined;
     // a parked question holds the work up; a mandate the owner ended themselves needs no message
     if (!m.quiet) this.d.store.ask({
-      kind: 'review', title: `Review: ${s?.title ?? m.projectName}`, key: `mandate:${m.id}`, level: m.parked.length ? 1 : 2, thing: m.projectThing, session: m.session,
+      kind: 'review', title: `Review: ${s?.task ?? s?.title ?? m.projectName}`, key: `mandate:${m.id}`, level: m.parked.length ? 1 : 2, thing: m.projectThing, session: m.session,
       detail: `The mandate ended because ${reason}. Branch ${m.branch}${m.parked.length ? `, ${m.parked.length} parked question(s)` : ''}.${m.review ? ` Review sheet: ${m.review}.` : ''} Pushing stays with you.`,
       options: [{ id: 'reviewed', label: 'Reviewed', style: 'primary' }, { id: 'later', label: 'Later', style: 'plain', snoozeMs: SNOOZE_MS }],
       data: { ...(state === 'revoked' ? { quiet: true } : {}), mandate: m.id, branch: m.branch, worktree: m.worktree ?? null, review: m.review ?? null, markdown: markdown.slice(0, 20_000) },
@@ -322,7 +322,7 @@ export class Mandates {
     const s = m.session ? this.d.store.sessions.get(m.session) : undefined;
     const items = m.session ? this.d.store.items(m.session) : [];
     const minutes = Math.round(((m.endedAt ?? this.now()) - m.grantedAt) / 60_000);
-    lines.push(`# Review: ${s?.title ?? m.projectName}`, '');
+    lines.push(`# Review: ${s?.task ?? s?.title ?? m.projectName}`, '');
     lines.push(`Mandate ${m.id} on branch \`${m.branch}\`, ${minutes} of ${m.minutes} minutes, ended because ${m.endReason ?? m.state}.`);
     if (wt) lines.push(`Worktree: \`${wt}\`. Nothing was pushed; pushing stays with the owner.`);
     lines.push('', '## What was done', '');

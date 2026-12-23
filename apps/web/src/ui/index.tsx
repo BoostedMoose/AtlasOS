@@ -61,8 +61,9 @@ export function statsFor(stats: Record<string, MachineStats>, machineId: string 
   return stats[machineId] ?? stats[bareMachine(machineId)] ?? stats[`machine:${bareMachine(machineId)}`];
 }
 
-/** a session's display name: its id when that is a readable slug, else its title */
+/** a session's display name: the one it was given ("Agent Smith"), its id when that is a readable slug, else its title */
 export function sessionName(s: Session): string {
+  if (s.task) return s.title;
   const opaque = s.id.length > 24 || /^[a-z]{1,4}-[0-9a-f]{8}-/i.test(s.id);
   return opaque ? (s.title || s.id.slice(0, 11)) : s.id;
 }

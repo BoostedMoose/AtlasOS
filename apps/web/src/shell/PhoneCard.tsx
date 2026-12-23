@@ -105,6 +105,7 @@ export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: strin
         <div className="pc-t"><b title={t.name}>{session?.title && t.kind === 'agent' ? session.title : t.name}</b><small>{state}{facts.filter(Boolean).join(' · ')}</small></div>
         {close}
       </div>
+      {session?.task && t.kind === 'agent' && <div className="pc-line">{session.task}</div>}
       {line && <div className="pc-line">{line}</div>}
       {buttons.length > 0 && <div className="pc-acts">{buttons}</div>}
     </div>

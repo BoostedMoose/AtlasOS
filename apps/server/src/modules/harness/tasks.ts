@@ -53,7 +53,7 @@ export function buildReport(input: {
   mandate?: { id: string; branch: string; parked: { question: string }[]; endReason?: string };
 }): ReportFacts {
   const { session: s, items, projectRoot } = input;
-  const title = s.title || clip(input.task.split('\n')[0], 70);
+  const title = s.task || s.title || clip(input.task.split('\n')[0], 70);
   const files = new Set<string>();
   const commands: string[] = [];
   const refused: string[] = [];

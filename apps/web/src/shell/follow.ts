@@ -40,7 +40,7 @@ export function useFollow() {
     const offs = [
       onNewSession(async (s) => {
         if (!s.controllable || !isLive(s) || (await startedHere(s.id))) return;
-        show({ kind: 'run', id: s.id }, s.startedBy === 'core' ? 'Atlas started an agent' : 'Agent started', s.title || sessionName(s));
+        show({ kind: 'run', id: s.id }, s.startedBy === 'core' ? 'Atlas started an agent' : 'Agent started', [s.title || sessionName(s), s.task].filter(Boolean).join(': '));
       }),
       onNewChat((c) => {
         if (c.startedBy === 'core') show({ kind: 'chat', id: c.id }, 'Atlas started a chat', c.title);
