@@ -124,7 +124,7 @@ export function CoreAbilities() {
           );
         })}
       </div>
-      {allow['agent.dispatch'] === 'yes' && <Note level="warn">Atlas starts agents without asking. They then ask you for each step; an Autonomous Loop is only ever started by you.</Note>}
+      {allow['agent.dispatch'] === 'yes' && <Note level="warn">Atlas starts agents without asking. Whether they then ask you for each step or work as an Autonomous Loop is set under Rules → Autonomous Loop.</Note>}
     </Card>
   );
 }

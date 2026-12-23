@@ -153,6 +153,8 @@ export interface FreeOffer {
 export interface Policy {
   /** model: the one the run uses, also when it is the provider's default */
   freeHand?(input: { path: string; project?: string; provider: string; model?: string; session?: Session }): FreeOffer;
+  /** the owner's standing choice for the agents Atlas starts: an Autonomous Loop where one is possible, instead of a question for each step */
+  startsFree?(): boolean;
   decide(input: { session: Session; tool: ToolRequest; cwd: string; mandate?: Mandate }): PolicyDecision;
   zoneOf(path: string): Zone | 'outside';
   /** whether AtlasOS may write `.atlas/` in the project at this path (policy `projects.<p>.writeAtlas`); not implemented: yes */

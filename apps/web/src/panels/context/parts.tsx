@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import type { Json, Relation, Session, Thing } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
 import { attr, Btn, Dot, Empty, fire, fmtDur, go, Og, Sec, sessionName, toneOf, useNow } from '../../ui/index.tsx';
-import { openRun } from '../../ui/talk.ts';
+import { lastAsked, openRun } from '../../ui/talk.ts';
 
 export function Head({ cap, right }: { cap: string; right?: ReactNode }) {
   return (
@@ -85,7 +85,7 @@ export function SessionLine({ s, now, showProject = true }: { s: Session; now: n
       <Dot tone={s.state === 'waiting' ? 'warn' : s.state === 'failed' ? 'bad' : live ? 'ok' : 'idle'} />
       <span style={{ minWidth: 0 }}>
         <div className="n">{sessionName(s)}<small>{s.provider}{showProject && project ? ` · ${project.name}` : ''}{s.state === 'waiting' ? ' · waiting' : ''}{s.controllable ? '' : ' · view-only'}</small></div>
-        <div className="d">{s.state === 'waiting' ? <><span className="warn">waiting on you</span>{s.step ? ` · ${s.step}` : ''}</> : s.step ?? s.task ?? (sessionName(s) !== s.title ? s.title : '')}</div>
+        <div className="d">{s.state === 'waiting' ? <><span className="warn">waiting on you</span>{s.step ? ` · ${s.step}` : ''}</> : s.step ?? lastAsked(s) ?? (sessionName(s) !== s.title ? s.title : '')}</div>
       </span>
       <span className="e">{live ? fmtDur(now - s.startedAt) : s.state}</span>
     </button>

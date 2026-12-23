@@ -37,6 +37,8 @@
 .msg.act .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg.act .tx b { color: var(--tealT); font-weight: 600; margin-right: 6px; }
 .msg.act.report .tx { font-weight: 600; }
+.aftr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 2px 32px; font-size: 12px; color: var(--mu); }
+.phone .aftr .btn { min-height: 40px; }
 .msg.act button { font: 11px var(--mono); color: var(--tealT); }
 .msg.act button:hover { text-decoration: underline; }
 .typing { display: flex; align-items: center; gap: 6px; min-height: 22px; }

@@ -1,6 +1,6 @@
 // Atlas: the standing conversation and the command input that is always at hand. Owner messages, Atlas's streamed
 // answers (Markdown), and the actions Atlas took as compact rows. Enter sends; Stop while Atlas answers.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { CoreMessage, Json } from '@atlas/protocol';
 import { needsYou } from '@atlas/protocol';
 import { definePanel } from '../../panels.ts';
@@ -10,7 +10,7 @@ import { useHandoff } from '../../ui/bus.ts';
 import { Btn, call, Chevron, CoreMark, cx, FileIcon, fileKind, Icon, fire, fmtAgo, go, message, openPanel, useSlot } from '../../ui/index.tsx';
 import { Answer, Composer, CopyAction, JumpToEnd, ReasoningToggle, Typing, wasThinking } from '../../ui/messages.tsx';
 import { jumpToEnd, useStickToEnd } from '../../ui/scroll.ts';
-import { actionTarget, openConversation, useTalk } from '../../ui/talk.ts';
+import { actionTarget, isLive, openConversation, useTalk } from '../../ui/talk.ts';
 import { useCoreSetup } from './setup.ts';
 import { Attachments, DropZone } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
@@ -93,6 +93,35 @@ function ReportRow({ m }: { m: CoreMessage }) {
   );
 }
 
+/** Under Atlas's words about an agent that is done: is it still needed? */
+function AfterReport({ m }: { m: CoreMessage }) {
+  const { session, outcome } = m.report!;
+  const s = useAtlas((st) => st.sessions[session]);
+  if (!s || !s.controllable || s.mandate || isLive(s) || outcome === 'question') return null;
+  const set = (on: boolean) => fire('agent.close', { session, on });
+  if (s.closed) return <div className="aftr">{s.title} is closed. <button type="button" className="lnk" onClick={() => set(false)}>Open again</button></div>;
+  if ((s.kept ?? 0) >= m.ts) return <div className="aftr">{s.title} is kept for further work.</div>;
+  return (
+    <div className="aftr" role="group" aria-label={`Is ${s.title} still needed?`}>
+      <Btn sm onClick={() => set(true)} title="Done with it: it ends and stands under Closed. Nothing is deleted">Close {s.title}</Btn>
+      <Btn sm kind="ghost" onClick={() => set(false)} title="It keeps what it knows and can take the next task">Keep it</Btn>
+    </div>
+  );
+}
+
+/** The last report about each agent, by the message it stands under: Atlas's words, or the line itself while there are none. */
+function reportsUnder(core: CoreMessage[]): Map<string, CoreMessage> {
+  const at = new Map<string, { under: string; m: CoreMessage }>();
+  core.forEach((m, i) => {
+    if (!m.report) return;
+    const next = core.slice(i + 1).find((x) => !x.notice);
+    const words = next?.role === 'core' && !next.report ? next : undefined;
+    at.delete(m.report.session);
+    if (!words || words.done) at.set(m.report.session, { under: (words ?? m).id, m });
+  });
+  return new Map([...at.values()].map((x) => [x.under, x.m]));
+}
+
 const AVATAR = <svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="2" fill="currentColor" /></svg>;
 
 function Message({ m, think }: { m: CoreMessage; think: boolean }) {
@@ -109,11 +138,12 @@ function Message({ m, think }: { m: CoreMessage; think: boolean }) {
 function Thread({ waitingDots }: { waitingDots: boolean }) {
   const core = useAtlas((s) => s.core);
   const think = !!useCoreSetup().setup?.think;
+  const after = useMemo(() => reportsUnder(core), [core]);
   const { end, away, jump } = useStickToEnd(waitingDots ? core.length + 0.5 : core, true, 'core'); // 'core': the field below jumps here
   return (
     <div className="msgs" aria-live="polite">
       {!core.length && <div className="empty">Ask Atlas to start an app, dispatch an agent, or find out what needs you. It acts through the same buttons you have, and the map shows what it did.</div>}
-      {core.map((m) => <Message key={m.id} m={m} think={think} />)}
+      {core.map((m) => <Fragment key={m.id}><Message m={m} think={think} />{after.has(m.id) && !(waitingDots && m.report) && <AfterReport m={after.get(m.id)!} />}</Fragment>)}
       {waitingDots && (
         <div className="msg core"><span className="av">{AVATAR}</span><Typing label="Atlas is working" since={lastSaid(core)?.ts} thinking={think} /></div>
       )}

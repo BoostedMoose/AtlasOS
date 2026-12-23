@@ -20,7 +20,7 @@ import { MemoryStore } from './memory.ts';
 import type { Entry, Section } from './memory.ts';
 import { claudeMemories, codexMemories } from './native.ts';
 import { fold, isInside, norm } from './paths.ts';
-import { buildZones, DEFAULT_POLICY, evaluate, freeRulesFor, mayBeFree, normalizePolicy, zoneOfIn } from './policy.ts';
+import { buildZones, DEFAULT_POLICY, evaluate, freeRulesFor, mayBeFree, normalizePolicy, RULE_CODE, zoneOfIn } from './policy.ts';
 import type { Env, PolicyFile } from './policy.ts';
 import { installPointers, pointerStatus, pointerTargets, pointerText, removePointers } from './pointers.ts';
 import { classify, flavorFor } from './shell.ts';
@@ -140,6 +140,7 @@ function setup(ctx: ModuleContext) {
         join(realHome, '.claude', 'CLAUDE.md'), join(realHome, '.claude', 'settings.json'), join(realHome, '.claude', 'settings.local.json'),
         join(realHome, '.codex', 'AGENTS.md'), join(realHome, '.codex', 'config.toml'),
       ],
+      ruleCode: RULE_CODE.map((f) => join(ROOT, f)),
       // every agent is told to read these first, wherever it works
       openToRead: [HARNESS_DIR, join(ROOT, 'harness')].flatMap((d) => [join(d, 'charter.md'), join(d, 'skill')]),
       home: realHome,
@@ -239,6 +240,7 @@ function setup(ctx: ModuleContext) {
       return { decision: d.decision, reason: d.reason, ...(d.session !== undefined ? { session: d.session } : {}), ...(d.action ? { action: d.action } : {}) };
     },
     freeHand: ({ path, project: ref, provider, model, session }) => freeOffer((ref ? project(ref) : undefined) ?? { path: norm(path), name: basename(path) }, provider, model, session),
+    startsFree: () => policy.freeHand.byAtlas === 'free',
     zoneOf: (path) => zoneOfIn(env(), path),
     mandateOf: (session) => { const m = mandates.of(session); return m ? mandates.toPublic(m) : undefined; },
     park: (session, question) => mandates.park(session, question),

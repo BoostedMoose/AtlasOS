@@ -11,7 +11,7 @@
 // This is a static reading of text: it cannot see what a program does once it runs.
 import { basename, dirname, extname, join } from 'node:path';
 import type { FreeCommand } from '@atlas/protocol';
-import { isInside, resolveFrom } from './paths.ts';
+import { fold, isInside, resolveFrom } from './paths.ts';
 
 export type Flavor = 'posix' | 'powershell' | 'auto';
 export type Level = 'read' | 'work' | 'ask' | 'owner';
@@ -101,20 +101,173 @@ class Acc {
 
 // ───────────────────────── lexing ─────────────────────────
 
-interface Word { k: 'w'; v: string; dyn: boolean; quoted: boolean; subs: string[] }
+/** sets: the variable this word sets when it stands where an assignment can (S=x, S+=x, S[1]=x); whole: it is plainly S=…
+ *  vars: what the variables hold for the commands in `subs` */
+interface Word { k: 'w'; v: string; dyn: boolean; quoted: boolean; subs: string[]; sets?: string; whole?: boolean; vars?: Values }
+/** exact: the text arrives as it is written. In an unquoted here-document the shell fills in variables and runs `subs`. */
+interface Heredoc { k: 'heredoc'; body: string; exact: boolean; subs: string[]; vars?: Values }
 type Tok =
   | Word
   | { k: 'op'; v: string }
   | { k: 'redir'; v: string }
-  | { k: 'group'; text: string; kind: 'paren' | 'block' }
-  | { k: 'heredoc'; body: string };
+  | { k: 'group'; text: string; kind: 'paren' | 'block'; vars?: Values }
+  | Heredoc;
 
 /** placeholder for a value only known at run time */
 const DYN = '\u0000';
 
-interface LexCtx { home: string; cwd: string }
+type Values = ReadonlyMap<string, string>;
+interface LexCtx { home: string; cwd: string; vars?: Vars }
 
 class LexError extends Error {}
+
+const LOOP_MAX = 24;
+const OPENS = new Set(['if', 'while', 'until', 'for', 'select', 'case', '{']);
+const CLOSES = new Set(['fi', 'done', 'esac', '}']);
+const BETWEEN = new Set(['then', 'else', 'elif', 'do', '!', 'time']);
+/** run text or change names in a way that cannot be followed */
+const OPAQUE = new Set(['eval', 'source', '.', 'trap', 'alias', 'shopt']);
+/** set the variables named in their arguments */
+const SETTERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'declare', 'typeset', 'local', 'readonly', 'printf', 'let', 'select', 'wait']);
+
+/** f() { … }, not S=() */
+const definesFunction = (seg: Tok[]) => seg.some((t, i) => { const p = seg[i - 1]; return t.k === 'group' && !t.text.trim() && p?.k === 'w' && !p.sets; }) || (seg[0]?.k === 'w' && seg[0].v === 'function' && !seg[0].quoted);
+
+/**
+ * What the variables of a POSIX command line hold, as far as the line itself says so: S=.scratch/x set once, for certain
+ * and with a plain value, and the variable of a `for` over a written-out list. Everything else stays unknown, as before.
+ * A first reading (`survey`) finds what is set where; only then are values filled in, so that a second assignment further
+ * down counts too.
+ */
+class Vars {
+  private set = new Map<string, number>();
+  private off = false;
+  private now = new Map<string, string>();
+  private depth = 0;
+  private before = '';
+  /** set in this list of commands (up to ; or a line break); `maybe`: only if what stands before && succeeded */
+  private inList: string[] = [];
+  private maybe: string[] = [];
+  private loop?: { name: string; depth: number };
+  /** the longest list a `for` runs over: the line is read once per value */
+  rounds = 1;
+  private surveying = true;
+  private from: Values;
+  private pick: number;
+
+  constructor(from: Values = new Map(), pick = 0) { this.from = from; this.pick = pick; }
+
+  start() {
+    this.surveying = false;
+    if (!this.off) for (const [k, v] of this.from) if (!this.set.has(k)) this.now.set(k, v);
+    this.depth = 0;
+    this.before = '';
+  }
+
+  /** the line sets it somewhere, so it no longer holds what the environment gave it */
+  isSet(name: string) { return this.off || this.set.has(name); }
+
+  get(name: string, quoted: boolean): string | undefined {
+    const v = this.now.get(name);
+    // unquoted, a value with blanks becomes several words
+    return v && (quoted || !/\s/.test(v)) ? v : undefined;
+  }
+
+  values(): Values | undefined { return this.now.size ? new Map(this.now) : undefined; }
+
+  /** (( S = 1 )), $((S++)) */
+  arithmetic(text: string) {
+    if (this.surveying && /=|\+\+|--/.test(text)) for (const m of text.matchAll(/[A-Za-z_]\w*/g)) this.count(m[0], 2);
+  }
+
+  private count(name: string, by = 1) { this.set.set(name, (this.set.get(name) ?? 0) + by); }
+
+  /** One command has been read, up to `op`. */
+  command(seg: Tok[], op: string) {
+    if (!seg.length) { if (op !== '\n' || !/^(&&|\|\||\|)$/.test(this.before)) this.before = op; return; }
+    const words = seg.filter((t): t is Word => t.k === 'w');
+    let i = 0;
+    let opened = '';
+    let closed = false;
+    for (; i < words.length; i++) {
+      const w = words[i];
+      if (w.quoted || w.dyn) break;
+      if (OPENS.has(w.v)) { this.depth++; opened = w.v; if (w.v === 'for' || w.v === 'select' || w.v === 'case') { i++; break; } } else if (CLOSES.has(w.v)) { this.depth--; closed = true; } else if (!BETWEEN.has(w.v)) break;
+    }
+    const rest = words.slice(i);
+    if (this.surveying) this.survey(seg, rest, opened);
+    else if (!this.off) this.follow(seg, rest, opened, closed, op);
+    this.before = op;
+  }
+
+  private survey(seg: Tok[], rest: Word[], opened: string) {
+    if (opened === 'for' || opened === 'select') { if (rest[0]) this.count(rest[0].v, opened === 'for' ? 0 : 2); return; }
+    if (definesFunction(seg)) { this.off = true; return; } // its commands run later, and who knows how often
+    for (const w of seg) if (w.k === 'w' && w.sets) this.count(w.sets, w.whole ? 1 : 2);
+    let k = 0;
+    while (k < rest.length && (rest[k].sets || rest[k].v === 'builtin' || rest[k].v === 'command')) k++;
+    const head = rest[k];
+    if (!head) { if (rest.some((w) => w.sets === 'IFS')) this.off = true; return; } // `IFS= read x` sets it for that command only
+    if (OPAQUE.has(head.v)) { this.off = true; return; }
+    if (!SETTERS.has(head.v)) return;
+    for (const a of rest.slice(k + 1)) {
+      if (a.dyn && !a.sets) { if (head.v !== 'printf' && head.v !== 'wait') this.off = true; continue; }
+      const name = /^[A-Za-z_]\w*/.exec(a.v)?.[0];
+      if (name) this.count(name, 2);
+    }
+  }
+
+  private follow(seg: Tok[], rest: Word[], opened: string, closed: boolean, op: string) {
+    if (closed && this.loop && this.depth < this.loop.depth) { this.now.delete(this.loop.name); this.loop = undefined; }
+    if (opened === 'for') {
+      const name = rest[0]?.v ?? '';
+      const list = rest.slice(2);
+      const plain = rest[1]?.v === 'in' && list.length > 0 && list.length <= LOOP_MAX && list.every((w) => !w.dyn && !w.quoted && this.plain(w.v)) && !seg.some((t) => t.k !== 'w');
+      this.now.delete(name);
+      // one at a time: with two, every pair of values would have to be read
+      if (plain && !this.loop && this.set.get(name) === 0) {
+        this.now.set(name, list[this.pick % list.length].v);
+        this.loop = { name, depth: this.depth };
+        this.rounds = Math.max(this.rounds, list.length);
+      }
+    } else if (!opened && !closed && this.depth === 0 && (op === ';' || op === '\n' || op === '&&' || op === '') && this.before !== '||' && this.before !== '|') {
+      const sets = rest[0]?.v === 'export' ? rest.slice(1) : rest;
+      if (sets.length && sets.every((w) => w.sets) && !seg.some((t) => t.k !== 'w')) {
+        for (const w of sets) {
+          const v = w.v.slice(w.sets!.length + 1);
+          if (w.dyn || !w.whole || this.set.get(w.sets!) !== 1 || !this.plain(v)) continue;
+          this.now.set(w.sets!, v);
+          this.inList.push(w.sets!);
+          if (this.before === '&&') this.maybe.push(w.sets!);
+        }
+      }
+    }
+    if (op === '&&' || op === '|') return;
+    // behind the end of the list nobody knows whether the part after && ran; a list in the background sets nothing here
+    for (const n of op === '&' ? this.inList : this.maybe) this.now.delete(n);
+    this.maybe = [];
+    if (op !== '||') this.inList = [];
+  }
+
+  private plain(v: string) { return !!v && !/^~|[\n{}\u0000]/.test(v) && !OPAQUE.has(v) && !SETTERS.has(v); }
+}
+
+/** the commands an unquoted here-document runs while the shell fills it in */
+function heredocSubs(body: string): string[] {
+  const subs: string[] = [];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '\\') { i++; continue; }
+    if (body[i] === '$' && body[i + 1] === '(' && body[i + 2] !== '(') { const end = closeOf(body, i + 1, 'posix'); subs.push(body.slice(i + 2, end - 1)); i = end - 1; continue; }
+    if (body[i] === '`') {
+      let j = i + 1;
+      while (j < body.length && body[j] !== '`') j += body[j] === '\\' ? 2 : 1;
+      if (j >= body.length) throw new LexError('unclosed backquote');
+      subs.push(body.slice(i + 1, j).replace(/\\([`\\$])/g, '$1'));
+      i = j;
+    }
+  }
+  return subs;
+}
 
 /** Index just after the bracket that closes the one at `i`, respecting quotes. */
 function closeOf(src: string, i: number, flavor: 'posix' | 'powershell'): number {
@@ -172,34 +325,42 @@ const VAR_HOME = new Set(['home', 'userprofile']);
 
 function lexPosix(src: string, x: LexCtx): Tok[] {
   const toks: Tok[] = [];
-  const heredocs: { delim: string; strip: boolean }[] = [];
+  const { vars } = x;
+  const heredocs: { delim: string; strip: boolean; to: Heredoc }[] = [];
+  let first = 0; // of the command being read
+  const op = (v: string) => { vars?.command(toks.slice(first), v); toks.push({ k: 'op', v }); first = toks.length; };
+  /** commands inside a word see what the variables hold here */
+  const sees = <T extends Word | Heredoc>(w: T): T => { const v = w.subs.length ? vars?.values() : undefined; if (v) w.vars = v; return w; };
   let i = 0;
   const wordStop = (c: string) => /[\s;&|()<>]/.test(c);
 
-  const variable = (w: Word, name: string) => {
+  const variable = (w: Word, name: string, quoted: boolean) => {
     const n = name.toLowerCase();
-    if (VAR_HOME.has(n)) w.v += x.home;
+    const known = vars?.get(name, quoted);
+    if (known !== undefined) w.v += known;
+    else if (vars?.isSet(name)) { w.v += DYN; w.dyn = true; }
+    else if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
     else { w.v += DYN; w.dyn = true; }
   };
 
-  const dollar = (w: Word) => {
+  const dollar = (w: Word, quoted: boolean) => {
     // at src[i] === '$'
     const nx = src[i + 1];
-    if (src.startsWith('$((', i)) { const end = closeOf(src, i + 1, 'posix'); w.v += DYN; w.dyn = true; i = end; return; }
+    if (src.startsWith('$((', i)) { const end = closeOf(src, i + 1, 'posix'); vars?.arithmetic(src.slice(i, end)); w.v += DYN; w.dyn = true; i = end; return; }
     if (nx === '(') { const end = closeOf(src, i + 1, 'posix'); w.subs.push(src.slice(i + 2, end - 1)); w.v += DYN; w.dyn = true; i = end; return; }
     if (nx === '{') {
       const end = src.indexOf('}', i);
       if (end < 0) throw new LexError('unclosed ${');
       const inner = src.slice(i + 2, end);
       const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(inner)?.[0] ?? '';
-      if (name && name === inner) variable(w, name);
+      if (name && name === inner) variable(w, name, quoted);
       else { w.v += DYN; w.dyn = true; }
       i = end + 1;
       return;
     }
     const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i + 1));
-    if (m) { variable(w, m[0]); i += 1 + m[0].length; return; }
+    if (m) { variable(w, m[0], quoted); i += 1 + m[0].length; return; }
     if (nx && /[@*#?$!0-9-]/.test(nx)) { w.v += DYN; w.dyn = true; i += 2; return; }
     w.v += '$';
     i++;
@@ -220,6 +381,8 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
 
   const readWord = (): Word => {
     const w: Word = { k: 'w', v: '', dyn: false, quoted: false, subs: [] };
+    const sets = /^([A-Za-z_]\w*)(\[[^\]\s]*\])?(\+?)=/.exec(src.slice(i, i + 200));
+    if (sets) { w.sets = sets[1]; w.whole = !sets[2] && !sets[3]; }
     if (src[i] === '~' && (i + 1 >= src.length || /[\/\s;&|)]/.test(src[i + 1]))) { w.v += x.home; i++; }
     while (i < src.length && !wordStop(src[i])) {
       const c = src[i];
@@ -246,17 +409,17 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
         i++;
         while (i < src.length && src[i] !== '"') {
           const d = src[i];
-          if (d === '\\' && /[$`"\\\n]/.test(src[i + 1] ?? '')) { if (src[i + 1] !== '\n') w.v += src[i + 1]; i += 2; } else if (d === '$') dollar(w);
+          if (d === '\\' && /[$`"\\\n]/.test(src[i + 1] ?? '')) { if (src[i + 1] !== '\n') w.v += src[i + 1]; i += 2; } else if (d === '$') dollar(w, true);
           else if (d === '`') backtick(w);
           else { w.v += d; i++; }
         }
         if (i >= src.length) throw new LexError('unclosed quote');
         i++;
-      } else if (c === '$') dollar(w);
+      } else if (c === '$') dollar(w, false);
       else if (c === '`') backtick(w);
       else { w.v += c; i++; }
     }
-    return w;
+    return sees(w);
   };
 
   while (i < src.length) {
@@ -276,9 +439,10 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
           lines.push(line);
         }
         if (!found) throw new LexError('unfinished here-document');
-        toks.push({ k: 'heredoc', body: lines.join('\n') });
+        h.to.body = lines.join('\n');
+        if (!h.to.exact) { h.to.exact = !/[$`\\]/.test(h.to.body); h.to.subs = heredocSubs(h.to.body); }
       }
-      toks.push({ k: 'op', v: '\n' });
+      op('\n');
       continue;
     }
     if (/\s/.test(c)) { i++; continue; }
@@ -286,16 +450,17 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     if (c === '#') { const nl = src.indexOf('\n', i); i = nl < 0 ? src.length : nl; continue; }
     if (src.startsWith('<(', i) || src.startsWith('>(', i)) {
       const end = closeOf(src, i + 1, 'posix');
-      toks.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [src.slice(i + 2, end - 1)] });
+      toks.push(sees({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [src.slice(i + 2, end - 1)] }));
       i = end;
       continue;
     }
-    const op = /^(&&|\|\||\|&|;;|;|\||&(?![>]))/.exec(src.slice(i, i + 2));
-    if (op) { toks.push({ k: 'op', v: op[1] === '|&' ? '|' : op[1] }); i += op[1].length; continue; }
+    const sep = /^(&&|\|\||\|&|;;|;|\||&(?![>]))/.exec(src.slice(i, i + 2));
+    if (sep) { op(sep[1] === '|&' ? '|' : sep[1]); i += sep[1].length; continue; }
     if (c === '(') {
-      if (src[i + 1] === '(') { const end = closeOf(src, i, 'posix'); toks.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] }); i = end; continue; }
+      if (src[i + 1] === '(') { const end = closeOf(src, i, 'posix'); vars?.arithmetic(src.slice(i, end)); toks.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] }); i = end; continue; }
       const end = closeOf(src, i, 'posix');
-      toks.push({ k: 'group', text: src.slice(i + 1, end - 1), kind: 'paren' });
+      const values = vars?.values();
+      toks.push({ k: 'group', text: src.slice(i + 1, end - 1), kind: 'paren', ...(values ? { vars: values } : {}) });
       i = end;
       continue;
     }
@@ -306,9 +471,14 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
       const opv = rd[2];
       if (opv === '<<' || opv === '<<-') {
         while (src[i] === ' ' || src[i] === '\t') i++;
+        const from = i;
         const d = readWord();
-        heredocs.push({ delim: d.v, strip: opv === '<<-' });
-        toks.push({ k: 'redir', v: '<<' });
+        // the text follows after the line break; it belongs to the command that asked for it, not to the last one on the line
+        const to: Heredoc = { k: 'heredoc', body: '', exact: /['"\\]/.test(src.slice(from, i)), subs: [] };
+        const values = vars?.values();
+        if (values) to.vars = values;
+        heredocs.push({ delim: d.v, strip: opv === '<<-', to });
+        toks.push({ k: 'redir', v: '<<' }, to);
         continue;
       }
       toks.push({ k: 'redir', v: opv });
@@ -317,6 +487,7 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     toks.push(readWord());
   }
   if (heredocs.length) throw new LexError('unfinished here-document');
+  vars?.command(toks.slice(first), '');
   return toks;
 }
 
@@ -530,6 +701,9 @@ const DELETE_TEXT: [RegExp, string][] = [
 /** inline program code that can reach files, processes or the network */
 const CODE_RISK = /\b(open\s*\(|os\.|shutil|subprocess|pathlib|Path\s*\(|\.write|remove|unlink|rmdir|rmtree|rename|system\s*\(|popen|exec|eval|compile|__import__|getattr|importlib|socket|urllib|requests|https?\b|fetch\s*\(|child_process|require\s*\(|\bfs\b|process\.|Deno\.|Bun\.|spawn|writeFile|appendFile|mkdir|chmod|import\s*\(|File\.|IO\.|Net\.)/i;
 
+/** variables whose value other programs run, or load code from */
+const STARTS_PROGRAMS = /^(PATH|IFS|ENV|SHELL|BROWSER|PS4|PROMPT_COMMAND|BASH_.*|LD_.*|DYLD_.*|GIT_.*|SSH_.*|NODE_.*|PYTHON.*|PERL.*|RUBY.*|JAVA_.*|npm_.*|.*(PAGER|EDITOR|VISUAL|ASKPASS|LESSOPEN|_CMD|_COMMAND|_OPTS|_OPTIONS))$/i;
+
 const NULL_DEVICES = new Set(['/dev/null', '$null', 'nul', 'nul:', '/dev/stdout', '/dev/stderr']);
 
 // ───────────────────────── analysis ─────────────────────────
@@ -541,55 +715,75 @@ interface Run {
   flavor: 'posix' | 'powershell';
   /** current folder of this command line, after `cd`; null once it cannot be known */
   cwd: string | null;
+  wrote: Wrote;
 }
+
+/** Files this very command line writes before it runs them: every text they can hold by then. `unsure`: something else changed them. */
+interface Wrote { files: Map<string, { texts: string[]; unsure: boolean }>; /** the line defines functions, so the order of its commands is not the written one */ functions: boolean }
 
 const show = (words: Word[], max = 80) => {
   const s = words.map((w) => (w.dyn ? w.v.replace(/\u0000/g, '…') : /\s/.test(w.v) ? `"${w.v}"` : w.v)).join(' ');
   return '`' + (s.length > max ? s.slice(0, max - 1) + '…' : s) + '`';
 };
 
-function child(run: Run, text: string, flavor: Flavor, cwd: string | null, script = false): Acc {
+/** `vars`: for a subshell or a substitution, which know the variables of the line; a new shell or a script does not. */
+function child(run: Run, text: string, flavor: Flavor, cwd: string | null, script = false, vars?: Values): Acc {
   if (run.depth >= MAX_DEPTH) {
     const a = new Acc();
     a.raise('ask', 'nests commands deeper than AtlasOS follows', true);
     return a;
   }
-  const a = analyze(text, { ...run.o, cwd: cwd ?? run.o.cwd }, flavor, run.depth + 1, cwd === null);
+  const a = analyze(text, { ...run.o, cwd: cwd ?? run.o.cwd }, flavor, run.depth + 1, cwd === null, run.wrote, vars);
   if (script) a.softenUnknown();
   return a;
 }
 
-function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cwdUnknown = false): Acc {
+function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cwdUnknown = false, wrote: Wrote = { files: new Map(), functions: false }, vars?: Values): Acc {
   if (flavor === 'auto') {
     // a shell that cannot even parse the text will not run it: then only the other reading counts
-    const a = analyze(src, o, 'posix', depth, cwdUnknown);
-    const b = analyze(src, o, 'powershell', depth, cwdUnknown);
+    const a = analyze(src, o, 'posix', depth, cwdUnknown, wrote);
+    const b = analyze(src, o, 'powershell', depth, cwdUnknown, wrote);
     if (a.unreadable && !b.unreadable) return b;
     if (b.unreadable && !a.unreadable) return a;
     a.merge(b);
     return a;
   }
   const acc = new Acc();
-  let toks: Tok[];
+  const at = { home: o.home, cwd: o.cwd };
+  /** the line with the variables it sets filled in; a `for` over a written-out list is read once per value */
+  const reading = (pick: number) => {
+    const v = new Vars(vars, pick);
+    lexPosix(src, { ...at, vars: v });
+    v.start();
+    return { toks: lexPosix(src, { ...at, vars: v }), rounds: v.rounds };
+  };
+  let readings: Tok[][];
   try {
-    toks = flavor === 'posix' ? lexPosix(src, { home: o.home, cwd: o.cwd }) : lexPowerShell(src, { home: o.home, cwd: o.cwd });
+    if (flavor === 'posix') {
+      const { toks, rounds } = reading(0);
+      readings = [toks];
+      for (let pick = 1; pick < rounds; pick++) readings.push(reading(pick).toks);
+    } else readings = [lexPowerShell(src, at)];
   } catch (e) {
     acc.raise('ask', `cannot be read as a ${flavor === 'posix' ? 'POSIX shell' : 'PowerShell'} command (${(e as Error).message})`, true);
     acc.unreadable = true;
     return acc;
   }
-  const run: Run = { o, acc, depth, flavor, cwd: cwdUnknown ? null : o.cwd };
-  let seg: Tok[] = [];
-  const flush = () => { if (seg.length) segment(run, seg); seg = []; };
-  for (const t of toks) {
-    if (t.k === 'op') {
-      if (t.v === '&' && flavor === 'powershell' && seg.length === 0) { seg.push(t); continue; }
-      flush();
-      continue;
+  for (const toks of readings) {
+    const run: Run = { o, acc, depth, flavor, cwd: cwdUnknown ? null : o.cwd, wrote };
+    let seg: Tok[] = [];
+    let piped: string[] | undefined;
+    const flush = (op = '') => { if (seg.length) { const out = segment(run, seg, piped); piped = op === '|' ? out : undefined; } seg = []; };
+    for (const t of toks) {
+      if (t.k === 'op') {
+        if (t.v === '&' && flavor === 'powershell' && seg.length === 0) { seg.push(t); continue; }
+        flush(t.v);
+        continue;
+      }
+      seg.push(t);
     }
-    seg.push(t);
+    flush();
   }
-  flush();
   return acc;
 }
 
@@ -601,6 +795,7 @@ function resolvePath(run: Run, w: Word): string | null {
     const head = v.slice(0, g);
     // a value that starts with a run-time part may be anywhere
     if (head === '' && v[g] === DYN) return '';
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(v.slice(g))) return ''; // back out of a folder nobody can name
     if (head === '' || head === '.') return run.cwd ?? '';
     v = /[\\/]$/.test(head) ? head : dirname(head);
   }
@@ -616,6 +811,7 @@ function addPaths(run: Run, words: Word[], into: 'reads' | 'writes'): boolean {
     for (const part of parts) {
       const p = resolvePath(run, part);
       if (p === null) continue;
+      if (into === 'writes') for (const [f, known] of run.wrote.files) if (!p || isInside(p, f)) known.unsure = true;
       if (p === '') { ok = false; continue; }
       run.acc[into].add(p);
     }
@@ -667,18 +863,43 @@ function args(words: Word[], valued: string[] = []): Args {
   return { all: words, pos, has, value };
 }
 
-function segment(run: Run, seg: Tok[]) {
+/** Every text a file can hold when this command line gets to it; undefined when that cannot be known. */
+function textsOf(run: Run, path: string): string[] | undefined {
+  const own = run.wrote.files.get(fold(path));
+  const disk = run.o.readFile?.(path);
+  if (!own) return disk === undefined ? undefined : [disk];
+  if (own.unsure || run.wrote.functions) return undefined;
+  // what was there before counts as well: the writing may stand behind a condition
+  return disk === undefined ? own.texts : [...own.texts, disk];
+}
+/** the same where only one text can be read */
+const textOf = (run: Run, path: string) => { const t = textsOf(run, path); return t?.length === 1 ? t[0] : undefined; };
+
+/** `cat > file <<E`: the text the file gets. `cat <<E | …`: the text the next command reads. */
+function catText(seg: Tok[]): { to?: Word; text: string } | undefined {
+  const words = seg.filter((t, i): t is Word => t.k === 'w' && !(seg[i - 1]?.k === 'redir' && (seg[i - 1] as { v: string }).v !== '<<'));
+  const docs = seg.filter((t): t is Heredoc => t.k === 'heredoc');
+  const out = seg.flatMap((t, i) => (t.k === 'redir' && t.v !== '<<' ? [{ v: t.v, to: seg[i + 1] }] : []));
+  if (words.length !== 1 || words[0].v !== 'cat' || docs.length !== 1 || !docs[0].exact || out.length > 1 || seg.some((t) => t.k === 'group')) return undefined;
+  if (!out.length) return { text: docs[0].body };
+  return /^(>|>\||>>)$/.test(out[0].v) && out[0].to?.k === 'w' && !out[0].to.dyn ? { to: out[0].to, text: docs[0].body } : undefined;
+}
+
+/** Returns what the next command of a pipe reads, where that is a text of the line itself. */
+function segment(run: Run, seg: Tok[], piped?: string[]): string[] | undefined {
   const { acc } = run;
   const words: Word[] = [];
   const heredocs: string[] = [];
+  const cat = run.flavor === 'posix' ? catText(seg) : undefined;
+  if (run.flavor === 'posix' && definesFunction(seg)) run.wrote.functions = true;
   let callOp = false;
   for (let i = 0; i < seg.length; i++) {
     const t = seg[i];
     if (t.k === 'op') { callOp = true; continue; }
-    if (t.k === 'heredoc') { heredocs.push(t.body); continue; }
+    if (t.k === 'heredoc') { heredocs.push(t.body); for (const s of t.subs) acc.merge(child(run, s, run.flavor, run.cwd, false, t.vars)); continue; }
     if (t.k === 'group') {
       // a group runs its own commands; a subshell does not move the caller's folder
-      acc.merge(child(run, t.text, run.flavor, run.cwd));
+      acc.merge(child(run, t.text, run.flavor, run.cwd, false, t.vars));
       if (words.length === 0 && run.flavor === 'powershell' && t.kind === 'paren') words.push({ k: 'w', v: DYN, dyn: true, quoted: false, subs: [] });
       continue;
     }
@@ -688,21 +909,32 @@ function segment(run: Run, seg: Tok[]) {
       if (t.v === '>&' || t.v === '<&') { if (target?.k === 'w' && /^(\d+|-)$/.test(target.v)) i++; else if (target?.k === 'w') { i++; redirect(run, target, '>'); } continue; }
       if (target?.k !== 'w') { acc.raise('ask', 'has a redirection AtlasOS cannot follow', true); continue; }
       i++;
-      for (const s of target.subs) acc.merge(child(run, s, run.flavor, run.cwd));
-      redirect(run, target, t.v);
+      for (const s of target.subs) acc.merge(child(run, s, run.flavor, run.cwd, false, target.vars));
+      redirect(run, target, t.v, cat?.to === target ? cat.text : undefined);
       continue;
     }
-    for (const s of t.subs) acc.merge(child(run, s, run.flavor, run.cwd));
+    for (const s of t.subs) acc.merge(child(run, s, run.flavor, run.cwd, false, t.vars));
     words.push(t);
   }
-  if (words.length) command(run, words, heredocs, callOp);
+  if (words.length) command(run, words, heredocs.length ? heredocs : piped ?? [], callOp);
+  return cat && !cat.to ? [cat.text] : undefined;
 }
 
-function redirect(run: Run, target: Word, op: string) {
+/** `text`: what is written, where the line says so itself */
+function redirect(run: Run, target: Word, op: string, text?: string) {
   const reading = op === '<' || op === '<>' || op === '<<<';
   if (op === '<<<') return;
   if (target.dyn && !target.v.replace(/\u0000/g, '')) { run.acc.raise('ask', `${reading ? 'reads' : 'writes'} through a redirection to a path only known at run time`, true); return; }
-  if (!addPaths(run, [target], reading ? 'reads' : 'writes')) run.acc.raise('ask', `writes through a redirection to a path AtlasOS cannot work out`, true);
+  const path = reading ? null : resolvePath(run, target);
+  const own = path ? run.wrote.files.get(fold(path)) : undefined;
+  const before = own && !own.unsure ? [...own.texts] : undefined;
+  const placed = addPaths(run, [target], reading ? 'reads' : 'writes');
+  if (path) {
+    const add = op === '>>';
+    const sure = text !== undefined && (add ? !!before : !own || !!before);
+    run.wrote.files.set(fold(path), { texts: sure ? [...(before ?? []), ...(add ? before!.map((t) => `${t}\n${text}`) : [text!])] : [], unsure: !sure });
+  }
+  if (!placed) run.acc.raise('ask', `writes through a redirection to a path AtlasOS cannot work out`, true);
   else if (!reading && !NULL_DEVICES.has(target.v.toLowerCase())) run.acc.raise('work', `writes ${target.v} through a redirection`, false, 'edit');
 }
 
@@ -763,14 +995,15 @@ function command(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
 function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boolean) {
   const { acc } = run;
   let words = input;
-  // leading assignments: FOO=1 cmd
-  if (run.flavor === 'posix') {
-    while (words.length && !words[0].quoted && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v)) words = words.slice(1);
-  }
-  // reserved words
+  // reserved words, and leading assignments: FOO=1 cmd
   const reserved = run.flavor === 'posix' ? RESERVED_POSIX : RESERVED_PS;
-  while (words.length && !words[0].quoted && reserved.has(words[0].v.toLowerCase())) words = words.slice(1);
+  for (;;) {
+    if (words.length && !words[0].quoted && (reserved.has(words[0].v.toLowerCase()) || (run.flavor === 'posix' && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v)))) words = words.slice(1);
+    else break;
+  }
   if (!words.length) return;
+  // S="a b" on its own; one that names a program others start (GIT_PAGER="…") stays a question
+  if (words.every((w) => w.sets && !STARTS_PROGRAMS.test(w.sets))) return;
   const head = words[0];
   if (!head.quoted && RESERVED_HEADER.has(head.v.toLowerCase()) && run.flavor === 'posix') return;
   // posix function definition: name() { … } – the body is read as commands anyway
@@ -943,9 +1176,14 @@ function script(run: Run, file: Word, rest: Word[]) {
   const path = resolvePath(run, file);
   if (!path) { acc.raise('ask', `${line} runs a script AtlasOS cannot locate`, true); return; }
   acc.reads.add(path);
+  const texts = textsOf(run, path);
+  if (!texts) { acc.raise('ask', `${line} runs ${basename(path)}, which AtlasOS cannot read`, true); return; }
+  for (const text of texts) scriptText(run, path, text, line);
+}
+
+function scriptText(run: Run, path: string, text: string, line: string) {
+  const { acc } = run;
   const ext = extname(path).toLowerCase();
-  const text = run.o.readFile?.(path);
-  if (text === undefined) { acc.raise('ask', `${line} runs ${basename(path)}, which AtlasOS cannot read`, true); return; }
   if (['.py', '.js', '.mjs', '.cjs', '.ts', '.mts', '.rb', '.pl'].includes(ext)) { programFile(run, path, text, line); return; }
   if (ext === '.bat' || ext === '.cmd') { textScan(run, text, `${basename(path)}`, line); return; }
   const flavor: Flavor = ext === '.ps1' || ext === '.psm1' ? 'powershell' : 'posix';
@@ -996,10 +1234,11 @@ function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], l
     if (sub === 'test' || sub === 'check' || sub === 'lint' || sub === 'fmt' || sub === 'bench' || sub === 'compile') { acc.raise('work', `${line} builds, tests or checks the project`); return; }
     if (sub === 'install' && a.has('-g', '--global')) { acc.raise('owner', `${line} installs system-wide`, false, 'install'); return; }
     if (sub === 'eval') { const c = a.pos[1]; if (!c || c.dyn) acc.raise('ask', `${line} runs code built at run time`, true); else inlineCode(run, c.v, line); return; }
-    if (sub === 'run' || sub === 'task') { const f = a.pos[1]; if (f) { const p = resolvePath(run, f); const t = p ? run.o.readFile?.(p) : undefined; if (t !== undefined && p) programFile(run, p, t, line); else acc.raise('work', `${line} runs a program; AtlasOS cannot see everything a program does`); } return; }
+    if (sub === 'run' || sub === 'task') { const f = a.pos[1]; if (f) { const p = resolvePath(run, f); const t = p ? textsOf(run, p) : undefined; if (t && p) for (const x of t) programFile(run, p, x, line); else acc.raise('work', `${line} runs a program; AtlasOS cannot see everything a program does`); } return; }
   }
   const file = a.pos[0];
-  if (!file) {
+  // `-` is no file: the code comes from the input
+  if (!file || (file.v === '-' && !file.quoted)) {
     if (heredocs.length) { inlineCode(run, heredocs.join('\n'), line); return; }
     acc.raise('ask', `${line} starts an interactive interpreter or reads code from input`, true);
     return;
@@ -1007,9 +1246,9 @@ function interpreter(run: Run, name: string, rest: Word[], heredocs: string[], l
   if (file.dyn) { acc.raise('ask', `${line} runs a program whose path is only known at run time`, true); return; }
   const p = resolvePath(run, file);
   if (p) acc.reads.add(p);
-  const text = p ? run.o.readFile?.(p) : undefined;
-  if (text === undefined || !p) { acc.raise('ask', `${line} runs ${file.v}, which AtlasOS cannot read`, true); return; }
-  programFile(run, p, text, line);
+  const texts = p ? textsOf(run, p) : undefined;
+  if (!texts || !p) { acc.raise('ask', `${line} runs ${file.v}, which AtlasOS cannot read`, true); return; }
+  for (const text of texts) programFile(run, p, text, line);
 }
 
 function pip(run: Run, rest: Word[], line: string) {
@@ -1064,7 +1303,7 @@ function packageScript(run: Run, script: string, line: string, manager: string, 
   const { acc } = run;
   if (/^(publish|release|deploy|ship|push|upload)/.test(script)) { acc.raise('owner', `${line} runs the "${script}" script, which by its name publishes`, false, 'publish'); }
   const pkgPath = dir ? join(dir, 'package.json') : '';
-  const raw = dir ? run.o.readFile?.(pkgPath) : undefined;
+  const raw = dir ? textOf(run, pkgPath) : undefined;
   let scripts: Record<string, string> | undefined;
   try { scripts = raw ? (JSON.parse(raw) as { scripts?: Record<string, string> }).scripts : undefined; } catch { scripts = undefined; }
   if (!scripts) {
@@ -1416,8 +1655,8 @@ function make(c: Call) {
   if (targets.some((t) => /^(install|uninstall|deploy|publish|release|push|upload)$/.test(t))) return run.acc.raise('owner', `${c.line} runs a target that by its name installs or publishes`);
   const file = c.a.value('-f', '--file', '--makefile')?.v;
   const dir = run.cwd;
-  const path = dir ? (file ? resolveFrom(dir, file) : ['GNUmakefile', 'makefile', 'Makefile'].map((n) => join(dir, n)).find((p) => run.o.readFile?.(p) !== undefined)) : undefined;
-  const text = path ? run.o.readFile?.(path) : undefined;
+  const path = dir ? (file ? resolveFrom(dir, file) : ['GNUmakefile', 'makefile', 'Makefile'].map((n) => join(dir, n)).find((p) => run.wrote.files.has(fold(p)) || run.o.readFile?.(p) !== undefined)) : undefined;
+  const text = path ? textOf(run, path) : undefined;
   if (text === undefined) return run.acc.raise('work', `${c.line} builds the project (no Makefile to read)`);
   textScan(run, text, 'the Makefile', c.line);
 }

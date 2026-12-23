@@ -48,6 +48,8 @@ export interface FreeHandPolicy {
   providers: Record<string, boolean | string[]>;
   /** AtlasOS's own checkout: work in a copy that comes back as a proposal, or right in the running folder */
   self: 'copy' | 'folder';
+  /** agents Atlas starts: they ask for each step, or they work as an Autonomous Loop where one is possible */
+  byAtlas: 'steps' | 'free';
   rules: Record<string, FreeLevel>;
   commands: FreeCommand[];
 }
@@ -63,7 +65,7 @@ export const DEFAULT_POLICY: PolicyFile = {
   },
   tools: { allow: ['TodoWrite', 'TodoRead', 'Task', 'Agent', 'ExitPlanMode', 'EnterPlanMode', 'update_plan', 'AskUserQuestion'], deny: ['memory'] },
   mandate: { maxMinutes: 480 },
-  freeHand: { providers: { claude: true, codex: true, local: false }, self: 'copy', rules: {}, commands: [] },
+  freeHand: { providers: { claude: true, codex: true, local: false }, self: 'copy', byAtlas: 'steps', rules: {}, commands: [] },
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -146,6 +148,8 @@ export function normalizePolicy(raw: unknown): { policy: PolicyFile; problems: s
     Object.assign(p.freeHand, freeRules(f, 'freeHand', problems));
     if (f.self === 'copy' || f.self === 'folder') p.freeHand.self = f.self;
     else if (f.self !== undefined) problems.push('freeHand.self must be "copy" or "folder".');
+    if (f.byAtlas === 'steps' || f.byAtlas === 'free') p.freeHand.byAtlas = f.byAtlas;
+    else if (f.byAtlas !== undefined) problems.push('freeHand.byAtlas must be "steps" or "free".');
     if (isObj(f.providers)) {
       for (const [id, v] of Object.entries(f.providers)) {
         if (typeof v === 'boolean' || (Array.isArray(v) && v.every((x) => typeof x === 'string'))) p.freeHand.providers[id] = v as boolean | string[];
@@ -211,11 +215,26 @@ export function namedInTask(task: string, source: ZoneSource): boolean {
 
 // ───────────────────────── decisions ─────────────────────────
 
+/** AtlasOS's own code that decides what an agent may do, and every place an agent's step passes on its way there. In the
+ *  installation that is running, only the owner lets an agent change it: no loop, no "for this session", no mandate. */
+export const RULE_CODE = [
+  'apps/server/src/modules/harness',
+  'apps/server/src/modules/agents/index.ts',
+  'apps/server/src/modules/claude/provider.ts',
+  'apps/server/src/modules/codex/index.ts',
+  'apps/server/src/modules/localagent/agent.ts',
+  'apps/server/src/modules/localagent/tools.ts',
+  'apps/server/src/kernel/actions.ts',
+  'packages/protocol/src/free.ts',
+];
+
 export interface Env {
   policy: PolicyFile;
   zones: ZoneSource[];
   /** files and folders only the owner changes: harness, memory, settings, user-level instruction files */
   protectedPaths: string[];
+  /** the code that checks the rules (RULE_CODE), in the running installation */
+  ruleCode?: string[];
   /** files and folders with the rules themselves: every run may read them */
   openToRead?: string[];
   home: string;
@@ -257,7 +276,14 @@ const RANK = { allow: 0, liftable: 1, ask: 2, deny: 3 } as const;
 type Step = { d: 'allow' | 'liftable' | 'ask' | 'deny'; why: string; session?: boolean; action?: string };
 
 /** tools that only organise the agent's own work: finding tools, watching and ending what it started itself */
-const OWN_TOOLS = new Set(['toolsearch', 'taskstop', 'taskoutput', 'bashoutput', 'killshell', 'killbash', 'taskcreate', 'taskupdate', 'tasklist', 'taskget']);
+const OWN_TOOLS = new Set(['toolsearch', 'taskstop', 'taskoutput', 'bashoutput', 'killshell', 'killbash', 'taskcreate', 'taskupdate', 'tasklist', 'taskget', 'listagents']);
+
+/** SendMessage also reaches other sessions on this computer; only a subagent of the run itself has an id like this. */
+function toOwnHelper(tool: ToolRequest): boolean {
+  if (tool.name.toLowerCase() !== 'sendmessage' || !isObj(tool.input)) return false;
+  const { to, recipient } = tool.input as Record<string, unknown>;
+  return typeof to === 'string' && /^a[0-9a-f]{16}$/.test(to) && (recipient === undefined || recipient === to);
+}
 
 function worst(steps: Step[]): Step {
   return steps.reduce((a, b) => (RANK[b.d] > RANK[a.d] ? b : a), { d: 'allow', why: '' } as Step);
@@ -302,6 +328,7 @@ export function evaluate(env: Env, input: DecideInput): Decision {
     const p = realLoose(raw);
     const prot = protectedPaths.find((x) => within(x, p));
     if (prot) return { d: 'ask', why: `changes ${p}: the harness, Atlas memory, settings and git hooks or configuration are always the owner's decision` };
+    if (env.ruleCode?.some((x) => within(x, p))) return { d: 'ask', why: `changes ${short(p, workRoot)}: this code checks what agents may do, so a change to it is always the owner's decision` };
     if (/[\\/]\.git([\\/]|$)/.test(p) && inOwn(p)) return { d: 'ask', why: `changes git's internal folder (${short(p, workRoot)})` };
     if (inMandate && within(projectRoot, p) && !within(workRoot, p)) {
       return { d: 'ask', why: `writes to the owner's checkout (${short(p, projectRoot)}); this mandate works in ${workRoot}` };
@@ -343,13 +370,18 @@ export function evaluate(env: Env, input: DecideInput): Decision {
       else if (v.level === 'work') steps.push(P.defaults.workCommands === 'allow' ? { d: 'allow', why: '' } : { d: 'liftable', why });
       else if (P.defaults.readOnlyCommands !== 'allow') steps.push({ d: 'liftable', why: 'runs a command (read-only commands are set to ask)' });
       for (const w of v.writes) { const s = writeStep(w); steps.push(s.d === 'liftable' && v.level !== 'read' ? { d: 'allow', why: '' } : s); }
+      // deleting or moving a folder takes along what lies in it
+      if (free && v.needs.some((n) => n.action === 'delete' || n.action === 'move')) for (const w of v.writes) {
+        const p = realLoose(w);
+        if (!within(p, workRoot) && [...env.protectedPaths, ...(env.ruleCode ?? [])].some((x) => within(p, x) && !within(x, p))) steps.push({ d: 'ask', why: `deletes or moves in ${short(p, workRoot)}, where rules or the code that checks them lie: always the owner's decision` });
+      }
       for (const r of v.reads) steps.push(readStep(r));
       if (free ? v.openNetwork : v.network && P.defaults.network !== 'allow') steps.push({ d: 'liftable', why: 'uses the network', action: 'network' });
     }
   } else if (tool.kind === 'network') {
     steps.push(P.defaults.network === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'liftable', why: `${toolName} reaches the internet`, action: 'network' });
-  } else if (!(free && OWN_TOOLS.has(toolName.toLowerCase()))) {
-    steps.push({ d: 'ask', why: `AtlasOS does not know what the tool "${toolName}" does`, action: 'tools' });
+  } else if (!(free && (OWN_TOOLS.has(toolName.toLowerCase()) || toOwnHelper(tool)))) {
+    steps.push({ d: 'ask', why: toolName.toLowerCase() === 'sendmessage' ? 'writes to a session that is not known to be a helper of this run' : `AtlasOS does not know what the tool "${toolName}" does`, action: 'tools' });
   }
 
   if (free) return withFreeHand(steps, free.rules);

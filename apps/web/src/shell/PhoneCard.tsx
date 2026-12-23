@@ -9,7 +9,7 @@ import { api, useAtlas } from '../state.ts';
 import { addPath } from '../ui/attachments.tsx';
 import { attr, Btn, Chevron, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fmtGb, fmtSize, go, Icon, openApp, openPanel, statsFor, useNow } from '../ui/index.tsx';
 import { PROVIDER_NAMES, ProviderMark } from '../ui/marks.tsx';
-import { openRun, shortModel } from '../ui/talk.ts';
+import { lastAsked, openRun, promptsOf, shortModel } from '../ui/talk.ts';
 import { stateOf } from '../ui/things.tsx';
 import { useCrew } from './crew.ts';
 import { follow, useMapView } from './mapview.ts';
@@ -36,7 +36,7 @@ function Mark({ t, rgb }: { t: Thing; rgb?: string }) {
   return <span className={cx('pc-mark', t.kind === 'core' && 'core')}>{MARKS[t.kind] ? <Icon d={MARKS[t.kind]} size={20} /> : <FileIcon kind={t.kind === 'file' ? fileKind(t.name) : 'dir'} />}</span>;
 }
 
-/** What an agent was asked for: one line, opened the whole text. The session only knows how it begins; the rest is
+/** What an agent was asked last: one line, opened the whole text. The session only knows how it begins; the rest is
  *  fetched when it is asked for. */
 function Task({ session, brief }: { session: string; brief: string | undefined }) {
   const [open, setOpen] = useState(false);
@@ -47,7 +47,7 @@ function Task({ session, brief }: { session: string; brief: string | undefined }
     let gone = false;
     setFailed(false);
     api<Item[]>(`/api/sessions/${encodeURIComponent(session)}/items?type=user`)
-      .then((items) => { if (!gone) setText(items.find((i) => i.type === 'user' && !i.parentItem)?.text?.trim() ?? ''); })
+      .then((items) => { if (!gone) setText(promptsOf(items).at(-1)?.text?.trim() ?? ''); })
       .catch(() => { if (!gone) setFailed(true); });
     return () => { gone = true; };
   }, [open, session, text]);
@@ -133,7 +133,7 @@ export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: strin
         <div className="pc-t"><b title={t.name}>{session?.title && t.kind === 'agent' ? session.title : t.name}</b><small>{state}{facts.filter(Boolean).join(' · ')}</small></div>
         {close}
       </div>
-      {session && t.kind === 'agent' && <Task key={session.id} session={session.id} brief={session.task} />}
+      {session && t.kind === 'agent' && <Task key={`${session.id}${session.asked ?? ''}`} session={session.id} brief={lastAsked(session)} />}
       {line && <div className="pc-line">{line}</div>}
       {buttons.length > 0 && <div className="pc-acts">{buttons}</div>}
     </div>

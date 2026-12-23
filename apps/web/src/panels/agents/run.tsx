@@ -9,7 +9,7 @@ import { Composer, CopyAction, JumpToEnd, Reasoning, StartedBy, Typing } from '.
 import type { ModelChoice } from '../../ui/models.tsx';
 import { PROVIDER_NAMES } from '../../ui/marks.tsx';
 import { useStickToEnd } from '../../ui/scroll.ts';
-import { authorName, isLive, openRun, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
+import { authorName, isLive, lastAsked, openRun, promptsOf, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
 import { Attachments, draftFiles, filesReady, takeFiles } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
 import { FreeHandRow } from '../../ui/freehand.tsx';
@@ -343,7 +343,8 @@ export function RunView({ session, bare = false, at = null }: { session: string;
 
   // one that has just been sent has no steps yet
   const subStart = sub ? items?.find((x) => x.id === sub) : undefined;
-  const goal = list.find((i) => i.type === 'user')?.text || s.task || s.title;
+  const prompts = promptsOf(list);
+  const goal = prompts.at(-1)?.text || lastAsked(s) || s.title;
   const from = Math.max(0, list.length - shown);
   const tokens = (s.usage?.inputTokens ?? 0) + (s.usage?.outputTokens ?? 0);
   const elapsed = (live || s.state === 'idle' ? now : s.updatedAt) - s.startedAt;
@@ -374,8 +375,8 @@ export function RunView({ session, bare = false, at = null }: { session: string;
       )}
       <Links s={s} />
       {!subStart && <div className="goal">
-        <div className="cap">Goal{s.mandate ? ' · under a mandate' : ''}</div>
-        <Goal key={s.id} text={goal} />
+        <div className="cap">{prompts.length > 1 ? 'Last prompt' : 'Goal'}{s.mandate ? ' · under a mandate' : ''}</div>
+        <Goal key={`${s.id}${prompts.length}`} text={goal} />
         <div className="kv" style={{ marginTop: 8 }}>
           <span>steps <b>{items?.length ?? 0}</b></span>
           {tokens > 0 && <span>tokens <b>{fmtTok(tokens)}</b></span>}

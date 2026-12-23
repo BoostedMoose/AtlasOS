@@ -2,12 +2,13 @@
 // (scope, duration, budget). Used by the project context, the Agents panel and the Files panel.
 import { useEffect, useMemo, useState } from 'react';
 import type { MandateGrant } from '@atlas/protocol';
+import { isFree } from '@atlas/protocol';
 import { act, useAtlas } from '../state.ts';
 import { usePrefs } from '../prefs.ts';
-import { Btn, call, cx, message, sessionName } from './index.tsx';
+import { Btn, call, cx, fmtAgo, message, sessionName } from './index.tsx';
 import { FreeOfferText, useFreeOffer } from './freehand.tsx';
 import { ModelField } from './models.tsx';
-import { openRun, startingHere, useTalk } from './talk.ts';
+import { lastAsked, openRun, startingHere, useTalk } from './talk.ts';
 import { AttachButton, DraftFiles, DropZone, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
 import { notify } from '../shell/Toasts.tsx';
 
@@ -68,6 +69,10 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const files = useDraftFiles(draft);
 
   const target = proj || project;
+  /** agents there that have nothing to do; one of them can take the task instead of a new one */
+  const idle = useMemo(() => (target ? Object.values(sessions).filter((s) => s.project === target && isFree(s)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8) : []), [sessions, target]);
+  const [who, setWho] = useState('');
+  const old = idle.find((s) => s.id === who);
   const { offer, error: offerError } = useFreeOffer(open && how === 'free' && target ? { project: target, provider, ...(model.trim() ? { model: model.trim() } : {}) } : null);
 
   useEffect(() => { if (project) setProj(project); }, [project]);
@@ -80,11 +85,22 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   if (!open) {
     return <Btn kind="pri" onClick={() => setOpen(true)}>Dispatch work</Btn>;
   }
-  const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files) && (how !== 'free' || !!offer?.ok);
+  const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files) && (!!old || how !== 'free' || !!offer?.ok);
   const options = list?.find((p) => p.id === provider)?.options;
   const pick = (id: string) => { setProvider(id); setModel(''); setEffort(''); setThink(null); };
   const submit = async () => {
     if (!ready) return;
+    if (old) {
+      const files = takeFiles(draft);
+      await call('agent.send', { session: old.id, text: task.trim(), ...(files.ids.length ? { attachments: files.ids } : {}) }, `${old.title} goes on`).catch((e) => { files.keep(); throw e; });
+      files.drop();
+      if (useTalk.getState().drafts[draft] === task) setTask('');
+      setWho('');
+      if (compact) setOpen(false);
+      onDone?.();
+      if (usePrefs.getState().followNewAgents) openRun(old.id);
+      return;
+    }
     const grant: MandateGrant | undefined = mandate
       ? { scope: { project: target, ...(branch ? { branch } : {}), ...(milestone ? { milestone } : {}) }, minutes, budget: budget === 'local-only' ? { kind: budget } : { kind: budget, amount } }
       : undefined;
@@ -125,7 +141,17 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
           </select>
         </label>
       )}
-      <div className="field">
+      {idle.length > 0 && (
+        <label className="field">
+          <span className="cap">Agent</span>
+          <select className="inp" value={old ? who : ''} onChange={(e) => setWho(e.target.value)}>
+            <option value="">A new one</option>
+            {idle.map((s) => <option key={s.id} value={s.id}>{[s.title, fmtAgo(s.updatedAt, Date.now()), lastAsked(s)].filter(Boolean).join(' · ')}</option>)}
+          </select>
+          <span className="why">{old ? `${old.title} still knows its work here and goes on with the same model${old.free ? ', in its Autonomous Loop' : ''}.` : `${idle.length === 1 ? 'One agent is' : `${idle.length} agents are`} free here. For more of the same work, choose one: it knows the files already.`}</span>
+        </label>
+      )}
+      {!old && <div className="field">
         <span className="cap">Provider</span>
         <div className="seg" role="radiogroup">
           <button type="button" className={cx(provider === 'auto' && 'on')} onClick={() => pick('auto')} title="Atlas picks by task size, limits and what is loaded">Auto</button>
@@ -135,9 +161,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
         </div>
         {error && <span className="why bad">{error}</span>}
         {(list ?? []).filter((p) => !p.ok && p.reason).map((p) => <span key={p.id} className="why">{p.name}: {p.reason}</span>)}
-      </div>
-      {provider !== 'auto' && <ModelField provider={provider} value={model} onChange={setModel} />}
-      {!!options?.effort?.length && (
+      </div>}
+      {!old && provider !== 'auto' && <ModelField provider={provider} value={model} onChange={setModel} />}
+      {!old && !!options?.effort?.length && (
         <div className="field">
           <span className="cap">Effort</span>
           <div className="seg" role="radiogroup">
@@ -145,7 +171,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
           </div>
         </div>
       )}
-      {options?.think && (
+      {!old && options?.think && (
         <div className="field">
           <span className="cap">Reasoning before each step</span>
           <div className="seg" role="radiogroup">
@@ -159,7 +185,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit().catch(() => undefined); }} />
       </label>
       <DraftFiles draft={draft} />
-      <div className="field">
+      {!old && <div className="field">
         <span className="cap">On its own</span>
         <div className="seg" role="radiogroup" aria-label="How far the agent goes on its own">
           {([['steps', 'Ask each step'], ['free', 'Autonomous Loop'], ['mandate', 'Mandate']] as const).map(([v, name]) => (
@@ -169,8 +195,8 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
         {how === 'steps' && <span className="why">It asks before it changes files or runs commands that change something.</span>}
         {how === 'free' && (target ? <FreeOfferText offer={offer} error={offerError} /> : <span className="why">Choose a project first.</span>)}
         {how === 'mandate' && <span className="why">It works without asking in a copy on its own branch, for a limited time.</span>}
-      </div>
-      {mandate && (
+      </div>}
+      {!old && mandate && (
         <>
           <div className="row2">
             <label className="field"><span className="cap">Branch</span><input className="inp" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="own worktree" /></label>
@@ -190,7 +216,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
         </>
       )}
       <div className="acts" style={{ marginTop: 10 }}>
-        <Btn kind="pri" onClick={() => submit().catch(() => undefined)} disabled={!ready}>Dispatch</Btn>
+        <Btn kind="pri" onClick={() => submit().catch(() => undefined)} disabled={!ready}>{old ? `Give it to ${old.title}` : 'Dispatch'}</Btn>
         <AttachButton draft={draft} />
       </div>
     </DropZone>

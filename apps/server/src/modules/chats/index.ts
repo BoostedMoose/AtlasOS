@@ -1,9 +1,12 @@
 // Chats with any model, beside Atlas: see chats.ts for the rules and tree.ts for how versions are kept.
 import type { Json, ParamSchema } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
+import type { ModuleContext } from '../../kernel/module.ts';
 import { Chats, PROVIDERS } from './chats.ts';
 
 const json = (v: unknown) => v as Json;
+
+const made = new WeakMap<ModuleContext, Chats>();
 
 export default defineModule({
   id: 'chats',
@@ -11,7 +14,8 @@ export default defineModule({
   description: 'Direct conversations with the local model, Claude or Codex. They can search the web, nothing else.',
   order: 20,
   setup(ctx) {
-    const chats = new Chats({ db: ctx.db, store: ctx.store, config: ctx.config, use: ctx.use, log: ctx.log });
+    const chats = new Chats({ db: ctx.db, store: ctx.store, config: ctx.config, use: ctx.use, log: ctx.log, projects: () => ctx.store.byKind('project') });
+    made.set(ctx, chats);
     ctx.onStop(() => chats.end());
 
     const chat = { type: 'string' as const, description: 'chat id from chat.list' };
@@ -57,8 +61,8 @@ export default defineModule({
     });
     ctx.action({
       name: 'chat.update', audience: 'owner',
-      description: 'Change title, model, thinking, web access, instruction or pin of a chat; a new model applies from the next answer.',
-      params: params({ chat, provider, model, title: { type: 'string', description: 'new title' }, think, web, system, pinned: { type: 'boolean', description: 'keep at the top' } }, 'chat'),
+      description: 'Change title, model, thinking, web access, instruction, pin or project of a chat; a new model applies from the next answer.',
+      params: params({ chat, provider, model, title: { type: 'string', description: 'new title' }, think, web, system, pinned: { type: 'boolean', description: 'keep at the top' }, project: { type: 'string', description: 'project id it stands under in the list; empty: none' } }, 'chat'),
       handler: (p, c) => json(chats.update(p, c)),
     });
     ctx.action({
@@ -91,5 +95,11 @@ export default defineModule({
       description: 'Models that can be used in a chat, by provider.',
       handler: async (_p, c) => json(await chats.models(c)),
     });
+  },
+  // only now is it known which projects there are
+  ready(ctx) {
+    const sort = () => made.get(ctx)?.sortOld();
+    sort();
+    ctx.use('projects')?.onScanned?.(sort);
   },
 });

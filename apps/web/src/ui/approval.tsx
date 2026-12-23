@@ -11,7 +11,7 @@ import { Btn, Chevron, CodeText, cx, fire, fmtDur, sessionName, useNow, usePhone
 import { answersOf, inputOf, obj, str, whatOf } from './approvaltext.ts';
 import type { AttentionOption } from './approvaltext.ts';
 import { PROVIDER_NAMES } from './marks.tsx';
-import { openRun, shortModel } from './talk.ts';
+import { lastAsked, openRun, shortModel } from './talk.ts';
 import './approval.css';
 
 export function ApprovalCard({ item, nav, pop = false, inRun = false }: { item: AttentionItem; nav?: ReactNode; pop?: boolean; inRun?: boolean }) {
@@ -35,7 +35,7 @@ export function ApprovalCard({ item, nav, pop = false, inRun = false }: { item: 
     return fire('attention.resolve', { id: item.id, option: o.id });
   };
   const button = (o: AttentionOption, kind: 'pri' | 'plain' | 'danger', className?: string) => (
-    <Btn key={o.id} sm kind={kind} className={className} title={o.label} onClick={() => answer(o)}><span className="bl">{o.label}</span></Btn>
+    <Btn key={o.id} sm kind={kind} className={cx(className, o.label.length > 10 && 'long')} title={o.label} onClick={() => answer(o)}><span className="bl">{o.label}</span></Btn>
   );
   return (
     <div className={cx('appr', open && 'open', pop && 'pop', phone && 'big')} role={pop ? 'alertdialog' : 'group'} aria-label={`Atlas needs your approval: ${what}`}>
@@ -48,8 +48,8 @@ export function ApprovalCard({ item, nav, pop = false, inRun = false }: { item: 
       </button>
       {nav}
       </div>
-      {phone ? <div className="aw">{item.detail?.replace(/[`\s]+/g, ' ').trim() || session?.task || session?.title || 'Needs your approval'}</div>
-        : <div className="aw" title={session?.task ?? session?.title}>{who}{session && <span> · {session.title || sessionName(session)}</span>}</div>}
+      {phone ? <div className="aw">{item.detail?.replace(/[`\s]+/g, ' ').trim() || lastAsked(session) || session?.title || 'Needs your approval'}</div>
+        : <div className="aw" title={lastAsked(session) ?? session?.title}>{who}{session && <span> · {session.title || sessionName(session)}</span>}</div>}
       <div className="ac" title={what}>{what}</div>
       {open && (
         <div className="ad">

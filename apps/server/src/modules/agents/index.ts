@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import type { Attachment, Author, DispatchRequest, Item, Json, Mandate, Session, Thing } from '@atlas/protocol';
-import { FREE_ACTIONS, levelOf, rankAttention } from '@atlas/protocol';
+import { FREE_ACTIONS, isFree, levelOf, rankAttention } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError, WEB_WHY } from '../../kernel/actions.ts';
@@ -84,7 +84,7 @@ function create(ctx: ModuleContext) {
   const sender = new Map<string, string>();
 
   /** whether an agent is still to be seen: it works, something works for it, or it has only just ended */
-  const onMap = (s: Session) => LIVE.has(s.state) || activity.working(s.id) > 0 || Date.now() - s.updatedAt <= LINGER_MS;
+  const onMap = (s: Session) => !s.closed && (LIVE.has(s.state) || activity.working(s.id) > 0 || Date.now() - s.updatedAt <= LINGER_MS);
   function offMap(session: string) {
     calm.drop(session);
     activity.drop(session);
@@ -340,6 +340,12 @@ function create(ctx: ModuleContext) {
     refuseOnRequest(rootOf(s), 'instruct an agent there');
   }
 
+  /** a loop Atlas started on the owner's standing choice: Atlas may also tell it what to do next */
+  const standing = (s: Session) => !!s.free && s.startedBy === 'core' && !!ctx.use('policy')?.startsFree?.();
+
+  /** what a run was asked, in one line for lists; nothing where only files were sent */
+  const brief = (text: string) => text.split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 70);
+
   const fileNames = (files: Attachment[] = []) => files.map((f) => f.name).join(', ');
 
   /** A free hand was given for the owner's task: another task for it needs the owner's yes, whatever Atlas may do otherwise. */
@@ -347,10 +353,11 @@ function create(ctx: ModuleContext) {
     const s = store.sessions.get(id);
     if (!s || caller.kind === 'owner' || caller.kind === 'system') return;
     refuseSteering(s, authorOf(caller.kind)); // before the owner is asked about something that is refused anyway
-    if (!s.free && !caller.ask) return;
+    const loop = s.free && !(standing(s) && caller.kind === 'core');
+    if (!loop && !caller.ask) return;
     if (caller.kind !== 'core') throw new ActionError(`"${s.title}" works in an Autonomous Loop the owner started; only the owner can give it new instructions.`);
-    await ctx.actions.confirm('agent.send', `Send an instruction to "${s.title}"${s.free ? ', which works in an Autonomous Loop' : ''}`, { session: id, text, ...(files.length ? { attachments: fileNames(files) } : {}) },
-      s.free ? 'New instructions for an Autonomous Loop always need your yes.' : ctx.actions.coreLevel('agent.send') === 'yes' ? WEB_WHY : undefined);
+    await ctx.actions.confirm('agent.send', `Send an instruction to "${s.title}"${loop ? ', which works in an Autonomous Loop' : ''}`, { session: id, text, ...(files.length ? { attachments: fileNames(files) } : {}) },
+      loop ? 'New instructions for an Autonomous Loop always need your yes.' : ctx.actions.coreLevel('agent.send') === 'yes' ? WEB_WHY : undefined);
   }
 
   /** Attached files for one provider: refused before anything is sent when it takes no pictures. */
@@ -385,6 +392,7 @@ function create(ctx: ModuleContext) {
     r.since = Date.now();
     store.saveItem({ id: newId('i'), session: id, turn: r.turn, ts: Date.now(), type: 'user', text, from: by, ...(pack1 ? { attachments: pack1.attachments } : {}) });
     s.state = 'running';
+    if (by !== 'system') s.asked = brief(text) ?? s.asked;
     save(s);
     await r.handle.send([marked, pack1?.text].filter(Boolean).join('\n\n'), pack1?.images);
   }
@@ -435,9 +443,14 @@ function create(ctx: ModuleContext) {
     return { session: s, proposal: id };
   }
 
+  /** Agents in a project that have nothing to do, the one used last first. */
+  const idleIn = (project?: string) => (project ? [...store.sessions.values()].filter((s) => s.project === project && isFree(s) && !activity.working(s.id) && !ctx.use('policy')?.mandateOf(s.id)).sort((a, b) => b.updatedAt - a.updatedAt) : []);
+
   /** Start a run for the owner or for Atlas. Atlas's wish is put to the owner first, who also decides about a free hand. */
-  async function begin(req: Dispatch, by: Author, opts: { ask?: boolean; free?: boolean }): Promise<{ session: Session; proposal?: string }> {
-    if (!opts.ask && !opts.free) return { session: await runtime.dispatch(req, by) };
+  async function begin(req: Dispatch, by: Author, opts: { ask?: boolean; free?: boolean; atlas?: boolean }): Promise<{ session: Session; proposal?: string; reused?: boolean; steps?: string }> {
+    // the owner's standing choice for what Atlas starts (Settings → Rules)
+    const preset = !!opts.atlas && !req.mandate && !!ctx.use('policy')?.startsFree?.();
+    if (!opts.ask && !opts.free && !preset) return { session: await runtime.dispatch(req, by) };
     if (opts.free && req.mandate) throw new ActionError('Choose one: an Autonomous Loop in the folder, or a mandate in a worktree.');
     const plan = await settle(req, by);
     const { provider } = plan;
@@ -446,11 +459,13 @@ function create(ctx: ModuleContext) {
     if (files.length) await pack(provider, plan.model, files); // what the agent cannot take is said before the owner is asked
     const could = freeOffer({ project: plan.thing?.id, cwd: plan.cwd, provider: provider.id, model: plan.model });
     const offer = could.ok && could.copy && files.length ? { ...could, ok: false, reason: 'attached files cannot go along into a copy of AtlasOS yet.' } : could;
-    let free = !!opts.free;
+    let free = !!opts.free || (preset && offer.ok);
     if (opts.ask) {
       const model = plan.model ?? (ctx.config.value.providers as unknown as Record<string, { model?: string } | undefined>)[provider.id]?.model;
       const always = ctx.actions.offersAlways('agent.dispatch');
       const open = offer.ok ? await uncommitted(plan.cwd) : undefined;
+      const loopFirst = preset && offer.ok;
+      const idle = opts.atlas && !req.mandate ? idleIn(plan.thing?.id).find((s) => (!req.provider || req.provider === 'auto' || s.provider === req.provider)) : undefined;
       const { item, answer } = store.ask({
         kind: 'permission', level: 1, thing: plan.thing?.id, expiresAt: Date.now() + START_ASK_MS,
         title: `Atlas wants to start ${provider.name} in ${name}`,
@@ -461,7 +476,8 @@ function create(ctx: ModuleContext) {
           ...(files.length ? [`Attached: ${fileNames(files)}`] : []),
           offer.ok
             ? [
-                `"Allow" starts it so that it asks you before each step.${always ? ' "Always allow" does too, and Atlas no longer asks you before it starts an agent.' : ''}`,
+                loopFirst ? `"Ask each step" starts it so that it asks you before each step.${always ? ' "Always allow" starts it as an Autonomous Loop, as your rules say, and Atlas no longer asks you before it starts an agent.' : ''}`
+                  : `"Allow" starts it so that it asks you before each step.${always ? ' "Always allow" does too, and Atlas no longer asks you before it starts an agent.' : ''}`,
                 `As an Autonomous Loop it does without asking: ${inWords(offer.allow, 9) || 'nothing'}.`,
                 `It still asks before: ${inWords(offer.ask, 5) || 'nothing'}. And before anything outside the project.`,
                 ...(offer.never.length ? [`Not at all: ${inWords(offer.never, 9)}.`] : []),
@@ -469,12 +485,15 @@ function create(ctx: ModuleContext) {
                 ...(open ? [offer.copy ? `${open} uncommitted change${open === 1 ? ' is' : 's are'} not in that copy. Commit first if the agent should build on them.` : `The folder has ${open} uncommitted change${open === 1 ? '' : 's'}. Commit first if you want to be able to go back.`] : []),
               ].join('\n')
             : `No Autonomous Loop here: ${offer.reason}`,
+          ...(idle ? [`${idle.title} has nothing to do and knows ${name}. Its last task: ${idle.asked ?? idle.task ?? 'not recorded'}. It can take this one instead of a new agent.`] : []),
           'Atlas waits 5 minutes for your answer.',
         ].join('\n\n'),
         options: [
-          { id: 'steps', label: 'Allow', style: 'primary' },
+          ...(loopFirst ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop', style: 'primary' as const }] : [{ id: 'steps', label: 'Allow', style: 'primary' as const }]),
+          ...(idle ? [{ id: `use:${idle.id}`, label: `Give it to ${idle.title}` }] : []),
+          ...(loopFirst ? [{ id: 'steps', label: 'Ask each step' }] : []),
+          ...(offer.ok && !loopFirst ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop' }] : []),
           ...(always ? [{ id: 'always', label: 'Always allow' }] : []),
-          ...(offer.ok ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop' }] : []),
           { id: 'deny', label: 'Deny', style: 'danger' as const },
         ],
         data: { coreRequest: true, action: 'agent.dispatch', params: { project: plan.thing?.id ?? plan.cwd, provider: provider.id, ...(model ? { model } : {}), task: req.task, ...(files.length ? { attachments: fileNames(files) } : {}) } },
@@ -482,14 +501,21 @@ function create(ctx: ModuleContext) {
       const timer = setTimeout(() => store.withdrawAttention(item.id), START_ASK_MS);
       const choice = await answer;
       clearTimeout(timer);
+      if (idle && choice === `use:${idle.id}`) {
+        // the answer can take minutes: by now it may be at work, closed or gone
+        const s = store.sessions.get(idle.id);
+        if (!s || !isFree(s)) throw new ActionError(`"${idle.title}" is not free any more. Ask the owner again whether to start a new agent.`);
+        await send(s.id, req.task, by, files);
+        return { session: store.sessions.get(s.id) ?? s, reused: true };
+      }
       if (choice === 'always') ctx.actions.always('agent.dispatch');
       else if (choice !== 'steps' && choice !== 'free') throw new ActionError(choice === 'deny' ? 'The owner said no to starting this agent.' : 'The owner did not answer whether this agent may start. Tell the owner it is still open to ask again.');
-      free = choice === 'free';
+      free = choice === 'free' || (choice === 'always' && loopFirst);
     }
     if (free && !offer.ok) throw new ActionError(offer.reason ?? 'An Autonomous Loop is not possible here.');
     if (free && offer.copy) return asProposal(plan, req, by);
     // exactly what the owner saw
-    return { session: await runtime.dispatch({ ...req, project: plan.thing?.id ?? plan.cwd, provider: provider.id, model: plan.model, effort: plan.effort, think: plan.think, ...(free ? { free: true } : {}) } as Dispatch, by) };
+    return { session: await runtime.dispatch({ ...req, project: plan.thing?.id ?? plan.cwd, provider: provider.id, model: plan.model, effort: plan.effort, think: plan.think, ...(free ? { free: true } : {}) } as Dispatch, by), ...(preset && !offer.ok ? { steps: offer.reason } : {}) };
   }
 
   const runtime: AgentRuntime = {
@@ -504,7 +530,7 @@ function create(ctx: ModuleContext) {
       const files = req.files?.length ? await pack(provider, model, req.files) : undefined;
       const now = Date.now();
       const s: Session = prev
-        ? { ...prev, state: 'starting', controllable: true, ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}), updatedAt: now }
+        ? { ...prev, closed: undefined, kept: undefined, ...(by !== 'system' ? { asked: brief(req.said ?? req.task) ?? prev.asked } : {}), state: 'starting', controllable: true, ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}), updatedAt: now }
         : {
             id: newId('s'), provider: provider.id, project: thing?.id, cwd, state: 'starting', controllable: true, startedBy: by,
             ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}),
@@ -607,6 +633,7 @@ function create(ctx: ModuleContext) {
       // a session AtlasOS controls is not overwritten by what an observer sees of it
       if (old?.controllable && running.has(old.id)) return old;
       const s: Session = { ...old, ...input, controllable: false, updatedAt: input.updatedAt ?? Date.now() };
+      if (s.closed && s.updatedAt > s.closed + 10_000) delete s.closed; // it goes on elsewhere
       if (!old && store.removedSince([s.id, s.nativeId], s.updatedAt)) return s;
       save(s, s.updatedAt);
       return s;
@@ -628,6 +655,23 @@ function create(ctx: ModuleContext) {
     store.clear(turnKey(id));
     offMap(id);
     store.removeSession(id);
+  }
+
+  /** The owner is done with a run: it ends, leaves the map and stands apart in the list. Or it is kept for further work. */
+  async function close(id: string, on: boolean) {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    const at = s.updatedAt;
+    if (on) {
+      if (LIVE.has(s.state)) throw new ActionError('This run is still working. End it first.');
+      await runtime.stop(id); // one that waits for a follow-up
+      s.closed = Date.now();
+      delete s.kept;
+      store.clear(turnKey(id));
+      offMap(id);
+    } else { delete s.closed; s.kept = Date.now(); }
+    store.saveSession(s, at);
+    return s;
   }
 
   /** Another model for a session of the same provider: from its next step where the provider can, else from the next turn. */
@@ -692,7 +736,7 @@ function create(ctx: ModuleContext) {
   store.on('project.', showAll);
   store.on('mandate.', showAll);
 
-  return { runtime, erase, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
+  return { runtime, erase, close, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
 }
 
 const refresh = new WeakMap<ModuleContext, () => void>();
@@ -703,7 +747,7 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const { runtime, erase, begin, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
+    const { runtime, erase, close, begin, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
     ctx.provide('agents', runtime);
     refresh.set(ctx, showAll);
     const { store } = ctx;
@@ -750,12 +794,12 @@ export default defineModule({
         const files = taken(p, caller);
         const task = String(p.task ?? '').trim();
         if (!task && !files.length) throw new ActionError('"agent.dispatch" needs "task".');
-        const { session: s, proposal } = await begin({
+        const { session: s, proposal, reused, steps } = await begin({
           project: String(p.project), provider: String(p.provider ?? 'auto'), task: task || `See the attached files: ${files.map((f) => f.name).join(', ')}`, ...(task ? {} : { said: '' }), files, ...(caller.kind === 'agent' && caller.session ? { parent: caller.session } : {}),
           model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined, think: typeof p.think === 'boolean' ? p.think : undefined, mandate: caller.kind === 'owner' ? (p.mandate as never) : undefined,
-        } as Dispatch, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true });
+        } as Dispatch, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true, atlas: caller.kind === 'core' });
         store.ui({ c: 'focus', thing: `agent:${s.id}` });
-        return { ...started(store.sessions.get(s.id) ?? s), ...(s.free ? { freeHand: true } : {}), ...(proposal ? { proposal, note: 'It works in a copy of AtlasOS. When it is done, the result waits for the owner under Proposals.' } : {}) };
+        return { ...started(store.sessions.get(s.id) ?? s), ...(s.free ? { freeHand: true } : {}), ...(reused ? { note: `The owner gave the task to ${s.title}, which was free and knows the project, instead of a new agent.` } : {}), ...(steps ? { note: `It asks the owner for each step: ${steps}` } : {}), ...(proposal ? { proposal, note: 'It works in a copy of AtlasOS. When it is done, the result waits for the owner under Proposals.' } : {}) };
       },
     });
     ctx.action({
@@ -842,6 +886,13 @@ export default defineModule({
       handler: async (p) => { await runtime.stop(String(p.session)); settled(String(p.session)); },
     });
     ctx.action({
+      name: 'agent.close',
+      asks: true,
+      description: 'Close an agent that is done: it ends, leaves the map and stands under "Closed" in the list; nothing is deleted. on: false keeps it for further work, or opens it again.',
+      params: { type: 'object', properties: { ...sessionParam, on: { type: 'boolean', description: 'false: keep it, or open it again' } }, required: ['session'] },
+      handler: async (p) => { await close(String(p.session), p.on !== false); },
+    });
+    ctx.action({
       name: 'agent.delete',
       description: 'Delete a run that is not working, with its steps and pictures. Its task report and what it changed in the project stay.',
       audience: 'owner',
@@ -855,7 +906,7 @@ export default defineModule({
     });
     ctx.action({
       name: 'agent.list',
-      description: 'List agent sessions: id, name, task, project, provider, state, current step. Live ones first.',
+      description: 'List agent sessions: id, name, last task, project, provider, state, current step. Live ones first. free: has nothing to do and can go on with agent.send.',
       params: { type: 'object', properties: { all: { type: 'boolean', description: 'include ended sessions (default: live and the last ten)' } } },
       handler: (p) => {
         const all = [...store.sessions.values()].sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.updatedAt - a.updatedAt);
@@ -863,7 +914,7 @@ export default defineModule({
         const list = p.all ? all.slice(0, 100) : [...live, ...all.filter((s) => !LIVE.has(s.state)).slice(0, 10)];
         return list.map((s) => ({
           session: s.id, project: s.project?.replace(/^project:/, '') ?? null, provider: s.provider, state: s.state,
-          name: s.title, task: s.task ?? null, step: s.step ?? null, controllable: s.controllable,
+          name: s.title, task: s.asked ?? s.task ?? null, ...(isFree(s) ? { free: true } : {}), ...(s.closed ? { closed: true } : {}), step: s.step ?? null, controllable: s.controllable,
         }));
       },
     });

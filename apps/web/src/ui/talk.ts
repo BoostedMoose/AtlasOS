@@ -1,7 +1,7 @@
 // Which conversation the Chats workspace shows, and what the owner has typed but not sent. Kept outside the panel,
 // so a draft survives switching to another conversation, and an agent may open its run from anywhere.
 import { create } from 'zustand';
-import type { Author, Chat, CoreMessage, ServiceLevel, Session } from '@atlas/protocol';
+import type { Author, Chat, CoreMessage, Item, ServiceLevel, Session } from '@atlas/protocol';
 import { openPanel } from './actions.ts';
 
 export type Conversation =
@@ -55,6 +55,12 @@ export const openRun = (session: string) => openConversation({ kind: 'run', id: 
 
 /** Starting, working or waiting on the owner; everything else is at rest. */
 export const isLive = (s: Pick<Session, 'state'>) => s.state === 'starting' || s.state === 'running' || s.state === 'waiting';
+
+/** What a run was asked last, in one line. */
+export const lastAsked = (s: Session | undefined) => s?.asked ?? s?.task;
+
+/** Everything somebody asked of a run, the newest last; not what AtlasOS itself or a subagent was told. */
+export const promptsOf = (items: Item[]) => items.filter((i) => i.type === 'user' && !i.parentItem && i.from !== 'system' && !!i.text?.trim());
 
 /** Who started or wrote something, as the owner reads it. Undefined on older records: say nothing rather than guess. */
 export const authorName = (by: Author | undefined): string | undefined => (by === 'owner' ? 'You' : by === 'core' ? 'Atlas' : by === 'system' ? 'AtlasOS' : undefined);

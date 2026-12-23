@@ -44,6 +44,7 @@ export const SETTINGS: Setting[] = [
   s('Charter: what every agent reads', 'rules', 'rules.charter', 'instructions harness regeln'),
   s('Policy: what the server enforces', 'rules', 'rules.policy', 'harness delete move push publish install permissions json regeln'),
   s('Autonomous Loop: what agents may do without asking', 'rules', 'rules.freehand', 'free hand freie hand autonomous allow permissions exceptions push tag delete commit commands models rechte berechtigungen ausnahmen'),
+  s('Agents Atlas starts: ask each step or Autonomous Loop', 'rules', 'rules.freehand', 'start dispatch default autonomous loop approve ask steps automatisch starten nachfragen standard'),
   s('Zones per project', 'rules', 'rules.zones', 'read only work on request access protect'),
 
   s('Folders (places)', 'places', 'places.list', 'place add directory path projects files zone ordner search inside documents'),

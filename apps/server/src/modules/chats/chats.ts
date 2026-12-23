@@ -2,7 +2,7 @@
 // tree.ts); any answer can come from any provider, because each one gets the shown branch as plain messages.
 // The owner may do everything. Atlas reads all chats when it needs to and writes only in those it started. Working
 // agents get nothing.
-import type { Attachment, Chat, ChatEntry, Json, ProviderModels } from '@atlas/protocol';
+import type { Attachment, Chat, ChatEntry, Json, ProviderModels, Thing } from '@atlas/protocol';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Caller } from '../../kernel/actions.ts';
 import type { ConfigStore } from '../../kernel/config.ts';
@@ -15,6 +15,7 @@ import type { Store } from '../../kernel/store.ts';
 import { claudeRefuses } from '../attachments/image.ts';
 import { IMAGE_TOKENS } from '../attachments/render.ts';
 import { estimateTokens } from '../core/tools.ts';
+import { projectOf } from './topic.ts';
 import { branch, messageOf, newestLeaf, toMessages } from './tree.ts';
 import { ENOUGH, LEAST_ROOM, settled, TOOLS_COST, WEB_ROOM, WEB_STEPS, webPrompt, WebWork, withSources } from './web.ts';
 
@@ -60,6 +61,8 @@ export interface ChatDeps {
   use: <K extends 'localModel' | 'codexChat' | 'attachments' | 'web'>(name: K) => Services[K] | undefined;
   log: Log;
   coreWaitMs?: number;
+  /** the projects a chat can be about */
+  projects?: () => Thing[];
 }
 
 /** Atlas acting for itself; what the owner has just said yes to is the owner's own doing */
@@ -76,6 +79,7 @@ export class Chats {
   private d: ChatDeps;
   private rows = new Map<string, Stored>();
   private runs = new Map<string, Run>();
+  private sortedWith = '';
 
   constructor(deps: ChatDeps) {
     this.d = deps;
@@ -295,6 +299,10 @@ export class Chats {
     if (typeof p.web === 'boolean') chat.web = p.web;
     if (typeof p.pinned === 'boolean') chat.pinned = p.pinned;
     if (typeof p.system === 'string') chat.system = p.system.trim() || undefined;
+    if (typeof p.project === 'string') {
+      if (p.project && !this.d.projects?.().some((t) => t.id === p.project)) throw new ActionError(`Project "${p.project}" does not exist.`);
+      chat.project = p.project || null;
+    }
     if (typeof p.title === 'string' && p.title.trim()) {
       chat.title = oneLine(p.title, 120);
       this.rows.get(chat.id)!.titled = true;
@@ -407,7 +415,28 @@ export class Chats {
     const row = this.rows.get(chat.id)!;
     if (!row.titled && parent === null) chat.title = oneLine(text || files.map((f) => f.name).join(', '), 60);
     chat.leaf = e.id;
+    this.sort(chat, text);
     return this.answer(chat, e.id, { provider: chat.provider, model: chat.model });
+  }
+
+  /** Under which project it stands in the list: found once, from then on only the owner changes it. */
+  private sort(chat: Chat, text: string) {
+    if (chat.project !== undefined) return;
+    const id = projectOf(`${chat.title}\n${text}`, this.d.projects?.() ?? []);
+    if (id) chat.project = id;
+  }
+
+  /** Chats from before there were categories, once the projects are known. */
+  sortOld() {
+    // after every look at the folders, but only when there is another project to find
+    const known = (this.d.projects?.() ?? []).map((t) => t.id).sort().join('\n');
+    if (!known || known === this.sortedWith) return;
+    this.sortedWith = known;
+    for (const { chat } of this.rows.values()) {
+      if (chat.project !== undefined) continue;
+      this.sort(chat, this.entries(chat.id).filter((e) => e.role === 'user').map((e) => clip(e.text, 4000)).join('\n'));
+      if (chat.project !== undefined) this.put(chat);
+    }
   }
 
   // ── answering ──

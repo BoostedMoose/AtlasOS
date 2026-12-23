@@ -99,6 +99,12 @@ export interface Session {
   title: string;
   /** what it was asked for, in one line; runs started from AtlasOS since they carry names */
   task?: string;
+  /** what it was asked last, in one line, when it has been given more since the start */
+  asked?: string;
+  /** the owner is done with it: it stands apart in the list, and no new work is suggested for it */
+  closed?: number;
+  /** the owner chose to keep it for further work */
+  kept?: number;
   state: SessionState;
   /** started from AtlasOS (true) or only observed (false, view-only) */
   controllable: boolean;
@@ -119,6 +125,13 @@ export interface Session {
   step?: string;
   /** its steps and pictures were removed at this time to save space; what stays is this entry and the task report */
   forgotten?: number;
+}
+
+const REUSE_MS = 7 * 86_400_000;
+/** Has nothing to do and can be given more: started from AtlasOS, its turn is over, not closed, not from a mandate's copy,
+ *  and used within the last week. */
+export function isFree(s: Session, now = Date.now()): boolean {
+  return s.controllable && !s.closed && !s.mandate && !s.forgotten && (s.state === 'idle' || s.state === 'finished' || s.state === 'stopped') && now - s.updatedAt < REUSE_MS;
 }
 
 export type ItemType = 'user' | 'assistant' | 'thinking' | 'tool' | 'permission' | 'system' | 'error' | 'result';
@@ -335,6 +348,8 @@ export interface Chat {
   /** last entry of the branch being shown; the conversation is this entry and its parents */
   leaf?: string;
   pinned?: boolean;
+  /** the project it is about (thing id), found by its name in what was written; null: the owner said none */
+  project?: string | null;
   createdAt: number;
   updatedAt: number;
 }

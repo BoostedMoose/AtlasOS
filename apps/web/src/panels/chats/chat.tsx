@@ -141,6 +141,18 @@ function Theirs({ e, all, chat, last }: { e: ChatEntry; all: ChatEntry[]; chat: 
   return <Answer name={name} avatar={<ProviderMark provider={wrote.provider} />} text={e.text} reasoning={e.reasoning} web={e.web} thinking={thinking} since={e.ts} attachments={e.attachments} done={e.done} foot={foot} />;
 }
 
+/** The project it stands under in the list: found by its name in what was written, and changed here. */
+function Category({ chat }: { chat: Chat }) {
+  const things = useAtlas((s) => s.things);
+  const projects = useMemo(() => Object.values(things).filter((t) => t.kind === 'project').sort((a, b) => a.name.localeCompare(b.name)), [things]);
+  return (
+    <select className="ccat" value={(chat.project && things[chat.project] ? chat.project : '') ?? ''} onChange={(e) => fire('chat.update', { chat: chat.id, project: e.target.value })} aria-label="Project this chat stands under" title="The project this chat stands under in the list">
+      <option value="">General</option>
+      {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+  );
+}
+
 export function ChatView({ id }: { id: string }) {
   const chat = useAtlas((s) => s.chats[id]);
   const { entries, loaded, error } = useEntries(id);
@@ -155,7 +167,7 @@ export function ChatView({ id }: { id: string }) {
   return (
     <>
       <Head
-        mark={<ProviderMark provider={chat.provider} />} title={<Title key={id} chat={chat} />} meta={<>Chat{chat.startedBy && <> · <StartedBy by={chat.startedBy} /></>}</>}
+        mark={<ProviderMark provider={chat.provider} />} title={<Title key={id} chat={chat} />} meta={<>Chat{chat.startedBy && <> · <StartedBy by={chat.startedBy} /></>} · <Category chat={chat} /></>}
         actions={
           <>
             <button type="button" className={cx('ib', chat.pinned && 'on')} aria-pressed={!!chat.pinned} onClick={() => fire('chat.update', { chat: id, pinned: !chat.pinned })} aria-label="Pin" title={chat.pinned ? 'Unpin' : 'Pin to the top of the list'}><Icon size={15} d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7" /></button>

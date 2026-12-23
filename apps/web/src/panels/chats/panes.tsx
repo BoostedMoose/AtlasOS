@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ModelJob } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
-import { call, Chevron, Confirm, Dot, Empty, fmtDate, fmtDur, go, Icon, Kind, Md, useNow } from '../../ui/index.tsx';
+import { call, Chevron, Confirm, cx, Dot, Empty, fire, fmtDate, fmtDur, go, Icon, Kind, Md, sessionName, useNow } from '../../ui/index.tsx';
 import type { Tone } from '../../ui/index.tsx';
 import { PROVIDER_NAMES, ProviderMark } from '../../ui/marks.tsx';
 import { CopyAction, JumpToEnd, Reasoning, StartedBy, Typing } from '../../ui/messages.tsx';
@@ -35,7 +35,7 @@ export function RunPane({ id }: { id: string }) {
   const [remove, setRemove] = useState(false);
   useEffect(() => setRemove(false), [id]);
   if (!s) return <><Head title="Agent" /><div className="convscroll"><div className="convcol"><Empty>This run is not known (any more).</Empty></div></div></>;
-  const [word, tone]: [string, 'warn' | 'teal' | 'bad' | undefined] = s.state === 'waiting' ? ['needs you', 'warn'] : isLive(s) ? ['working', 'teal'] : [s.state, s.state === 'failed' ? 'bad' : undefined];
+  const [word, tone]: [string, 'warn' | 'teal' | 'bad' | undefined] = s.closed ? ['closed', undefined] : s.state === 'waiting' ? ['needs you', 'warn'] : isLive(s) ? ['working', 'teal'] : [s.state, s.state === 'failed' ? 'bad' : undefined];
   return (
     <>
       <Head
@@ -44,6 +44,7 @@ export function RunPane({ id }: { id: string }) {
         meta={<>Agent{project ? ` in ${project.name}` : ''} · <StartedBy by={s.startedBy} outside={!s.controllable} />{s.startedBy || !s.controllable ? ' · ' : ''}{PROVIDER_NAMES[s.provider] ?? s.provider}{s.model ? ` ${shortModel(s.model)}` : ''}</>}
         where={<>in <Where s={s} /></>}
         actions={<><Kind tone={tone}>{word}</Kind>{onMap && <button type="button" className="ib" onClick={() => go(`agent:${id}`)} aria-label="Show on the map" title="Show on the map"><Icon size={15} d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11zM12 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" /></button>}
+          {!isLive(s) && <button type="button" className={cx('ib', !!s.closed && 'on')} aria-pressed={!!s.closed} onClick={() => fire('agent.close', { session: id, on: !s.closed }, s.closed ? `${sessionName(s)} is open again` : `${sessionName(s)} is closed. It stands under Closed`)} aria-label="Close agent" title={s.closed ? 'Open again' : 'Close agent: done with it, nothing is deleted'}><Icon size={15} d="M4 5h16v4H4zM6 9v10h12V9M10 13h4" /></button>}
           {!isLive(s) && <button type="button" className="ib" onClick={() => setRemove(!remove)} aria-label="Delete run" title="Delete run"><Icon size={15} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></button>}</>}
       />
       {remove && !isLive(s) && (

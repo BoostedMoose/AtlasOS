@@ -8,7 +8,7 @@ import { Button, Card, Choice, cx, Field, Note, SaveText, Select, Switch, TextIn
 
 export type Policy = Record<string, unknown>;
 type Entry = { zone?: string; writeAtlas?: boolean; freeHand?: FreeRules & { offer?: boolean } };
-type FreePolicy = FreeRules & { providers?: Record<string, boolean | string[]>; self?: 'copy' | 'folder' };
+type FreePolicy = FreeRules & { providers?: Record<string, boolean | string[]>; self?: 'copy' | 'folder'; byAtlas?: 'steps' | 'free' };
 
 /** Change the policy as it is on the server now, so that nothing saved elsewhere meanwhile is lost. */
 export async function changePolicy(change: (policy: Policy) => void) {
@@ -81,6 +81,12 @@ export function FreeHandCard({ policy, canSet, onSaved }: { policy: Policy; canS
         It then works in its project without asking for each step. Here you decide what that covers. It never covers changes outside the project,
         to these rules or to Git’s configuration.
       </p>
+      <Field label="Agents Atlas starts">
+        <Choice value={free.byAtlas ?? 'steps'} onChange={(v) => { if (!busy) void saving.run(async () => { await changePolicy((p) => { ((p.freeHand ??= {}) as FreePolicy).byAtlas = v; }); onSaved(); }); }} options={[
+          { value: 'steps', label: 'Ask me for each step', help: 'You can still choose the Autonomous Loop when Atlas asks to start one, or later from any of its questions.' },
+          { value: 'free', label: 'Autonomous Loop', help: 'They work without asking for each step, with the rules below. Where no loop is possible, they ask. Whether Atlas may start agents without asking you is set under Atlas → When Atlas asks first.' },
+        ]} />
+      </Field>
       <Field label="Applies to">
         <Select value={where} onChange={setWhere}
           options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: `${p.name}${keysHave(entries, projectKeys(p)) ? ' (own rules)' : ''}` }))]} />
@@ -124,7 +130,7 @@ export function FreeHandCard({ policy, canSet, onSaved }: { policy: Policy; canS
           <Field label="When the project is AtlasOS itself">
             <Choice value={free.self ?? 'copy'} onChange={(v) => { if (!busy) void save((s) => { s.self = v; }); }} options={[
               { value: 'copy', label: 'Work in a copy', help: 'The running installation is not touched. The result is tested and waits for your yes under Proposals.' },
-              { value: 'folder', label: 'Work right in the folder', help: 'Changes apply to the installation you are using; a mistake can stop AtlasOS.' },
+              { value: 'folder', label: 'Work right in the folder', help: 'Changes apply to the installation you are using; a mistake can stop AtlasOS. For the code that checks these rules it still asks.' },
             ]} />
           </Field>
         </>
