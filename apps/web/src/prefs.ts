@@ -10,10 +10,12 @@ export interface Prefs {
   enterSends: boolean | null;
   /** the map goes along with an agent: keep its subagents in view too */
   followSubagents: boolean;
+  /** the card on the map with what the chosen agent does is open; else a small button stands for it */
+  agentCard: boolean;
 }
 
 const KEY = 'atlas.prefs';
-const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null, followSubagents: false };
+const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null, followSubagents: false, agentCard: true };
 /** 2: reasoning is folded unless the owner says otherwise. Before, every saved choice carried the old default along. */
 const VERSION = 2;
 
@@ -34,7 +36,7 @@ export const usePrefs = create<Prefs & { setPref<K extends keyof Prefs>(key: K, 
   ...load(),
   setPref: (key, value) => {
     set({ [key]: value } as Partial<Prefs>);
-    const { followNewAgents, reasoningOpen, enterSends, followSubagents } = get();
-    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends, followSubagents })); } catch { /* private mode: for this tab only */ }
+    const { followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard } = get();
+    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard })); } catch { /* private mode: for this tab only */ }
   },
 }));

@@ -34,7 +34,7 @@ export class Engine implements MapView {
   readonly cost: number[] = [];
   private cv: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private fns: { [K in keyof MapEvents]: MapEvents[K][] } = { select: [], enter: [], need: [], trail: [], more: [], open: [], menu: [], follow: [] };
+  private fns: { [K in keyof MapEvents]: MapEvents[K][] } = { select: [], enter: [], need: [], trail: [], more: [], open: [], menu: [], follow: [], card: [] };
   private boxes: Boxes;
   private agents: AgentsLayer = createAgents();
   private links: MapLayer = createLinks();
@@ -89,6 +89,7 @@ export class Engine implements MapView {
   private highlighted: string | null = null;
   private pointer: { x: number; y: number } | null = null;
   private hovered: Hit | null = null;
+  private cardOpen = true;
   private tip: { text: string; a: number } = { text: '', a: 0 };
   private outward = 0;
   private fill: Node | null = null;
@@ -218,6 +219,7 @@ export class Engine implements MapView {
     this.framedKey = '';
     this.kick();
   }
+  setCard(open: boolean) { if (open !== this.cardOpen) { this.cardOpen = open; this.agents.setCard(open); this.kick(); } }
   home() { this.unfollow(); this.fly({ home: true }); }
   zoomBy(steps: number) {
     const a = this.stage.area;
@@ -599,6 +601,9 @@ export class Engine implements MapView {
   private hands(): Listener {
     /** the box the first tap of a double tap meant, and the point of the ground */
     let first: { n: Node | null; p: Pt; id: string | null } | null = null;
+    /** the last tap was on the card of an agent */
+    let onCard = false;
+    const fold = () => { this.setCard(!this.cardOpen); this.emit('card', this.cardOpen); };
     const S = this.stage;
     const drag = (x: number, y: number) => {
       if (!this.grab) return;
@@ -665,6 +670,9 @@ export class Engine implements MapView {
         this.held = false;
         clearTimeout(this.ground);
         this.setView();
+        // the camera stays with the agent: only its card changes
+        onCard = this.agents.cardAt(x, y, touch) !== null;
+        if (onCard) { first = null; fold(); this.kick(); return; }
         const hit = this.hit(x, y, touch), p = this.grip(x, y).p;
         first = { n: hit?.n ?? null, p, id: hit?.id ?? null };
         this.kick();
@@ -677,6 +685,8 @@ export class Engine implements MapView {
         clearTimeout(this.ground);
         const f = first;
         first = null;
+        // two quick taps on the card count as one, and are no zoom when it folded away under the finger
+        if (onCard) { onCard = false; this.kick(); return; }
         if (f?.n?.kind === 'file' && f.n.id) { this.emit('open', f.n.id); return; }
         this.unfollow();
         const base = f?.n && f.n.kind !== 'app' ? this.frameOf(f.n) : this.cam, p = f?.p ?? this.grip(x, y).p;
@@ -736,6 +746,9 @@ export class Engine implements MapView {
   private hit(x: number, y: number, touch: boolean, any = false): { id: string | null; n: Node | null; tip?: string } | null {
     if (!this.world) return null;
     const on = this.stage.layers;
+    // the card lies over everything: what is under it is not meant
+    const card = this.agents.cardAt(x, y, touch);
+    if (card) return { id: any ? card : null, n: null };
     const h = (on.agents ? this.agents.hit(x, y, touch) : null) ?? (on.links ? this.links.hit(x, y, touch) : null);
     if (h) return { id: h.id, n: null, tip: h.tip };
     const b = this.boxes.hit(this.stage, x, y, touch);

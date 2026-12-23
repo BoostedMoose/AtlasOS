@@ -25,6 +25,8 @@ export interface MapEvents {
   menu: (thing: string, at: { x: number; y: number }) => void;
   /** the camera began or stopped to follow an agent */
   follow: (agent: string | null) => void;
+  /** the owner folded the card of the chosen agent, or opened it again */
+  card: (open: boolean) => void;
 }
 
 export interface MapView {
@@ -44,6 +46,8 @@ export interface MapView {
   follow(agent: string | null): void;
   /** How the camera goes along. subagents: it keeps those at work in view together with their agent (default false). */
   setFollow(opts: { subagents: boolean }): void;
+  /** The card with what the chosen agent does: open (default), or folded to a small button. */
+  setCard(open: boolean): void;
   home(): void;
   /** Zoom at the middle of the free area; steps > 0: in. */
   zoomBy(steps: number): void;

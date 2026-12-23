@@ -26,6 +26,7 @@ export function attach(v: MapView | null) {
     if (layers) v.setLayers(layers);
     v.setCovered(covered);
     v.setFollow({ subagents: usePrefs.getState().followSubagents });
+    v.setCard(usePrefs.getState().agentCard);
   } else useMapView.setState({ trail: null, following: null, menu: null });
 }
 
@@ -49,7 +50,7 @@ export function setCovered(next: boolean) {
 
 /** the camera goes along with an agent (thing id); null: stop */
 export const follow = (agent: string | null) => view?.follow(agent);
-usePrefs.subscribe((s) => view?.setFollow({ subagents: s.followSubagents }));
+usePrefs.subscribe((s) => { view?.setFollow({ subagents: s.followSubagents }); view?.setCard(s.agentCard); });
 export const mapHome = () => view?.home();
 export const mapZoom = (steps: number) => view?.zoomBy(steps);
 export const highlight = (thing: string | null) => view?.highlight(thing);

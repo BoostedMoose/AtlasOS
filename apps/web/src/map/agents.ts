@@ -25,6 +25,11 @@ export interface AgentsLayer extends MapLayer {
   helpers(id: string): { id: string; at: Node | null }[];
   /** somebody thinks or writes: the words as they come */
   voice(v: Voice): void;
+  /** the card of the chosen agent: open, or folded to a small button */
+  setCard(open: boolean): void;
+  /** the agent whose card, open or folded, lies under a point; null: none. A card that only shows while the pointer is on
+   *  its agent does not count: it cannot be reached. */
+  cardAt(x: number, y: number, touch: boolean): string | null;
 }
 
 /** events older than this are history: they leave heat, but nothing moves for them */
@@ -889,10 +894,14 @@ export function createAgents(): AgentsLayer {
 
   // ── the card of the one that is pointed at or chosen ──
   const shownCard = { id: '', a: 0, key: '', said: [] as string[] };
+  let cardOpen = true;
+  /** where the chosen one's card lies in this frame */
+  let cardBox: (Box & { id: string }) | null = null;
   const PROVIDER: Record<Mate['provider'], string> = { claude: 'Claude', codex: 'Codex', local: 'Local model' };
   /** What it does, where, what it says and what it did before, beside the agent under the pointer; the chosen one keeps
-   *  it open, with more of its history. It never lies on its own family. */
+   *  it open, with more of its history, until the owner folds it. It never lies on its own family. */
   function over(s: Stage) {
+    cardBox = null;
     if (!on) return;
     const able = (id: string | null) => {
       const b = id ? bodies.get(id) : undefined;
@@ -903,6 +912,12 @@ export function createAgents(): AgentsLayer {
     if (shownCard.id !== b.id) { shownCard.id = b.id; shownCard.a = s.reduced ? 1 : 0; shownCard.key = ''; }
     if (shownCard.a < 1) { shownCard.a = Math.min(1, shownCard.a + Math.min(s.dt, 0.1) * 6); s.busy(); }
     const m = b.m, now = crew.now(), v = speaks(m), pinned = !hover || b.id === s.selected;
+    if (pinned && !cardOpen) {
+      const w = D.foldedW(s.ctx), at = beneath(s, b, w, D.FOLDED_H);
+      D.folded(s.ctx, at.x, at.y, w, m.mode, m.rgb, shownCard.a);
+      cardBox = { id: b.id, ...at, w, h: D.FOLDED_H };
+      return;
+    }
     const w = Math.min(D.CARD_W, s.area.r - s.area.l - 12);
     if (w < 180) return;
     // what it says, broken anew only when it has said more
@@ -922,20 +937,39 @@ export function createAgents(): AgentsLayer {
       about: boss ? `for ${boss.name}` : `${PROVIDER[m.provider]}${started ? ` · ${ago(now - started)}` : ''}`,
       path: file ? (m.cwd && file.startsWith(m.cwd + '/') ? file.slice(m.cwd.length + 1) : file) : '',
       said: shownCard.said, thinks: v?.phase === 'think', rows,
-      hint: s.phone ? '' : pinned ? '' : 'Click: keep this open',
+      hint: s.phone ? '' : pinned ? '' : 'Click: keep this open', folds: pinned,
     };
-    // below its family, or above it where there is no room
+    const h = D.cardH(c), { x, y } = beneath(s, b, w, h);
+    D.card(s.ctx, x, y, w, c, shownCard.a, s.t, s.reduced);
+    if (pinned) cardBox = { id: b.id, x, y, w, h };
+    // the times in it go on
+    s.later(1000);
+  }
+  /** the place of a card: below the family of its agent, or above it where there is no room */
+  function beneath(s: Stage, b: Body, w: number, h: number): Pt {
+    const m = b.m;
     const root = (m.kind === 'sub' ? bodies.get(m.parent ?? '') : null) ?? b, R = Math.max(root.r, root.clear, 17);
     let top = Math.min(root.y - R, b.y - b.r - 4), low = Math.max(root.y + R, b.y + b.r + 4);
     for (const k of list) if (k.m.parent === root.id && k.m.kind === 'sub' && shown(k) && k.a > 0.05) { top = Math.min(top, k.y - k.r - 10); low = Math.max(low, k.y + k.r + 10); }
-    const h = D.cardH(c), x = clamp(b.x - 30, s.area.l + 6, Math.max(s.area.l + 6, s.area.r - w - 6));
+    const x = clamp(b.x - 30, s.area.l + 6, Math.max(s.area.l + 6, s.area.r - w - 6));
     // of the two places the one that hides fewer of the others
     const hides = (y: number) => list.reduce((n, o) => n + (o !== b && o.m.parent !== root.id && o !== root && shown(o) && o.a > 0.2 && o.x > x - 8 && o.x < x + w + 8 && o.y > y - 8 && o.y < y + h + 8 ? 1 : 0), 0);
     const below = low + 10 + h <= s.area.b - 6 ? low + 10 : null, above = top - 10 - h >= s.area.t + 6 ? top - 10 - h : null;
     const y = below !== null && above !== null ? (hides(above) < hides(below) ? above : below) : below ?? above ?? clamp(low + 10, s.area.t + 6, Math.max(s.area.t + 6, s.area.b - h - 6));
-    D.card(s.ctx, x, y, w, c, shownCard.a, s.t, s.reduced);
-    // the times in it go on
-    s.later(1000);
+    return { x, y };
+  }
+  function setCard(open: boolean) {
+    if (open === cardOpen) return;
+    cardOpen = open;
+    // it comes up anew in its other form
+    shownCard.id = '';
+  }
+  function cardAt(x: number, y: number, touch: boolean): string | null {
+    const c = on ? cardBox : null;
+    if (!c) return null;
+    // the button is lower than a finger is wide
+    const pad = touch && !cardOpen ? 8 : 0;
+    return x >= c.x - pad && x <= c.x + c.w + pad && y >= c.y - pad && y <= c.y + c.h + pad ? c.id : null;
   }
 
   function voice(v: Voice) {
@@ -1057,5 +1091,5 @@ export function createAgents(): AgentsLayer {
     return `${b.m.name}: ${b.line}${at}`;
   }
 
-  return { data, event, voice, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, over, hit, anchor, atlas: atlasNow, home, helpers };
+  return { data, event, voice, setCard, cardAt, step(s) { stageT = s.t; still = s.reduced; step(s); }, draw, over, hit, anchor, atlas: atlasNow, home, helpers };
 }

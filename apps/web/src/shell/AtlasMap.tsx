@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AtlasEvent } from '@atlas/protocol';
 import type { CreateMap, MapView } from '../map/api.ts';
+import { usePrefs } from '../prefs.ts';
 import { api, onEvent, onVoice, useAtlas } from '../state.ts';
 import { go } from '../ui/index.tsx';
 import { attach, useMapView } from './mapview.ts';
@@ -89,6 +90,7 @@ export function AtlasMap() {
       v.on('trail', (trail) => { useMapView.setState({ trail }); keepInView(trail.map((c) => c.id)); });
       v.on('menu', (thing, at) => useMapView.setState({ menu: { thing, ...at } }));
       v.on('follow', (following) => useMapView.setState({ following }));
+      v.on('card', (open) => usePrefs.getState().setPref('agentCard', open));
 
       // selection both ways; what comes from the map is not echoed back as a flight
       let fromMap: string | null | undefined;

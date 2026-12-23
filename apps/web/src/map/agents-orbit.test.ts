@@ -255,3 +255,32 @@ test('more than two rings hold: the last place counts the rest', () => {
   const seen = Array.from({ length: 30 }, (_, i) => m.hits(`subagent:${i + 1}`)).filter(Boolean).length;
   assert.equal(seen, places - 1);
 });
+
+test('the card of the chosen agent folds to a button and opens again; a card under the pointer alone cannot be reached', () => {
+  const m = map();
+  m.go(60);
+  const over = () => { m.go(1); m.layer.over!(m.s); };
+  /** the box in which the card can be hit */
+  const box = (touch = false) => {
+    let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity;
+    for (let x = 0; x < 1000; x += 2) for (let y = 0; y < 600; y += 2) if (m.layer.cardAt(x, y, touch) === 'agent:a') { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); }
+    return r < l ? null : { w: r - l, h: b - t, x: (l + r) / 2, y: (t + b) / 2 };
+  };
+  over();
+  assert.equal(box(), null, 'nobody is chosen');
+  m.s.hover = 'agent:a'; over();
+  assert.equal(box(), null);
+  m.s.hover = null; m.s.selected = 'agent:a'; over();
+  const open = box()!;
+  assert.ok(open.w > 250);
+  m.layer.setCard(false); over();
+  const small = box()!, finger = box(true)!;
+  assert.ok(small.w < open.w / 2 && small.h < 30);
+  assert.ok(finger.h >= 42, 'a finger finds the button');
+  const a = m.layer.anchor('agent:a')!;
+  assert.equal(m.layer.cardAt(a.x, a.y, true), null, 'the agent itself stays free');
+  m.layer.setCard(true); over();
+  assert.equal(box()!.w, open.w);
+  m.s.layers.agents = false; over();
+  assert.equal(box(), null);
+});

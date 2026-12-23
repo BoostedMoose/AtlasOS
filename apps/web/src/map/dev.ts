@@ -40,6 +40,7 @@ map.on('more', (id, path) => say('more', id, path));
 map.on('open', (id) => say('open', id));
 map.on('menu', (id, at) => say('menu', id, at));
 map.on('follow', (id) => say('follow', id));
+map.on('card', (open) => say('card', open));
 map.on('need', (id, path, what) => {
   say('need', id, path, what);
   // as late as an answer from the server

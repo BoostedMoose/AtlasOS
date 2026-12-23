@@ -335,6 +335,8 @@ export interface Card {
   /** newest first */
   rows: CardRow[];
   hint: string;
+  /** it stays open until it is folded: the sign for that stands in its corner */
+  folds: boolean;
 }
 export const CARD_W = 304;
 const PAD = 11, C_NAME = `600 12.5px ${F_SANS}`, C_ABOUT = `11px ${F_SANS}`, C_LINE = `500 11.5px ${F_SANS}`, C_PATH = `10.5px ${F_MONO}`, C_ROW = `11.5px ${F_SANS}`, C_AGO = `10.5px ${F_SANS}`, C_HINT = `10.5px ${F_SANS}`;
@@ -344,6 +346,27 @@ export const cardRoom = (w: number) => w - PAD * 2 - 9;
 
 export function cardH(c: Card): number {
   return PAD + 20 + 18 + (c.path ? 16 : 0) + (c.said.length ? 7 + c.said.length * 15 : 0) + (c.rows.length ? 15 + c.rows.length * 17 : 0) + (c.hint ? 20 : 0) + PAD - 2;
+}
+
+/** the sign for folding (up) and unfolding (down) */
+function chevron(ctx: Ctx, x: number, y: number, up: boolean) {
+  const k = up ? -2.2 : 2.2;
+  ctx.beginPath(); ctx.moveTo(x - 4.4, y - k); ctx.lineTo(x, y + k); ctx.lineTo(x + 4.4, y - k); ctx.stroke();
+}
+
+// what is left of the card when it is folded: a small button
+const FOLDED = `600 11.5px ${F_SANS}`, FOLDED_TEXT = 'Actions';
+export const FOLDED_H = 28;
+export const foldedW = (ctx: Ctx) => Math.ceil(textW(ctx, FOLDED_TEXT, FOLDED)) + 36;
+export function folded(ctx: Ctx, x: number, y: number, w: number, mode: Mode, rgb: string, a: number) {
+  const was = ctx.globalAlpha, tone = mode === 'waiting' ? RGB.warn : mode === 'failed' ? RGB.bad : rgb, cy = y + FOLDED_H / 2;
+  ctx.globalAlpha = was * a;
+  ctx.beginPath(); ctx.roundRect(x, y, w, FOLDED_H, FOLDED_H / 2);
+  ctx.fillStyle = `rgb(${DARK})`; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = rgba(tone, 0.5); ctx.stroke();
+  ctx.font = FOLDED; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.text2; ctx.fillText(FOLDED_TEXT, x + 12, cy + 0.5);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 1.6; ctx.strokeStyle = C.text2;
+  chevron(ctx, x + w - 15, cy, false);
+  ctx.globalAlpha = was;
 }
 
 export function card(ctx: Ctx, x: number, y: number, w: number, c: Card, a: number, t: number, still: boolean) {
@@ -357,8 +380,9 @@ export function card(ctx: Ctx, x: number, y: number, w: number, c: Card, a: numb
   ctx.textBaseline = 'middle'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   let cy = y + PAD + 9;
   // who it is
-  const aw = c.about ? textW(ctx, c.about, C_ABOUT) : 0;
-  ctx.font = C_ABOUT; ctx.textAlign = 'right'; ctx.fillStyle = C.muted; if (c.about) ctx.fillText(c.about, r, cy + 0.5);
+  const fw = c.folds ? 17 : 0, aw = (c.about ? textW(ctx, c.about, C_ABOUT) : 0) + fw;
+  if (c.folds) { ctx.lineWidth = 1.6; ctx.strokeStyle = C.text2; chevron(ctx, r - 5, cy, true); }
+  ctx.font = C_ABOUT; ctx.textAlign = 'right'; ctx.fillStyle = C.muted; if (c.about) ctx.fillText(c.about, r - fw, cy + 0.5);
   ctx.textAlign = 'left'; ctx.font = C_NAME; ctx.fillStyle = C.text; ctx.fillText(fit(ctx, c.name, w - PAD * 2 - aw - 10, C_NAME), l, cy + 0.5);
   cy += 19;
   // what it does
