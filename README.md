@@ -2,7 +2,46 @@
 
 ![AtlasOS with demo data: two machines, their projects and the agents at work on one map](docs/hero.png)
 
-A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Atlas") that operates it for you. The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
+**AtlasOS is a control center for working with AI agents on your own computers.** It runs on your machine and opens in the browser, on the desktop and on the phone. One live map shows your machines, drives, projects and apps, and the coding agents at work in them. You start agents from there, watch what they do, answer their questions and decide what they may do without asking.
+
+It is not an operating system, and it brings no cloud service of its own. It is a server with a web app that sits on top of Windows or Linux and is made for one person: the owner of the machine.
+
+## The problem it solves
+
+Coding agents such as Claude Code and Codex have become good enough to work on their own for a long time. One of them in one terminal is easy to follow. Several of them, in several projects, are not:
+
+- **You lose the overview.** Every agent lives in its own terminal or editor window. Which one is working, which one is done, which one has been waiting for an answer for an hour? Which files is it changing, and is another agent at the same ones?
+- **You are tied to the desk.** An agent that needs a yes stands still until you are back at the computer.
+- **You choose between nagging and blind trust.** Either you confirm every small step, or you let the agent do anything. What you want lies between: free work inside the project, a question before something is deleted, pushed or published.
+- **Knowledge gets lost.** The next agent does not know what the last one did, what was decided and why. You explain it again each time.
+- **Everything is somewhere else.** Agents, projects, local models, self-hosted apps and usage limits each have their own window, command or address.
+
+AtlasOS puts this in one place, under rules that you set.
+
+## What it does
+
+- **It shows what is going on.** On the map, agents stand at the folder or file they work on, with what they are doing right now, their subagents and who started them. Claude Code and Codex sessions started outside AtlasOS appear too, to look at only.
+- **It brings questions to you.** Whatever needs your decision comes up in one place, on the desktop and on the phone, with what is asked for and by whom.
+- **It keeps agents to your rules.** The server judges the steps of every agent it started. You choose per run whether an agent asks before each change or works on its own in the project (an *Autonomous Loop*), and which steps always come to you.
+- **It remembers for the next agent.** Projects can carry a briefing with their state, open tasks and decisions, and finished runs leave a report. A new agent starts with the briefing and the reports related to its task.
+- **It has an assistant, Atlas.** You talk to it in plain language: "what needs me?", "start the image app", "have an agent fix the failing tests in this project". Atlas looks things up, starts agents and apps once you agree, and tells you how it went.
+- **It runs a local model.** AtlasOS downloads, starts and supervises a model on your own graphics card. Atlas, chats and smaller agent tasks can use it without a subscription.
+- **It gathers the rest.** Files, self-hosted apps, chats, offline Wikipedia, machine load and usage limits are in the same interface.
+
+## Who is who
+
+| | Role |
+|---|---|
+| **You** | the owner. You decide; nobody else can approve anything or change the rules. |
+| **Atlas** | the resident assistant. It operates AtlasOS for you and sends agents, but cannot approve what they ask for. It runs on the local model, or on Claude. |
+| **Agents** | do the work in a project: Claude Code, Codex or the local model. Each has one task. |
+| **AtlasOS** | the server between them. It starts agents, checks their steps against your rules and keeps the record. |
+
+**What stays on your computer:** AtlasOS itself, its database, your settings and everything the local model reads and writes. Claude and Codex are cloud services: what you, an agent or Atlas gives them goes to Anthropic or OpenAI, through your own accounts. Web search and downloads need the internet as well.
+
+**What it is not:** a team tool with several users, a hosted service, or a sandbox that locks a hostile program in. See [Known limits](#known-limits).
+
+The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
 
 ## Start
 
