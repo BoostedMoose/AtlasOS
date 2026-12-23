@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html class="client-nojs vector-feature-language-in-header-enabled vector-feature-language-in-main-menu-disabled vector-feature-language-in-main-page-header-disabled vector-feature-page-tools-pinned-disabled vector-feature-toc-pinned-clientpref-0 vector-toc-not-available vector-feature-main-menu-pinned-disabled vector-feature-limited-width-clientpref-1 vector-feature-limited-width-content-enabled vector-feature-custom-font-size-clientpref-1 vector-feature-appearance-pinned-clientpref-0 skin-theme-clientpref-os vector-sticky-header-enabled skin-thumbsize-clientpref-standard" lang="en" dir="ltr"><head>
+    <meta charset="UTF-8">
+    <title>Bit banging</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" href="./_res_/favicon.png">
+    <link rel="canonical" href="https://en.wikipedia.org/wiki/Bit_banging"> <link href="./_mw_/ext.cite.styles.css" rel="stylesheet" type="text/css">
+    <link href="./_mw_/ext.pygments.css" rel="stylesheet" type="text/css">
+    <link href="./_mw_/ext.wikimediamessages.styles.css" rel="stylesheet" type="text/css">
+    <link href="./_mw_/skins.vector.icons.css" rel="stylesheet" type="text/css">
+    <link href="./_mw_/skins.vector.search.codex.styles.css" rel="stylesheet" type="text/css">
+    <link href="./_mw_/skins.vector.styles.css" rel="stylesheet" type="text/css">
+    <meta name="ResourceLoaderDynamicStyles" content="">
+    
+    <link rel="stylesheet" type="text/css" href="./_mw_/site.styles.css">
+    <link rel="stylesheet" type="text/css" href="./_mw_/noscript.css">
+    <link rel="stylesheet" type="text/css" href="./_res_/footer.css">
+    <link rel="stylesheet" type="text/css" href="./_res_/vector-2022.css">
+  </head>
+  <body class="skin--responsive skin-vector skin-vector-search-vue mediawiki ltr sitedir-ltr mw-hide-empty-elt ns-0 ns-subject page-Bit_banging rootpage-Bit_banging skin-vector-2022 action-view">
+    <div class="mw-page-container">
+      <div class="mw-page-container-inner">
+        <div class="mw-content-container">
+          <main id="content" class="mw-body">
+            <header class="mw-body-header vector-page-titlebar">
+              <h1 id="firstHeading" class="firstHeading mw-first-heading"><span lang="en" dir="ltr"><span class="mw-page-title-main">Bit banging</span></span></h1>
+            </header>
+            <a id="top"></a>
+            <div id="bodyContent" class="vector-body ve-init-mw-desktopArticleTarget-targetContainer" aria-labelledby="firstHeading" data-mw-ve-target-container="">
+              <div id="contentSub">
+                <div id="mw-content-subtitle"></div>
+              </div>
+              <div id="mw-content-text" class="mw-body-content mw-content-ltr" lang="en" dir="ltr"><div class="mw-content-ltr mw-parser-output" lang="en" dir="ltr">
+<style data-mw-deduplicate="TemplateStyles:r1353705441">
+/* start https://en.wikipedia.org/ */
+
+
+.mw-parser-output .hatnote{font-style:italic}.mw-parser-output div.hatnote{padding-left:1.6em;margin-bottom:0.5em}.mw-parser-output .hatnote i{font-style:normal}.mw-parser-output .hatnote+span.mw-empty-elt+.hatnote,.mw-parser-output .hatnote+link+.hatnote{margin-top:-0.5em}@media print{body.ns-0 .mw-parser-output .hatnote{display:none!important}}
+
+
+/* end   https://en.wikipedia.org/ */
+</style><div role="note" class="hatnote navigation-not-searchable">Not to be confused with <a href="Bit-twiddling" class="mw-redirect" title="Bit-twiddling">Bit-twiddling</a>, <a href="Bit-slicing" class="mw-redirect" title="Bit-slicing">Bit-slicing</a>, or <a href="Bit-banding" class="mw-redirect" title="Bit-banding">Bit-banding</a>.</div>
+<style data-mw-deduplicate="TemplateStyles:r1360160623">
+/* start https://en.wikipedia.org/ */
+
+
+.mw-parser-output .ambox{border:1px solid #a2a9b1;border-left:10px solid #36c;background-color:#fbfbfb;box-sizing:border-box}.mw-parser-output .ambox+link+.ambox,.mw-parser-output .ambox+link+style+.ambox,.mw-parser-output .ambox+link+link+.ambox,.mw-parser-output .ambox+.mw-empty-elt+link+.ambox,.mw-parser-output .ambox+.mw-empty-elt+link+style+.ambox,.mw-parser-output .ambox+.mw-empty-elt+link+link+.ambox,.mw-parser-output .ambox+.mw-empty-elt+.ambox,.mw-parser-output .ambox+.mw-empty-elt+.mw-empty-elt+.ambox,.mw-parser-output .ambox+.mw-empty-elt+.mw-empty-elt+.mw-empty-elt+.ambox{margin-top:-1px}html body.mediawiki .mw-parser-output .ambox.mbox-small-left{margin:4px 1em 4px 0;overflow:hidden;width:238px;border-collapse:collapse;font-size:88%;line-height:1.25em}.mw-parser-output .ambox-speedy{border-left:10px solid #b32424;background-color:#fee7e6}.mw-parser-output .ambox-delete{border-left:10px solid #b32424}.mw-parser-output .ambox-content{border-left:10px solid #f28500}.mw-parser-output .ambox-style{border-left:10px solid #fc3}.mw-parser-output .ambox-move{border-left:10px solid #9932cc}.mw-parser-output .ambox-protection{border-left:10px solid #a2a9b1}.mw-parser-output .ambox .mbox-text{border:none;padding:0.25em 0.5em;width:100%}.mw-parser-output .ambox .mbox-image{border:none;padding:2px 0 2px 0.5em;text-align:center}.mw-parser-output .ambox .mbox-imageright{border:none;padding:2px 0.5em 2px 0;text-align:center}.mw-parser-output .ambox .mbox-empty-cell{border:none;padding:0;width:1px}.mw-parser-output .ambox .mbox-image-div{width:52px}@media(min-width:720px){.mw-parser-output .ambox{margin:0 10%}}@media print{body.ns-0 .mw-parser-output .ambox{display:none!important}}
+
+
+/* end   https://en.wikipedia.org/ */
+</style>
+<p class="mw-empty-elt">
+
+</p><p><b>Bit banging</b> is a <a href="Term_of_art" class="mw-redirect" title="Term of art">term of art</a> that describes a method of <a href="Digital_electronics" title="Digital electronics">digital</a> <a href="Data_transmission" class="mw-redirect" title="Data transmission">data transmission</a> as using <a href="General-purpose_input/output" title="General-purpose input/output">general-purpose input/output</a> (GPIO) instead of <a href="Computer_hardware" title="Computer hardware">computer hardware</a> that is intended specifically for <a href="Data_communication" title="Data communication">data communication</a>.<sup id="cite_ref-Analog_devices_-_Glossary_of_EE_Terms_1-0" class="reference"><a href="#cite_note-Analog_devices_-_Glossary_of_EE_Terms-1"><span class="cite-bracket">[</span>1<span class="cite-bracket">]</span></a></sup> Controlling <a href="Software" title="Software">software</a> is responsible for satisfying <a href="Communication_protocol" title="Communication protocol">protocol</a> <a href="Requirement" title="Requirement">requirements</a> including timing which can be challenging due to limited host <a href="System_resources" class="mw-redirect" title="System resources">system resources</a> and competing demands on the software. 
+</p><p>In contrast, dedicated communication hardware (e.g., <a href="UART" class="mw-redirect" title="UART">UART</a>, <a href="Serial_Peripheral_Interface" title="Serial Peripheral Interface">SPI</a>, <a href="I%C2%B2C" class="mw-redirect" title="I²C">I²C</a>) satisfies protocol requirements which tends to reduce the <a href="Execution_(computing)" title="Execution (computing)">runtime load</a> on the controlling system – software and its host <a href="Processor_(computing)" title="Processor (computing)">processor</a>. In particular, some communication hardware provides <a href="Data_buffer" title="Data buffer">data buffering</a> to lower the runtime load of the controlling system. There are also peripheral devices dedicated to bit-banging called <a href="Programmable_input/output" title="Programmable input/output">programmable input/output</a>, combining the flexibility of bit-banging and the low runtime-load of dedicated hardware.
+</p><p>The bit banging method may allow a computer to support a protocol with limited or no hardware changes and therefore bit banging can be a lower cost option since changing software is typically less expensive than changing hardware. 
+</p><p>Bit banging is commonly used in <a href="Embedded_systems" class="mw-redirect" title="Embedded systems">embedded systems</a>.<sup id="cite_ref-Predko_2000_2-0" class="reference"><a href="#cite_note-Predko_2000-2"><span class="cite-bracket">[</span>2<span class="cite-bracket">]</span></a></sup> 
+</p><p>Choosing between bit banging and dedicated communication hardware involves <a href="Trade-off" title="Trade-off">trade-offs</a> between load, performance and reliability on one hand, and availability of hardware on the other. Bit banging consumes more processing resources than using dedicated hardware. The processor spends much of its time controlling data lines which precludes other processing. Also, unless hardware interrupt latency is uniform such as in early models of <a href="PIC_microcontrollers#Performance" title="PIC microcontrollers">Atmel PICs</a>, and other guarantees made that are usually found in <a href="Barrel_processor" title="Barrel processor">barrel processor</a> designs such as the <a href="CDC_6600" title="CDC 6600">CDC 6600</a> I/O co-processor, bit banging typically results in a lower quality signal – with more <a href="Jitter" title="Jitter">jitter</a> and <a href="Glitch" title="Glitch">glitches</a> – especially if the processor is performing other tasks simultaneously. However, if the software is interrupt-driven by the signal, the signal quality may be better, especially if control signals such as <a href="RS-232#RTS/CTS_handshaking" title="RS-232">RTS, CTS</a>, or <a href="Data_Carrier_Detect" title="Data Carrier Detect">DCD</a> are available. Bit banging may be the only solution when dedicated communication hardware is not available.
+</p><p><br>
+</p>
+
+<div class="mw-heading mw-heading2"><h2 id="Example">Example</h2></div>
+<p>The following <a href="C_(programming_language)" title="C (programming language)">C language</a> code example transmits a byte of data on an <a href="Serial_Peripheral_Interface_Bus" class="mw-redirect" title="Serial Peripheral Interface Bus">SPI</a> bus via bit banging.
+</p>
+<div class="mw-highlight mw-highlight-lang-c mw-content-ltr" dir="ltr"><pre><span></span><span class="kt">void</span><span class="w"> </span><span class="nf">send_8bit_serial_data</span><span class="p">(</span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">data</span><span class="p">)</span><span class="w"> </span>
+<span class="p">{</span>
+<span class="w">   </span><span class="c1">// select device (active low)</span>
+<span class="w">   </span><span class="n">output_low</span><span class="p">(</span><span class="n">SD_CS</span><span class="p">);</span>
+
+<span class="w">   </span><span class="c1">// send bits 7..0</span>
+<span class="w">   </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">8</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">++</span><span class="p">)</span>
+<span class="w">   </span><span class="p">{</span>
+<span class="w">       </span><span class="c1">// consider leftmost bit</span>
+<span class="w">       </span><span class="c1">// set line high if bit is 1, low if bit is 0</span>
+<span class="w">       </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">data</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="mh">0x80</span><span class="p">)</span>
+<span class="w">           </span><span class="n">output_high</span><span class="p">(</span><span class="n">SD_DI</span><span class="p">);</span>
+<span class="w">       </span><span class="k">else</span>
+<span class="w">           </span><span class="n">output_low</span><span class="p">(</span><span class="n">SD_DI</span><span class="p">);</span>
+
+<span class="w">       </span><span class="c1">// pulse the clock state to indicate that bit value should be read</span>
+<span class="w">       </span><span class="n">output_low</span><span class="p">(</span><span class="n">SD_CLK</span><span class="p">);</span>
+<span class="w">       </span><span class="n">delay</span><span class="p">();</span>
+<span class="w">       </span><span class="n">output_high</span><span class="p">(</span><span class="n">SD_CLK</span><span class="p">);</span>
+
+<span class="w">       </span><span class="c1">// shift byte left so next bit will be leftmost</span>
+<span class="w">       </span><span class="n">data</span><span class="w"> </span><span class="o">&lt;&lt;=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="w">   </span><span class="p">}</span>
+
+<span class="w">   </span><span class="c1">// deselect device</span>
+<span class="w">   </span><span class="n">output_high</span><span class="p">(</span><span class="n">SD_CS</span><span class="p">);</span>
+<span class="p">}</span>
+</pre></div>
+<div class="mw-heading mw-heading2"><h2 id="See_also">See also</h2></div>
+<ul><li><a href="1-bit_architecture" class="mw-redirect" title="1-bit architecture">1-bit architecture</a>&nbsp;– Computer architecture bit width<span style="display:none" class="category-annotation-with-redirected-description">Pages displaying short descriptions of redirect targets</span></li>
+<li><a href="Bit_manipulation" title="Bit manipulation">Bit manipulation</a>&nbsp;– Algorithmically modifying data below the word level</li>
+<li><a href="Bit_stream" class="mw-redirect" title="Bit stream">Bit stream</a>&nbsp;– Sequence of binary digits<span style="display:none" class="category-annotation-with-redirected-description">Pages displaying short descriptions of redirect targets</span></li>
+<li><a href="Bit_twiddler_(disambiguation)" class="mw-redirect mw-disambig" title="Bit twiddler (disambiguation)">Bit twiddler (disambiguation)</a></li>
+<li><a href="Bit-serial_architecture" title="Bit-serial architecture">Bit-serial architecture</a>&nbsp;– Computational system in which data are sent one bit at a time down a wire</li>
+<li><a href="Fast_loader" title="Fast loader">Fast loader</a>&nbsp;– Software acceleration program for file loading</li>
+<li><a href="FTDI" title="FTDI">FTDI</a>&nbsp;– Scottish semiconductor device design company</li>
+<li><a href="Integrated_Woz_Machine" title="Integrated Woz Machine">Integrated Woz Machine</a>&nbsp;– Single-chip version of the floppy disk controller for the Apple II (IWM)</li>
+<li><a href="Light_pen" title="Light pen">Light pen</a>&nbsp;– Computer input device</li>
+<li><a href="Polling_(computer_science)" title="Polling (computer science)">Polling (computer science)</a>&nbsp;– Process of device status sampling</li>
+<li><a href="Software-defined_radio" title="Software-defined radio">Software-defined radio</a>&nbsp;– Radio communication system implemented in software</li>
+<li><a href="Virtual_machine" title="Virtual machine">Virtual machine</a>&nbsp;– Software that emulates an entire computer</li></ul>
+<div class="mw-heading mw-heading2"><h2 id="References">References</h2></div>
+<div class="mw-references-wrap"><ol class="references">
+<li id="cite_note-Analog_devices_-_Glossary_of_EE_Terms-1"><span class="mw-cite-backlink"><b><a href="#cite_ref-Analog_devices_-_Glossary_of_EE_Terms_1-0">^</a></b></span> <span class="reference-text"><style data-mw-deduplicate="TemplateStyles:r1333433106">
+/* start https://en.wikipedia.org/ */
+
+
+.mw-parser-output cite.citation{font-style:inherit;word-wrap:break-word}.mw-parser-output .citation q{quotes:"\"""\"""'""'"}.mw-parser-output .citation:target{background-color:rgba(0,127,255,0.133)}.mw-parser-output .id-lock-free.id-lock-free a{background:url("./_mw_/Lock-green.svg")right 0.1em center/9px no-repeat}.mw-parser-output .id-lock-limited.id-lock-limited a,.mw-parser-output .id-lock-registration.id-lock-registration a{background:url("./_mw_/Lock-gray-alt-2.svg")right 0.1em center/9px no-repeat}.mw-parser-output .id-lock-subscription.id-lock-subscription a{background:url("./_mw_/Lock-red-alt-2.svg")right 0.1em center/9px no-repeat}.mw-parser-output .cs1-ws-icon a{background:url("./_mw_/Wikisource-logo.svg")right 0.1em center/12px no-repeat}body:not(.skin-timeless):not(.skin-minerva) .mw-parser-output .id-lock-free a,body:not(.skin-timeless):not(.skin-minerva) .mw-parser-output .id-lock-limited a,body:not(.skin-timeless):not(.skin-minerva) .mw-parser-output .id-lock-registration a,body:not(.skin-timeless):not(.skin-minerva) .mw-parser-output .id-lock-subscription a,body:not(.skin-timeless):not(.skin-minerva) .mw-parser-output .cs1-ws-icon a{background-size:contain;padding:0 1em 0 0}.mw-parser-output .cs1-code{color:inherit;background:inherit;border:none;padding:inherit}.mw-parser-output .cs1-hidden-error{display:none;color:var(--color-error,#bf3c2c)}.mw-parser-output .cs1-visible-error{color:var(--color-error,#bf3c2c)}.mw-parser-output .cs1-maint{display:none;color:#085;margin-left:0.3em}.mw-parser-output .cs1-kern-left{padding-left:0.2em}.mw-parser-output .cs1-kern-right{padding-right:0.2em}.mw-parser-output .citation .mw-selflink{font-weight:inherit}@media screen{.mw-parser-output .cs1-format{font-size:95%}html.skin-theme-clientpref-night .mw-parser-output .cs1-maint{color:#18911f}}@media screen and (prefers-color-scheme:dark){html.skin-theme-clientpref-os .mw-parser-output .cs1-maint{color:#18911f}}
+
+
+/* end   https://en.wikipedia.org/ */
+</style><cite class="citation web cs1"><a rel="nofollow" class="external text" href="https://www.analog.com/en/resources/glossary/bit_banging.html">"Analog Devices Glossary of Electrical Engineering (EE) Terms"</a><span class="reference-accessdate">. Retrieved <span class="nowrap">2024-09-22</span></span>.</cite><span title="ctx_ver=Z39.88-2004&amp;rft_val_fmt=info%3Aofi%2Ffmt%3Akev%3Amtx%3Abook&amp;rft.genre=unknown&amp;rft.btitle=Analog+Devices+Glossary+of+Electrical+Engineering+%28EE%29+Terms&amp;rft_id=https%3A%2F%2Fwww.analog.com%2Fen%2Fresources%2Fglossary%2Fbit_banging.html&amp;rfr_id=info%3Asid%2Fen.wikipedia.org%3ABit+banging" class="Z3988"></span></span>
+</li>
+<li id="cite_note-Predko_2000-2"><span class="mw-cite-backlink"><b><a href="#cite_ref-Predko_2000_2-0">^</a></b></span> <span class="reference-text"><cite id="CITEREFPredko2000" class="citation book cs1">Predko, Michael (2000). <span class="id-lock-registration" title="Free registration required"><a rel="nofollow" class="external text" href="https://archive.org/details/programmingcusto00pred_0"><i>Programming and customizing PICmicro microcontrollers</i></a></span> (2nd&nbsp;ed.). <a href="McGraw-Hill_Professional" class="mw-redirect" title="McGraw-Hill Professional">McGraw-Hill Professional</a>. pp.&nbsp;<a rel="nofollow" class="external text" href="https://archive.org/details/programmingcusto00pred_0/page/10">10</a>–12. <a href="ISBN_(identifier)" class="mw-redirect" title="ISBN (identifier)">ISBN</a>&nbsp;<bdi>978-0-07-136172-9</bdi>.</cite><span title="ctx_ver=Z39.88-2004&amp;rft_val_fmt=info%3Aofi%2Ffmt%3Akev%3Amtx%3Abook&amp;rft.genre=book&amp;rft.btitle=Programming+and+customizing+PICmicro+microcontrollers&amp;rft.pages=10-12&amp;rft.edition=2nd&amp;rft.pub=McGraw-Hill+Professional&amp;rft.date=2000&amp;rft.isbn=978-0-07-136172-9&amp;rft.aulast=Predko&amp;rft.aufirst=Michael&amp;rft_id=https%3A%2F%2Farchive.org%2Fdetails%2Fprogrammingcusto00pred_0&amp;rfr_id=info%3Asid%2Fen.wikipedia.org%3ABit+banging" class="Z3988"></span></span>
+</li>
+</ol></div>
+<div class="mw-heading mw-heading2"><h2 id="External_links">External links</h2></div>
+<ul><li><a rel="nofollow" class="external text" href="http://www.brouhaha.com/~eric/pic/bitbanging.html">Notes on bit-banging async serial</a></li>
+<li><a rel="nofollow" class="external text" href="http://www.dnatechindia.com/Tutorial/8051-Tutorial/BIT-BANGING.html">Bit banging for Async Serial Communication</a></li>
+<li><a rel="nofollow" class="external text" href="http://www.ganssle.com/articles/auart.htm">Bit banging for RS-232</a></li>
+<li><a rel="nofollow" class="external text" href="https://codinglab.blogspot.com/2008/10/i2c-on-avr-using-bit-banging.html">I2C on AVR using bit banging</a></li>
+<li><a rel="nofollow" class="external text" href="https://web.archive.org/web/20120823060749/http://www.maxim-ic.com/app-notes/index.mvp/id/3524">Efficient bit-banged SPI for 8051 microcontroller</a></li></ul></div><!--htdig_noindex--><div><div class="zim-footer">
+    This article is issued from <a class="external text" title="Last edited on 2026-04-30" href="https://en.wikipedia.org/wiki/?title=Bit_banging&amp;oldid=1351853355">Wikipedia</a>. The text is available under <a class="external text" href="https://creativecommons.org/licenses/by-sa/4.0/deed.en">Creative Commons Attribution-Share Alike 4.0</a> unless otherwise noted. Additional terms may apply for the media files.
+</div>
+</div><!--/htdig_noindex--></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+     <script src="./_webp_/webpHandler.js"></script>
+  
+
+</body></html>

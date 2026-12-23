@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Map · test page</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0e0e11; overflow: hidden; }
+      #ground { position: fixed; inset: 0; }
+      #ground canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #info { position: fixed; left: 50%; transform: translateX(-50%); bottom: 6px; font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #8e8c96; pointer-events: none; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="ground"><canvas id="scene"></canvas></div>
+    <div id="info"></div>
+    <script type="module" src="./dev.ts"></script>
+  </body>
+</html>

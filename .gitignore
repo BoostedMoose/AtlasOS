@@ -57,19 +57,16 @@ setup-code.txt
 .vscode/
 .idea/
 
-# --- tests, their data and the pages for development ---
-*.test.ts
-*.test.tsx
-/apps/server/src/testing/
-/apps/server/src/modules/*/fixtures/
-/apps/server/src/modules/*/fixtures.ts
-/apps/web/src/atlas/dev.*
-/apps/web/src/atlas/fixture-real.ts
-/apps/web/src/map/dev.*
-/apps/web/src/sheets/dev.*
-/apps/web/src/sheets/dev-data.ts
-/apps/web/src/sheets/node-test.d.ts
-/apps/web/src/panels/settings/preview.*
+# --- results of tests (the tests themselves are in git) ---
+/test-results/
+/playwright-report/
+.nyc_output/
+*.lcov
+lcov.info
+junit*.xml
+*.tap
+*.heapsnapshot
+*.cpuprofile
 
 # --- operating system ---
 Thumbs.db
