@@ -7,13 +7,13 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Access } from '../../kernel/services.ts';
+import { cookieValue, readCookie } from './cookie.ts';
 import { HostList, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
 import type { HostPart } from './guard.ts';
 import { Lockout, lockoutKey, waitText } from './lockout.ts';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
-import { AccessStore, SESSION_MS } from './sessions.ts';
+import { AccessStore } from './sessions.ts';
 
-const COOKIE = 'atlas_session';
 const WRITING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 interface Seen {
@@ -30,23 +30,6 @@ const header = (req: FastifyRequest, name: string): string | undefined => {
 
 /** "::ffff:192.168.1.5" → "192.168.1.5" */
 const clientIp = (req: FastifyRequest) => (req.ip ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
-
-function readCookie(req: FastifyRequest): string | undefined {
-  const parsed = (req as { cookies?: Record<string, string | undefined> }).cookies;
-  if (parsed) return parsed[COOKIE];
-  const raw = header(req, 'cookie') ?? '';
-  for (const part of raw.split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === COOKIE) return decodeURIComponent(part.slice(i + 1).trim());
-  }
-  return undefined;
-}
-
-const isHttps = (req: FastifyRequest) => req.protocol === 'https';
-
-function cookieValue(token: string, req: FastifyRequest, maxAgeSec = Math.floor(SESSION_MS / 1000)): string {
-  return `${COOKIE}=${token}; Max-Age=${maxAgeSec}; Path=/; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`;
-}
 
 const bodyOf = (req: FastifyRequest): Record<string, unknown> =>
   (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}) as Record<string, unknown>;
