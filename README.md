@@ -9,6 +9,7 @@ A self-hosted control center for one owner: a map of your machines, places, proj
 - The web app is built on the first start. After changing web code, run `npm run build`; the running server serves the new build without a restart.
 - Open `http://localhost:4780`.
 - To start it with the computer: Settings → Advanced → Start with the computer (Windows: when you sign in, without a window; Linux: a systemd user service).
+- To start it on Windows before anyone signs in, e.g. after an update at night: run `powershell -ExecutionPolicy Bypass -File .\boot-start.ps1` once. It needs administrator rights and your Windows password. When you sign in, AtlasOS moves to your desktop as soon as no agent is at work. `-Remove` takes it away again.
 - On Windows an icon next to the clock (hidden icons) opens AtlasOS in the browser and can restart or stop it.
 
 To stop it: Settings → Advanced, the icon next to the clock, or Ctrl+C in its window. Agents it runs are ended and everything is saved first.
