@@ -14,6 +14,7 @@ import { leaveTranscript, useTalk } from '../ui/talk.ts';
 import { closeArtifact, useTile } from '../artifact/store.ts';
 import { ArtifactTile } from '../artifact/Tile.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
+import { AtlasBlob } from './AtlasBlob.tsx';
 import { AtlasTab } from './AtlasTab.tsx';
 import { LAYERS, Mount, SIDEWAYS, useContextTabs, useLayer, useMedia, useVisualViewport } from './common.tsx';
 import { useCrew } from './crew.ts';
@@ -149,7 +150,7 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
           <button type="button" className="pback" onClick={goOut} aria-label="One level out"><Chevron dir="left" /></button>
           <MapTrail />
         </> : <>
-          <svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true"><rect x="2.5" y="6.5" width="17" height="9" rx="2" fill="none" stroke="var(--color-teal)" transform="skewX(-14) translate(2 0)" /><circle cx="11" cy="11" r="2" fill="var(--color-text)" /><path d="M11 2v4M11 16v4" stroke="var(--color-teal)" opacity=".6" /></svg>
+          <AtlasBlob size={24} className="ptop-blob" />
           <b>AtlasOS</b><span className="mu">{working ? `${working} working` : 'all quiet'}</span>
         </>}
       </div>
