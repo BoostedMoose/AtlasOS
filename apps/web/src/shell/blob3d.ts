@@ -1,10 +1,9 @@
-// Atlas's 3D blob: a living, breathing form that moves continuously, morphs organically, and responds to touch and
-// mouse movement. It draws on a canvas with shading that suggests depth. Two instances: one in the top bar's brand,
-// one floating over the map.
+// Atlas's 3D voxel blob: a living, breathing form made of pixels that move continuously, morph organically, and respond
+// to touch and mouse movement. It draws on a canvas as a grid of cells with shading that suggests depth.
 
-/** blob radius in pixels */
-export const SIZE = 24;
-const LOBES = 5;
+/** cells along one side; odd, so that the core has a middle */
+export const GRID = 11;
+const MID = (GRID - 1) / 2;
 const TWO_PI = Math.PI * 2;
 
 export interface BlobState {
@@ -18,7 +17,6 @@ export interface BlobState {
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
-const ease = (v: number) => { const x = clamp(v); return x * x * (3 - 2 * x); };
 
 const noise2d = (() => {
   const P = Array.from({ length: 256 }, (_, i) => i);
@@ -43,106 +41,82 @@ function fbm(x: number, y: number, octaves = 3): number {
   return v / max;
 }
 
-export function blobRadius(angle: number, state: BlobState): number {
+function blobRadiusAt(angle: number, state: BlobState): number {
   const { t, work, hover, press, mx, my } = state;
   const mouseAngle = Math.atan2(my, mx);
   const mouseDist = Math.sqrt(mx * mx + my * my);
-  const mouseInfluence = clamp(mouseDist / 100, 0, 1) * 0.15;
+  const mouseInfluence = clamp(mouseDist / 100, 0, 1) * 0.12;
   const towardsMouse = Math.cos(angle - mouseAngle) * mouseInfluence;
 
-  const lobes = fbm(Math.cos(angle) * 1.5 + t * 0.3, Math.sin(angle) * 1.5 + t * 0.2) * 0.25;
-  const wobble = fbm(Math.cos(angle) * 2.5 + t * 0.8, Math.sin(angle) * 2.5 - t * 0.6) * lerp(0.08, 0.18, work);
-  const breath = Math.sin(t * 1.2) * 0.04 + Math.sin(t * 2.1) * 0.02;
-  const pulse = hover * Math.sin(t * 6) * 0.06;
-  const squeeze = press * 0.12;
+  const lobes = fbm(Math.cos(angle) * 1.2 + t * 0.25, Math.sin(angle) * 1.2 + t * 0.18) * 0.2;
+  const wobble = fbm(Math.cos(angle) * 2 + t * 0.6, Math.sin(angle) * 2 - t * 0.5) * lerp(0.06, 0.14, work);
+  const breath = Math.sin(t * 1.1) * 0.03 + Math.sin(t * 1.9) * 0.015;
+  const pulse = hover * Math.sin(t * 5) * 0.04;
+  const squeeze = press * 0.1;
 
   return 1 + lobes + wobble + breath + pulse - squeeze + towardsMouse;
 }
 
-export function blobPoint(angle: number, r: number, state: BlobState): { x: number; y: number; z: number } {
-  const { t, mx, my } = state;
-  const tiltX = clamp(mx / 150, -0.4, 0.4);
-  const tiltY = clamp(my / 150, -0.4, 0.4);
+interface Voxel { x: number; y: number; a: number; z: number; core: boolean }
 
-  const x = Math.cos(angle) * r;
-  const y = Math.sin(angle) * r;
-  const bulge = fbm(x * 0.03 + t * 0.15, y * 0.03 + t * 0.12, 2) * 0.4 + 0.3;
-  const z = bulge + tiltX * Math.cos(angle) * 0.3 + tiltY * Math.sin(angle) * 0.3;
+function voxels(state: BlobState): Voxel[] {
+  const out: Voxel[] = [];
+  const { t, work, hover, mx, my } = state;
+  const tiltX = clamp(mx / 200, -0.3, 0.3);
+  const tiltY = clamp(my / 200, -0.3, 0.3);
 
-  return { x, y, z };
+  const baseRadius = 3.8 + hover * 0.3 + work * 0.2;
+  const coreRadius = 1.2 + work * 0.4;
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const dx = x - MID, dy = y - MID;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const angle = Math.atan2(dy, dx);
+
+      const r = blobRadiusAt(angle, state) * baseRadius;
+      if (dist > r + 0.3) continue;
+
+      const isCore = dist < coreRadius;
+      const edgeFade = clamp(1 - (dist - r + 0.5) / 0.8, 0, 1);
+
+      const heightNoise = fbm(x * 0.4 + t * 0.2, y * 0.4 + t * 0.15, 2);
+      const baseZ = (1 - dist / r) * 0.6 + heightNoise * 0.25;
+      const tilt = tiltX * (dx / MID) * 0.2 + tiltY * (dy / MID) * 0.2;
+      const z = clamp(baseZ + tilt + (isCore ? 0.15 : 0), 0, 1);
+
+      const flicker = fbm(x * 0.8 + t * 1.2, y * 0.8 - t * 0.9) * 0.08;
+      const a = clamp(edgeFade * (0.7 + z * 0.3 + flicker + (isCore ? 0.2 : 0)), 0, 1);
+
+      if (a > 0.05) out.push({ x, y, a, z, core: isCore });
+    }
+  }
+  return out;
 }
 
 export function drawBlob(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, state: BlobState, colors: { ring: string; core: string }) {
-  const { work, hover, press } = state;
-  const scale = size / 2;
-  const steps = 64;
+  const cell = size / GRID;
+  const gap = cell > 3 ? Math.max(1, Math.round(cell / 6)) : 0;
+  const edge = (size - cell * GRID) / 2;
+  const startX = cx - size / 2 + edge;
+  const startY = cy - size / 2 + edge;
 
-  const points: { x: number; y: number; z: number }[] = [];
-  for (let i = 0; i < steps; i++) {
-    const angle = (i / steps) * TWO_PI;
-    const r = blobRadius(angle, state) * scale;
-    const p = blobPoint(angle, r, state);
-    points.push({ x: cx + p.x, y: cy + p.y, z: p.z });
+  const vs = voxels(state);
+
+  for (const v of vs) {
+    const lightness = 0.4 + v.z * 0.5;
+    const saturation = v.core ? 0.5 : 0.35;
+    const hue = v.core ? 175 : 180;
+
+    const r = Math.round((0.2 + lightness * 0.5) * 255 * (v.core ? 0.7 : 0.5));
+    const g = Math.round((0.5 + lightness * 0.4) * 255 * (v.core ? 0.95 : 0.85));
+    const b = Math.round((0.5 + lightness * 0.5) * 255 * (v.core ? 0.95 : 0.9));
+
+    ctx.globalAlpha = v.a;
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(startX + v.x * cell, startY + v.y * cell, cell - gap, cell - gap);
   }
-
-  const baseHue = 180;
-  const saturation = lerp(45, 65, work + hover * 0.3);
-  const lightness = lerp(48, 58, hover * 0.5 + press * 0.2);
-
-  const grad = ctx.createRadialGradient(cx - scale * 0.3, cy - scale * 0.3, 0, cx, cy, scale * 1.2);
-  grad.addColorStop(0, `hsla(${baseHue}, ${saturation}%, ${lightness + 25}%, 0.95)`);
-  grad.addColorStop(0.4, `hsla(${baseHue}, ${saturation}%, ${lightness + 10}%, 0.9)`);
-  grad.addColorStop(0.7, `hsla(${baseHue}, ${saturation}%, ${lightness}%, 0.85)`);
-  grad.addColorStop(1, `hsla(${baseHue + 15}, ${saturation - 10}%, ${lightness - 15}%, 0.8)`);
-
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 0; i < steps; i++) {
-    const p0 = points[i];
-    const p1 = points[(i + 1) % steps];
-    const cpx = (p0.x + p1.x) / 2;
-    const cpy = (p0.y + p1.y) / 2;
-    ctx.quadraticCurveTo(p0.x, p0.y, cpx, cpy);
-  }
-  ctx.closePath();
-
-  ctx.shadowColor = `hsla(${baseHue}, 50%, 30%, 0.4)`;
-  ctx.shadowBlur = size * 0.3;
-  ctx.shadowOffsetX = size * 0.05;
-  ctx.shadowOffsetY = size * 0.08;
-
-  ctx.fillStyle = grad;
-  ctx.fill();
-
-  ctx.shadowColor = 'transparent';
-  ctx.shadowBlur = 0;
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 0;
-
-  const highlightSize = scale * lerp(0.35, 0.45, hover);
-  const highlightX = cx - scale * 0.25;
-  const highlightY = cy - scale * 0.25;
-  const highlight = ctx.createRadialGradient(highlightX, highlightY, 0, highlightX, highlightY, highlightSize);
-  highlight.addColorStop(0, `hsla(${baseHue - 10}, 60%, 90%, ${lerp(0.6, 0.85, hover)})`);
-  highlight.addColorStop(0.5, `hsla(${baseHue}, 50%, 80%, 0.2)`);
-  highlight.addColorStop(1, 'transparent');
-
-  ctx.beginPath();
-  ctx.arc(highlightX, highlightY, highlightSize, 0, TWO_PI);
-  ctx.fillStyle = highlight;
-  ctx.fill();
-
-  if (work > 0.1) {
-    const coreSize = scale * lerp(0.2, 0.35, work) * (1 + Math.sin(state.t * 4) * 0.1);
-    const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreSize);
-    coreGrad.addColorStop(0, `hsla(${baseHue + 30}, 70%, 70%, ${work * 0.9})`);
-    coreGrad.addColorStop(0.6, `hsla(${baseHue + 20}, 60%, 55%, ${work * 0.5})`);
-    coreGrad.addColorStop(1, 'transparent');
-    ctx.beginPath();
-    ctx.arc(cx, cy, coreSize, 0, TWO_PI);
-    ctx.fillStyle = coreGrad;
-    ctx.fill();
-  }
+  ctx.globalAlpha = 1;
 }
 
 export interface BlobHandle {
@@ -153,11 +127,9 @@ export interface BlobHandle {
 export function runBlob(canvas: HTMLCanvasElement, opts: { size?: number; onMap?: boolean } = {}): BlobHandle {
   const ctx = canvas.getContext('2d');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  const size = opts.size ?? SIZE;
 
   const state: BlobState = { t: Math.random() * 100, work: 0, hover: 0, press: 0, mx: 0, my: 0 };
   let working = false, last = 0, seen = false, timer = 0, frame = 0;
-  let ring = '', core = '';
   let rect: DOMRect | null = null;
 
   const updateRect = () => { rect = canvas.getBoundingClientRect(); };
@@ -167,7 +139,7 @@ export function runBlob(canvas: HTMLCanvasElement, opts: { size?: number; onMap?
     if (!ctx || !side) return;
     if (canvas.width !== side) { canvas.width = canvas.height = side; updateRect(); }
     ctx.clearRect(0, 0, side, side);
-    drawBlob(ctx, side / 2, side / 2, side * 0.9, state, { ring, core });
+    drawBlob(ctx, side / 2, side / 2, side * 0.92, state, { ring: '', core: '' });
   };
 
   const step = (now: number) => {
@@ -182,7 +154,7 @@ export function runBlob(canvas: HTMLCanvasElement, opts: { size?: number; onMap?
     state.press = lerp(state.press, 0, dt * 6);
 
     paint();
-    timer = window.setTimeout(() => { frame = requestAnimationFrame(step); }, state.work > 0.1 || state.hover > 0.1 ? 25 : 50);
+    timer = window.setTimeout(() => { frame = requestAnimationFrame(step); }, state.work > 0.1 || state.hover > 0.1 ? 30 : 60);
   };
 
   const halt = () => { clearTimeout(timer); cancelAnimationFrame(frame); timer = frame = last = 0; };
@@ -190,9 +162,6 @@ export function runBlob(canvas: HTMLCanvasElement, opts: { size?: number; onMap?
   const look = () => {
     halt();
     if (!seen || document.hidden) return;
-    const css = getComputedStyle(canvas);
-    ring = css.getPropertyValue('--px').trim() || css.getPropertyValue('--color-teal').trim();
-    core = css.getPropertyValue('--px-core').trim() || css.getPropertyValue('--color-text').trim();
     if (motion.matches) paint();
     else frame = requestAnimationFrame(step);
   };
