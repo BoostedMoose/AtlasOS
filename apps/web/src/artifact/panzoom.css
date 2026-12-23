@@ -1,0 +1,10 @@
+/* A picture to look at closely (PanZoom.tsx). */
+.pz { position: relative; flex: 1; min-height: 0; background: var(--page); }
+.pz.paper { background: #fff; }
+.pz-box { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+.pz-box.pz-close { cursor: grab; } .pz-box.pz-close:active { cursor: grabbing; }
+.pz-box img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; user-select: none; }
+.pz-bar { position: absolute; right: 12px; bottom: 12px; display: flex; border: 1px solid var(--l2); border-radius: 10px; background: var(--glassHi); overflow: hidden; }
+.pz-bar button { min-width: 34px; height: 30px; padding: 0 8px; text-align: center; font: 12px var(--mono); color: var(--tx2); }
+.pz-bar button:hover { background: var(--c3); color: var(--tx); }
+.phone .pz-bar button { min-width: 44px; height: 44px; }

@@ -23,9 +23,10 @@
 .afile > svg { color: var(--mu); flex: none; margin-right: 4px; }
 .afile:hover .n { color: var(--tealT); }
 .afile .fic { width: 34px; height: 34px; border-radius: 7px; flex: none; }
-.lbox { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; background: color-mix(in srgb, var(--color-ground) 90%, transparent); }
-.lbox img { max-width: 100%; min-height: 0; max-height: calc(100% - 60px); object-fit: contain; border-radius: 8px; }
-.lbar { display: flex; align-items: center; gap: 10px; max-width: 100%; font-size: 12px; }
+.lbox { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; touch-action: none; overscroll-behavior: contain; padding-top: env(safe-area-inset-top); background: color-mix(in srgb, var(--color-ground) 94%, transparent); }
+.lbox .pz { background: none; }
+.lbar { flex: none; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 12px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--color-ground); }
+.lbar .mu { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lbar .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .imghint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--warn); padding: 4px 7px; }
 .phone .dfile .rm { width: 40px; height: 44px; }

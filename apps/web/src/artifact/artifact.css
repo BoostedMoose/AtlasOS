@@ -73,17 +73,6 @@
 .df-l.new { background: color-mix(in srgb, var(--color-ok) 9%, transparent); } .df-l.new .s { color: var(--ok); }
 .df-gap { padding: 3px 16px 3px 118px; margin: 4px 0; color: var(--mu); background: var(--g1); font-size: 11.5px; }
 
-/* pictures */
-.pz { position: relative; flex: 1; min-height: 0; background: var(--page); }
-.pz.paper { background: #fff; }
-.pz-box { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
-.pz-box.pz-close { cursor: grab; } .pz-box.pz-close:active { cursor: grabbing; }
-.pz-box img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; user-select: none; }
-.pz-bar { position: absolute; right: 12px; bottom: 12px; display: flex; border: 1px solid var(--l2); border-radius: 10px; background: var(--glassHi); overflow: hidden; }
-.pz-bar button { min-width: 34px; height: 30px; padding: 0 8px; text-align: center; font: 12px var(--mono); color: var(--tx2); }
-.pz-bar button:hover { background: var(--c3); color: var(--tx); }
-.phone .pz-bar button { min-width: 44px; height: 44px; }
-
 /* a sheet brings its own head */
 .tile-sheet > .sh-view { flex: 1; min-height: 0; }
 .tile-sheet .sh-title { font-size: 21px; }

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
 import type { Attachment } from '@atlas/protocol';
+import { PanZoom } from '../artifact/PanZoom.tsx';
 import { act } from '../state.ts';
 import { message } from './actions.ts';
 import { CloseIcon, cx, fmtSize, Icon } from './index.tsx';
@@ -203,9 +204,9 @@ function Large({ a, close }: { a: Attachment; close: () => void }) {
     return () => before?.focus();
   }, []);
   return (
-    <div className="lbox" role="dialog" aria-modal="true" aria-label={a.name} onClick={close} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}>
-      <img src={attachmentUrl(a)} alt={a.name} onClick={(e) => e.stopPropagation()} />
-      <div className="lbar" onClick={(e) => e.stopPropagation()}>
+    <div className="lbox" role="dialog" aria-modal="true" aria-label={a.name} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}>
+      <PanZoom src={attachmentUrl(a)} alt={a.name} onBeside={close} />
+      <div className="lbar">
         <span className="n">{a.name}</span><span className="mu">{[fmtSize(a.size), a.note].filter(Boolean).join(' · ')}</span>
         <a className="btn sm" href={attachmentUrl(a)} download={a.name}>Download</a>
         <button ref={x} type="button" className="btn sm" onClick={close}>Close</button>
