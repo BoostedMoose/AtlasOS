@@ -1,6 +1,6 @@
 # Building AtlasOS: rules for every worker
 
-You are one of several agents building AtlasOS at the same time, each in its own folder. Read this page, then `PLAN.md` (the product), then the contract files below. The plan says what the product does; this page says how we build it together.
+You are one of several agents building AtlasOS at the same time, each in its own folder. Read this page, then `PLAN.md` (the product; only on the owner's machine), then the contract files below. The plan says what the product does; this page says how we build it together.
 
 ## Contract files (read before writing)
 

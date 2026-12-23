@@ -1,12 +1,77 @@
+# --- dependencies and build output ---
 node_modules/
-.tools/
-data/
 dist/
-*.log
-atlas.config.json
-todos.json
-mocks/**/*.png
-# task reports and sheets the harness writes into this checkout
+coverage/
+*.tsbuildinfo
+.tools/
+/models/
+
+# --- made while AtlasOS runs: database, sign-in data, settings, memory, logs ---
+data/
+/atlas.config.json*
+/todos.json*
+/memory/
+/proposals/
 .atlas/
-# browser profiles and leftovers of test runs
 .scratch/
+*.log
+*.pid
+*.tmp
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.db-*
+
+# --- keys, certificates and passwords ---
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+*.keystore
+*.kdbx
+*.ppk
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+.ssh/
+.aws/
+.npmrc
+.netrc
+credentials.json
+secrets.json
+setup-code.txt
+
+# --- private: plans, drafts, settings of tools and editors ---
+/PLAN.md
+/atlas-improvement-plan.md
+/mocks/
+.claude/
+.codex/
+.vscode/
+.idea/
+
+# --- tests, their data and the pages for development ---
+*.test.ts
+*.test.tsx
+/apps/server/src/testing/
+/apps/server/src/modules/*/fixtures/
+/apps/server/src/modules/*/fixtures.ts
+/apps/web/src/atlas/dev.*
+/apps/web/src/atlas/fixture-real.ts
+/apps/web/src/map/dev.*
+/apps/web/src/sheets/dev.*
+/apps/web/src/sheets/dev-data.ts
+/apps/web/src/sheets/node-test.d.ts
+/apps/web/src/panels/settings/preview.*
+
+# --- operating system ---
+Thumbs.db
+Desktop.ini
+.DS_Store

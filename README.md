@@ -1,6 +1,6 @@
 # AtlasOS
 
-A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Atlas") that operates it for you. The design is in [PLAN.md](PLAN.md); the rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
+A self-hosted control center for one owner: a map of your machines, places, projects, apps and agents, with a local model ("Atlas") that operates it for you. The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
 
 ## Start
 
@@ -69,8 +69,8 @@ Under Settings → Connections, in two directions:
 | `packages/protocol` | types shared by server and web |
 | `modules/` | modules added later, by you or by an accepted proposal |
 | `harness/` | charter and policy every agent works under |
-| `memory/` | Atlas memory (orientation notes for agents) |
-| `proposals/` | proposals for changes to AtlasOS itself, one file each |
+| `memory/` | Atlas memory (orientation notes for agents; not in git) |
+| `proposals/` | proposals for changes to AtlasOS itself, one file each (not in git) |
 | `.tools/` | programs AtlasOS brings along: Node, llama.cpp, kiwix-serve (not in git) |
 | `data/` | database, sign-in data, logs, agent worktrees (not in git) |
 
