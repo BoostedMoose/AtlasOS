@@ -122,13 +122,20 @@
 .pc-st.warn { color: var(--warn); } .pc-st.bad { color: var(--bad); }
 .pc-line { margin: 3px 12px 0 0; font-size: 13.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pc-line .mono { font-size: 12px; color: var(--mu); }
+.pc-task { margin-right: 8px; font-size: 13.5px; color: var(--tx2); }
+.pc-task button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; margin: -5px 0; text-align: left; }
+.pc-task button span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-task button svg { flex: none; width: 14px; height: 14px; color: var(--mu); }
+.pc-task.open button { color: var(--mu); }
+.pc-full { max-height: min(34vh, 320px); margin-bottom: 6px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; color: var(--tx); user-select: text; -webkit-user-select: text; }
+.pc-full small { display: block; margin-top: 4px; font-size: 12px; color: var(--mu); }
 .pc-acts { display: flex; gap: 8px; margin: 9px -6px 0 -14px; padding: 0 14px; overflow-x: auto; scrollbar-width: none; }
 .pc-acts::-webkit-scrollbar { display: none; }
 .phone .pc-acts .btn { flex: 1 0 auto; height: 44px; padding: 0 16px; font-size: 14px; border-radius: 14px; }
 .pc-acts .btn.on { border-color: var(--tealL); color: var(--tealT); background: var(--tealS); }
 
 /* open to its end, on a low screen, the card leaves the room to the conversation */
-@media (max-height: 700px) { .psheet[data-snap=full] :is(.pc-acts, .pc-line) { display: none; } }
+@media (max-height: 700px) { .psheet[data-snap=full] :is(.pc-acts, .pc-line, .pc-task) { display: none; } }
 
 /* everything else */
 .pmore { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; padding: 2px 12px 16px; }

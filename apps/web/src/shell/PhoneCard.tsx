@@ -1,12 +1,13 @@
 // What was tapped on the map, in brief: name, kind, state, and the few things one wants to do with it. It is the head of
 // the phone's sheet; pulled up, the details stand under it.
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { Thing } from '@atlas/protocol';
+import type { Item, Thing } from '@atlas/protocol';
 import { openArtifact } from '../artifact/store.ts';
 import { openSettings } from '../panels/settings/nav.ts';
-import { useAtlas } from '../state.ts';
+import { api, useAtlas } from '../state.ts';
 import { addPath } from '../ui/attachments.tsx';
-import { attr, Btn, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fmtGb, fmtSize, go, Icon, openApp, openPanel, statsFor, useNow } from '../ui/index.tsx';
+import { attr, Btn, Chevron, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fmtGb, fmtSize, go, Icon, openApp, openPanel, statsFor, useNow } from '../ui/index.tsx';
 import { PROVIDER_NAMES, ProviderMark } from '../ui/marks.tsx';
 import { openRun, shortModel } from '../ui/talk.ts';
 import { stateOf } from '../ui/things.tsx';
@@ -33,6 +34,33 @@ const KIND: Record<string, string> = { pin: 'pinned folder', place: 'folder', co
 function Mark({ t, rgb }: { t: Thing; rgb?: string }) {
   if (t.kind === 'agent' || t.kind === 'subagent') return <span className="pc-mark agent" style={rgb ? { color: `rgb(${rgb})`, borderColor: `rgba(${rgb},.5)` } : undefined}><ProviderMark provider={String(attr(t, 'provider') ?? 'claude')} /></span>;
   return <span className={cx('pc-mark', t.kind === 'core' && 'core')}>{MARKS[t.kind] ? <Icon d={MARKS[t.kind]} size={20} /> : <FileIcon kind={t.kind === 'file' ? fileKind(t.name) : 'dir'} />}</span>;
+}
+
+/** What an agent was asked for: one line, opened the whole text. The session only knows how it begins; the rest is
+ *  fetched when it is asked for. */
+function Task({ session, brief }: { session: string; brief: string | undefined }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open || text !== null) return;
+    let gone = false;
+    setFailed(false);
+    api<Item[]>(`/api/sessions/${encodeURIComponent(session)}/items?type=user`)
+      .then((items) => { if (!gone) setText(items.find((i) => i.type === 'user' && !i.parentItem)?.text?.trim() ?? ''); })
+      .catch(() => { if (!gone) setFailed(true); });
+    return () => { gone = true; };
+  }, [open, session, text]);
+  return (
+    <div className={cx('pc-task', open && 'open')}>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}><span>{open ? 'Task' : brief || 'Show the task'}</span><Chevron dir={open ? 'up' : 'down'} /></button>
+      {/* a finger on the text scrolls it, it does not pull the sheet */}
+      {open && <div className="pc-full" tabIndex={0} role="region" aria-label="The whole task" onPointerDown={(e) => { if (e.currentTarget.scrollHeight > e.currentTarget.clientHeight) e.stopPropagation(); }}>
+        {text || brief || (text === null && !failed ? 'Loading…' : '')}
+        {(failed || text === '') && <small>{failed ? 'The whole text could not be loaded.' : 'The whole text of this run is no longer stored.'}</small>}
+      </div>}
+    </div>
+  );
 }
 
 export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: string; t: Thing | undefined; /** its approval stands below: no need to say it twice */ asks: boolean; onStart: () => void; onOpen: () => void; onClose: () => void }) {
@@ -105,7 +133,7 @@ export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: strin
         <div className="pc-t"><b title={t.name}>{session?.title && t.kind === 'agent' ? session.title : t.name}</b><small>{state}{facts.filter(Boolean).join(' · ')}</small></div>
         {close}
       </div>
-      {session?.task && t.kind === 'agent' && <div className="pc-line">{session.task}</div>}
+      {session && t.kind === 'agent' && <Task key={session.id} session={session.id} brief={session.task} />}
       {line && <div className="pc-line">{line}</div>}
       {buttons.length > 0 && <div className="pc-acts">{buttons}</div>}
     </div>

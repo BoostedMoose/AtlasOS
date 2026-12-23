@@ -107,7 +107,11 @@ export class Http {
       const q = req.query as { thing?: string; limit?: string; all?: string };
       return this.store.recentEvents(Math.min(Number(q.limit) || 200, 1000), q.thing, q.all !== '1');
     });
-    app.get('/api/sessions/:id/items', async (req) => this.store.items((req.params as { id: string }).id));
+    // ?type=user: only what the agent was told, without the steps, which can be megabytes
+    app.get('/api/sessions/:id/items', async (req) => {
+      const items = this.store.items((req.params as { id: string }).id), { type } = req.query as { type?: string };
+      return type ? items.filter((i) => i.type === type) : items;
+    });
 
     app.get('/ws', { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
       const device = this.access()?.device?.(req);

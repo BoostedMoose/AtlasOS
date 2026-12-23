@@ -258,6 +258,10 @@ button.dmini:hover .nm { color: var(--tealT); }
 /* workflow */
 .goal { border: 1px solid var(--l1); border-radius: 12px; background: var(--g1); padding: 10px 12px; margin-top: 10px; }
 .goal .g { font-size: 14px; font-weight: 600; margin: 2px 0 6px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 9.5em; overflow: hidden; }
+.goal .g.open { max-height: none; }
+.goal .g.cut { -webkit-mask-image: linear-gradient(#000 calc(100% - 2.2em), transparent); mask-image: linear-gradient(#000 calc(100% - 2.2em), transparent); }
+.goal .gmore { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tealT); }
+.phone .goal .gmore { min-height: 40px; }
 .kv { display: flex; gap: 12px; flex-wrap: wrap; margin: 4px 0 2px; font: 11px var(--mono); color: var(--mu); }
 .kv b { font-weight: 600; color: var(--tx2); }
 .steps { margin-top: 8px; position: relative; }

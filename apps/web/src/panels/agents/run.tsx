@@ -1,6 +1,6 @@
 // The run of one session as a workflow: what the owner asked, what the agent thought, said and did (tool calls with
 // input, output and state), permissions, errors. Follow-up, interrupt and stop for sessions AtlasOS controls.
-import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Item, Json, Session } from '@atlas/protocol';
 import { levelOf } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
@@ -124,6 +124,28 @@ function SubView({ start, steps, nested, back }: { start: Item; steps: Item[]; n
         {info.prompt && info.prompt !== info.desc && <FullPrompt text={info.prompt} />}
       </div>
       {steps.map((it, i) => <Step key={it.id} item={it} n={i + 1} nested={nested.has(it.id) ? nested : undefined} live={running && i === steps.length - 1} inner />)}
+    </>
+  );
+}
+
+/** What the run is for. A long text is cut after some lines and opens on request. */
+function Goal({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || open) return;
+    const look = () => setLong(el.scrollHeight > el.clientHeight + 2);
+    const ro = new ResizeObserver(look);
+    ro.observe(el);
+    look();
+    return () => ro.disconnect();
+  }, [text, open]);
+  return (
+    <>
+      <div ref={box} className={cx('g', open && 'open', long && !open && 'cut')}>{text}</div>
+      {(long || open) && <button type="button" className="gmore" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Show less' : 'Show all'}<Chevron dir={open ? 'up' : 'down'} /></button>}
     </>
   );
 }
@@ -353,7 +375,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
       <Links s={s} />
       {!subStart && <div className="goal">
         <div className="cap">Goal{s.mandate ? ' · under a mandate' : ''}</div>
-        <div className="g">{goal}</div>
+        <Goal key={s.id} text={goal} />
         <div className="kv" style={{ marginTop: 8 }}>
           <span>steps <b>{items?.length ?? 0}</b></span>
           {tokens > 0 && <span>tokens <b>{fmtTok(tokens)}</b></span>}
