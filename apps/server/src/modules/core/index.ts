@@ -476,6 +476,7 @@ function createCore(ctx: ModuleContext) {
     }
     if (gen !== generation || abort.signal.aborted) { if (current === abort) current = undefined; return; }
     announce(r);
+    show();
     const via: Via = r.via;
     const onClaude = via === 'claude';
     const chat = onClaude ? lm.claudeChat!.bind(lm) : lm.chat.bind(lm);
@@ -584,7 +585,11 @@ function createCore(ctx: ModuleContext) {
               store.core(early ? { ...msg, action: { ...msg.action!, opened: early } } : msg);
               const halt = () => { void ctx.actions.call('chat.stop', { chat: call.arguments.chat ?? '' }, { kind: 'core' }).catch(() => {}); };
               if (action === 'chat.send') abort.signal.addEventListener('abort', halt, { once: true });
+              doing = action;
+              show();
               const r = await sending(action, call.arguments, () => execute(action, call.arguments, calls.some((c) => /^web[_.]/.test(c.name))));
+              doing = undefined;
+              show();
               abort.signal.removeEventListener('abort', halt);
               const opened = r.ok ? openedBy(action, call.arguments, r.result) : undefined;
               post({ ...msg, done: true, action: { ...msg.action!, ok: r.ok, ...(opened ? { opened } : {}) }, text: r.ok ? msg.text : `${msg.text} — ${r.error}` });
@@ -637,7 +642,25 @@ function createCore(ctx: ModuleContext) {
   let queued = 0;
   let running = false;
   const busy = () => running || queued > 0;
-  const tell = () => store.setCoreState({ busy: busy(), queued });
+  const tell = () => { store.setCoreState({ busy: busy(), queued }); show(); };
+
+  // ── Atlas on the map ──
+
+  /** the action Atlas is carrying out */
+  let doing: string | undefined;
+  function show() {
+    const cfg = ctx.config.value.core, at = busy();
+    // while it answers: what it really runs on; otherwise what it will run on next
+    const via = (at ? getVia() : undefined) ?? (cfg.provider === 'claude' ? 'claude' : 'local');
+    const model = via === 'claude' ? cfg.fallbackModel || 'haiku' : ctx.use('localModel')?.info?.().model;
+    store.upsert({
+      id: 'core:atlas', kind: 'core', name: 'Atlas', parent: `machine:${slug(ctx.config.value.machine.id)}`, source: 'core',
+      state: at ? 'running' : 'idle', summary: at ? doing ?? 'answering' : 'idle', attrs: { provider: via, ...(model ? { model } : {}) },
+    });
+  }
+  show();
+  ctx.config.onChange((_c, changed) => { if (changed.some((s) => ['core', 'providers', 'machine'].includes(s))) show(); });
+  store.on('model.', show);
 
   function enqueue(job: Job) {
     const gen = generation;

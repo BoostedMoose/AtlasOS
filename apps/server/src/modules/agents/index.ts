@@ -10,6 +10,8 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError, WEB_WHY } from '../../kernel/actions.ts';
 import type { Caller } from '../../kernel/actions.ts';
 import { newId } from '../../kernel/store.ts';
+import { actOf } from './act.ts';
+import { activityOf, atWork, Calm, SHOW_MS } from './activity.ts';
 import { condense } from './condense.ts';
 import { turnEnd } from './turn.ts';
 import type { AgentProvider, AgentRuntime, FreeOffer, RunContext, RunHandle, ToolRequest } from '../../kernel/services.ts';
@@ -29,6 +31,8 @@ type Dispatch = DispatchRequest & {
   takeover?: { from: Session; earlier: string };
   /** the owner gave this run a free hand; only set where the owner themselves said so */
   free?: boolean;
+  /** the session of the agent that starts this one */
+  parent?: string;
 };
 
 /** Kinds of action in a sentence: "push to a remote, delete files and 4 more". Single commands keep their spelling. */
@@ -74,20 +78,62 @@ function create(ctx: ModuleContext) {
   const erased = new Set<string>();
 
   const thingId = (s: Session) => `agent:${s.id}`;
+  const activity = activityOf(store);
+  /** who started a run, where its author alone does not say: the thing of another agent, or Atlas behind a proposal */
+  const sender = new Map<string, string>();
 
+  /** whether an agent is still to be seen: it works, something works for it, or it has only just ended */
+  const onMap = (s: Session) => LIVE.has(s.state) || activity.working(s.id) > 0 || Date.now() - s.updatedAt <= LINGER_MS;
+  function offMap(session: string) {
+    calm.drop(session);
+    activity.drop(session);
+    sender.delete(session);
+    store.remove(`agent:${session}`);
+  }
+
+  const mapState = (s: Session): Thing['state'] =>
+    s.state === 'waiting' ? 'waiting' : LIVE.has(s.state) || activity.working(s.id) ? 'running' : s.state === 'failed' ? 'bad' : 'idle';
+
+  const calm = new Calm(SHOW_MS, (id) => {
+    const s = store.sessions.get(id);
+    if (s && !erased.has(id)) publish(s);
+  });
+  /** Steps follow each other faster than anybody can read them: only what the agent's state is shows at once. */
   function showOnMap(s: Session) {
-    const live = LIVE.has(s.state);
-    if (!live && Date.now() - s.updatedAt > LINGER_MS) return store.remove(thingId(s));
+    const old = store.things.get(thingId(s));
+    calm.ask(s.id, !old || !onMap(s) || old.state !== mapState(s) || old.attrs.state !== s.state);
+  }
+  activity.changed = (session) => { const s = store.sessions.get(session); if (s) showOnMap(s); };
+
+  function publish(s: Session) {
+    if (!onMap(s)) return offMap(s.id);
+    // back after a restart or for a follow-up: what it did before counts
+    if (s.controllable && !activity.has(s.id)) {
+      for (const i of store.items(s.id)) if (i.tool && i.tool.status !== 'denied' && i.tool.status !== 'error') activity.call(s.id, { ...i.tool, id: i.id, parentItem: i.parentItem, cwd: s.cwd, past: true });
+    }
+    const id = thingId(s), first = !store.things.has(id);
+    const helpers = LIVE.has(s.state) ? 0 : activity.working(s.id), mandate = ctx.use('policy')?.mandateOf(s.id)?.id;
     // a project that no longer exists is not brought back to the map by an agent that worked in it
     const project = s.project && !ctx.use('projects')?.missing?.(s.project) ? s.project : undefined;
     store.upsert({
-      id: thingId(s), kind: 'agent', name: s.title, parent: project, source: 'agents',
-      state: s.state === 'waiting' ? 'waiting' : live ? 'running' : s.state === 'failed' ? 'bad' : 'idle',
-      summary: s.step ?? s.state,
-      attrs: { session: s.id, provider: s.provider, controllable: s.controllable, state: s.state, model: s.model ?? null, startedAt: s.startedAt },
+      id, kind: 'agent', name: s.title, parent: project, source: 'agents', state: mapState(s),
+      summary: helpers ? atWork(helpers) : s.step ?? s.state,
+      attrs: {
+        session: s.id, provider: s.provider, controllable: s.controllable, state: s.state, model: s.model ?? null, startedAt: s.startedAt, cwd: s.cwd,
+        ...activity.attrs(s.id), ...(s.startedBy ? { startedBy: s.startedBy } : {}), ...(s.continues ? { continues: s.continues } : {}),
+        ...(mandate ? { mandate } : {}), ...(s.free ? { free: true } : {}),
+      },
     });
-    if (project) store.relate({ from: thingId(s), to: project, kind: 'works_on', origin: 'observed', source: 'agents' });
-    else if (s.project) store.unrelate(`works_on:${thingId(s)}>${s.project}:observed`);
+    if (first) activity.arrived(s.id);
+    if (project) store.relate({ from: id, to: project, kind: 'works_on', origin: 'observed', source: 'agents' });
+    else if (s.project) store.unrelate(`works_on:${id}>${s.project}:observed`);
+    // only between two that are both there; they go with either of them
+    const link = (from: string, to: string, kind: string, evidence: string, label: string) => {
+      if (from !== to && store.things.has(from) && store.things.has(to)) store.relate({ from, to, kind, origin: 'observed', source: 'agents', evidence, attrs: { label } });
+    };
+    const by = sender.get(s.id) ?? (s.startedBy === 'core' ? 'core:atlas' : undefined);
+    if (by) link(by, id, 'dispatched', by === 'core:atlas' ? 'Atlas started this run' : 'one agent started the other', by === 'core:atlas' ? 'sent by Atlas' : 'started');
+    if (s.continues) link(id, `agent:${s.continues}`, 'continues', 'goes on with the work of the earlier run', 'goes on from');
   }
 
   function save(s: Session, at?: number) {
@@ -246,14 +292,15 @@ function create(ctx: ModuleContext) {
       data: { tool: tool.name, kind: tool.kind, input: tool.input, cwd, ...(tool.command ? { command: tool.command } : {}) },
     });
     r.open.add(item.id);
-    const before = s.state;
+    const before = s.state, doing = s.step;
+    const asks = `waits for approval: ${actOf({ name: tool.name, input: tool.command ? { command: tool.command } : tool.input, files: tool.files, cwd }).text}`;
     s.state = 'waiting';
-    s.step = `waits for approval: ${tool.name}`;
+    s.step = asks;
     save(s);
     const choice = await Promise.race([answer, new Promise<string>((res) => r.again.set(item.id, () => res('again')))]);
     r.again.delete(item.id);
     r.open.delete(item.id);
-    if (LIVE.has(s.state)) { s.state = before === 'waiting' ? 'running' : before; save(s); }
+    if (LIVE.has(s.state)) { s.state = before === 'waiting' ? 'running' : before; if (s.step === asks) s.step = doing; save(s); }
     if (choice === 'again') {
       store.withdrawAttention(item.id);
       return r.abort.signal.aborted ? { allow: false, reason: 'The session ended.' } : permit(s, r, tool, cwd);
@@ -276,6 +323,7 @@ function create(ctx: ModuleContext) {
     const worked = LIVE.has(s.state);
     if (worked) s.state = state;
     if (note) s.step = note;
+    activity.close(s.id, s.state !== 'failed');
     save(s);
     if (worked && r) turnOver(s, r);
     store.emit('agent.finished', { thing: thingId(s), to: s.project, text: `${s.title}: ${s.state}`, data: { session: s.id, state: s.state } });
@@ -382,6 +430,7 @@ function create(ctx: ModuleContext) {
     }, { kind: 'owner' })) as { session?: string };
     const s = built.session ? store.sessions.get(built.session) : undefined;
     if (!s) throw new ActionError('The copy of AtlasOS was made, but no run started in it. See Proposals.');
+    if (by === 'core') { sender.set(s.id, 'core:atlas'); showOnMap(s); }
     return { session: s, proposal: id };
   }
 
@@ -466,6 +515,7 @@ function create(ctx: ModuleContext) {
       if (prev) store.clear(turnKey(prev.id));
       const r: Running = { abort: new AbortController(), allowed: new Set(), open: new Set(), again: new Map(), turn: 0, since: now };
       running.set(s.id, r);
+      if (req.parent && !prev) sender.set(s.id, `agent:${req.parent}`);
       save(s);
       store.emit('agent.started', { thing: thingId(s), to: s.project, text: `${provider.name}: ${s.title}`, data: { session: s.id, provider: provider.id, by } });
 
@@ -481,14 +531,17 @@ function create(ctx: ModuleContext) {
           if (erased.has(s.id)) return item;
           store.saveItem(item);
           if (item.tool) {
+            const act = activity.call(s.id, { id: item.id, parentItem: item.parentItem, ...item.tool, cwd: run.cwd });
             // a subagent's tools show on the map, but the session's step stays with its own work
-            const step = `${item.tool.name}${item.tool.files?.[0] ? ' ' + basename(item.tool.files[0]) : ''}`;
-            if (!item.parentItem) { s.step = step; showOnMap(s); }
-            store.emit('agent.tool', { thing: thingId(s), to: s.project, text: step, data: { session: s.id, tool: item.tool.name, files: item.tool.files ?? [] } });
+            if (act && !item.parentItem) { s.step = act.text; showOnMap(s); }
           }
           return item;
         },
-        update: (item) => { if (!erased.has(s.id)) store.saveItem(item); },
+        update: (item) => {
+          if (erased.has(s.id)) return;
+          store.saveItem(item);
+          if (item.tool) activity.result(s.id, item.id, item.tool.status, item.tool.output);
+        },
         patch: (fields) => {
           const worked = LIVE.has(s.state);
           Object.assign(s, fields);
@@ -572,7 +625,7 @@ function create(ctx: ModuleContext) {
     await runtime.stop(id); // one that waits for a follow-up
     erased.add(id);
     store.clear(turnKey(id));
-    store.remove(thingId(s));
+    offMap(id);
     store.removeSession(id);
   }
 
@@ -624,16 +677,19 @@ function create(ctx: ModuleContext) {
   const sweep = setInterval(() => {
     for (const t of store.byKind('agent')) {
       const s = store.sessions.get(String(t.attrs.session));
-      if (!s || (!LIVE.has(s.state) && Date.now() - s.updatedAt > LINGER_MS)) store.remove(t.id);
+      if (!s || !onMap(s)) offMap(String(t.attrs.session));
     }
   }, 60_000);
   ctx.onStop(async () => {
     clearInterval(sweep);
     await Promise.all([...running.keys()].map((id) => runtime.stop(id)));
+    calm.stop();
+    activity.stop();
   });
-  const showAll = () => { for (const s of store.sessions.values()) showOnMap(s); };
+  const showAll = () => { for (const s of store.sessions.values()) calm.ask(s.id, true); };
   showAll();
   store.on('project.', showAll);
+  store.on('mandate.', showAll);
 
   return { runtime, erase, begin, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
 }
@@ -694,7 +750,7 @@ export default defineModule({
         const task = String(p.task ?? '').trim();
         if (!task && !files.length) throw new ActionError('"agent.dispatch" needs "task".');
         const { session: s, proposal } = await begin({
-          project: String(p.project), provider: String(p.provider ?? 'auto'), task: task || `See the attached files: ${files.map((f) => f.name).join(', ')}`, ...(task ? {} : { said: '' }), files,
+          project: String(p.project), provider: String(p.provider ?? 'auto'), task: task || `See the attached files: ${files.map((f) => f.name).join(', ')}`, ...(task ? {} : { said: '' }), files, ...(caller.kind === 'agent' && caller.session ? { parent: caller.session } : {}),
           model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined, think: typeof p.think === 'boolean' ? p.think : undefined, mandate: caller.kind === 'owner' ? (p.mandate as never) : undefined,
         } as Dispatch, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true });
         store.ui({ c: 'focus', thing: `agent:${s.id}` });

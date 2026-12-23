@@ -3,13 +3,11 @@
 .atlas-root .tile:focus-visible { outline: none; }
 @keyframes tile-in { from { opacity: 0; transform: scale(.94); } }
 @media (prefers-reduced-motion: reduce) { .tile { animation: none; } }
-.tiled:not(.phone) :is(.layers, .legend) { display: none; }
 .tiled:not(.phone) .side { visibility: hidden; }
 .tiled:not(.phone) .coredock { left: calc(16px + var(--colL) + 10px); right: 16px; }
 .tiled:not(.phone) .coredock > * { width: min(800px, 100%); }
 @media (max-width: 1180px) { .atlas-root:not(.phone) .tile, .tiled:not(.phone) .coredock { left: 16px; } .tiled:not(.phone) .rail { visibility: hidden; } }
 .phone .tile { left: 0; right: 0; top: calc(var(--top) + env(safe-area-inset-top)); bottom: calc(var(--sheet, 140px) - 1px); border-width: 1px 0 0; border-radius: 0; box-shadow: none; z-index: 6; }
-.phone.tiled :is(.layers, .attnbar) { display: none; }
 
 /* head */
 .tl-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--l1); }

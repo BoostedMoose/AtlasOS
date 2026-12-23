@@ -9,7 +9,7 @@ import type { Caller, Params } from './kernel/actions.ts';
 import { Http } from './kernel/http.ts';
 import { ModuleHost } from './kernel/module.ts';
 import { changes, sectionsWith, withChanges } from './kernel/changes.ts';
-import type { Json } from '@atlas/protocol';
+import type { Json, Thing } from '@atlas/protocol';
 
 const config = new ConfigStore();
 const db = new Db();
@@ -60,8 +60,9 @@ actions.register('kernel', {
     if (now === 'Nothing would change.') throw new ActionError('The settings are like that already.');
     return `Section "${String(p.section)}" of the settings:\n${now}`;
   },
-  handler: (p, caller) => {
+  handler: async (p, caller) => {
     config.set(String(p.section), newSection(p, caller));
+    await config.checked();
     return { problems: config.problems };
   },
 });
@@ -77,13 +78,16 @@ actions.register('kernel', {
   params: { type: 'object', properties: { target: { type: 'string', description: 'name or id of the thing, e.g. vinet-arm, ComfyUI, devserver' } }, required: ['target'] },
   handler: ({ target }) => {
     const want = String(target).trim().toLowerCase();
-    const things = [...store.things.values()];
     const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const hit =
+    const find = (things: Thing[]) =>
       things.find((t) => t.id.toLowerCase() === want) ??
       things.find((t) => t.id.toLowerCase().split(':').slice(1).join(':') === want) ??
       things.find((t) => norm(t.name) === norm(want)) ??
       things.find((t) => t.kind !== 'area' && norm(t.name).includes(norm(want)));
+    // a pin has the name of its place, Atlas that of a project, a subagent any name: they are meant only if nothing else is
+    const beside = (t: Thing) => t.kind === 'pin' || t.kind === 'core' || t.kind === 'subagent';
+    const all = [...store.things.values()];
+    const hit = all.find((t) => t.id.toLowerCase() === want) ?? find(all.filter((t) => !beside(t))) ?? find(all.filter(beside));
     if (!hit) throw new ActionError(`Nothing on the map is called "${String(target)}".`);
     store.ui({ c: 'focus', thing: hit.id });
     return { focused: hit.id, name: hit.name, kind: hit.kind };

@@ -14,6 +14,7 @@ import { actionTarget, openConversation, useTalk } from '../../ui/talk.ts';
 import { useCoreSetup } from './setup.ts';
 import { Attachments, DropZone } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
+import { SheetActions } from '../../shell/Sheet.tsx';
 import { NapButton, NapLine } from '../../ui/nap.tsx';
 import { artifactOf, openArtifact, tileView, useTile } from '../../artifact/store.ts';
 import './core.css';
@@ -396,7 +397,7 @@ export function CoreThread({ head = true }: { head?: boolean }) {
   const count = useAtlas((s) => s.core.length);
   return (
     <div className="corethread-tab">
-      {head && <div className="corehead"><NapButton /><CoreThinkToggle /><ClearCore /></div>}
+      {head && <SheetActions else={(c) => <div className="corehead">{c}</div>}><NapButton /><CoreThinkToggle /><ClearCore /></SheetActions>}
       <NapLine />
       <Thread waitingDots={c.waitingDots} />
       {!count && (

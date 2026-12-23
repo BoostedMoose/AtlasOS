@@ -1,6 +1,6 @@
 import type { Caller } from '../../kernel/actions.ts';
 // Files and places: drives and places on the map, the file index, and the file actions.
-// Everything except fs.browse works only inside registered places.
+// Everything except fs.browse, fs.list and the pins works only inside registered places.
 import { spawn } from 'node:child_process';
 import { cp, lstat, readdir, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -15,6 +15,8 @@ import { DATA_DIR, ROOT } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { sendFile } from './content.ts';
 import { FileEngine, MIGRATIONS } from './engine.ts';
+import { FolderError, listFolder } from './folder.ts';
+import { PinError, Pins } from './pins.ts';
 import { newId } from '../../kernel/store.ts';
 import { GuardError, PlaceGuard, isInside, onRequestMessage, opensOnRequest } from './guard.ts';
 import { grep } from './grep.ts';
@@ -27,6 +29,9 @@ import { BIN, deleteForGood, NoBinError, recycle, RecycleError } from './recycle
 const who = (caller: Caller): string => caller.via ?? caller.kind;
 
 const LIST_LIMIT = 5000;
+/** time for one folder on the map: on a disk, and on a network drive */
+const FOLDER_MS = 8000;
+const FOLDER_NETWORK_MS = 4000;
 /** a Word file to read in the artifact tile */
 const OWNER_PEEK = 200_000;
 /** what a model gets of a text file at once */
@@ -39,7 +44,7 @@ const guarded = (fn: Handler): Handler => async (params, caller) => {
   try {
     return await fn(params, caller);
   } catch (e) {
-    if (e instanceof GuardError || e instanceof RecycleError) throw new ActionError(e.message);
+    if (e instanceof GuardError || e instanceof RecycleError || e instanceof FolderError || e instanceof PinError) throw new ActionError(e.message);
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new ActionError('That file or folder does not exist.');
     if (['EACCES', 'EPERM', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw new ActionError('The operating system does not allow that. Perhaps a program still uses the file or folder: an editor, a terminal or an agent session.');
     throw e;
@@ -76,6 +81,15 @@ async function moveAcross(from: string, to: string, tries = 4) {
   }
 }
 
+/** A full path as the owner's screen gives it. `C:` is the drive, not the current folder on it. */
+function fullPath(input: Json | undefined): string {
+  const raw = str(input).trim();
+  if (!raw || raw.includes('\0') || /^[\\/]{2}[.?][\\/]/.test(raw)) throw new ActionError('That path is not valid.');
+  if (process.platform === 'win32' && /^[A-Za-z]:$/.test(raw)) return raw + sep;
+  if (!isAbsolute(raw)) throw new ActionError('Give the full path of the folder.');
+  return resolve(raw);
+}
+
 let current: FileEngine | undefined;
 
 export default defineModule({
@@ -85,7 +99,9 @@ export default defineModule({
   order: 20,
   setup(ctx: ModuleContext) {
     ctx.db.migrate('files', MIGRATIONS);
-    const engine = (current = new FileEngine(ctx));
+    const engine = (current = new FileEngine(ctx, () => closedFor('system') ?? (() => false)));
+    const pins = new Pins(ctx, engine);
+    engine.onShown = () => pins.publish();
     const guard = new PlaceGuard<PlaceConfig>(() => ctx.config.value.places, () => [resolve(DATA_DIR)], (real) => ctx.use('policy')?.zoneOf(real));
 
     /** Zone of a folder without touching the disk: the policy's (which knows deeper zones), else the deepest place. */
@@ -116,8 +132,11 @@ export default defineModule({
     }
 
     ctx.onStop(() => engine.stop());
+    // asked through the engine, so that a dead share gets one question from everybody together
+    ctx.config.askWith?.((path) => engine.exists(path));
     ctx.config.onChange((c, changed) => {
       if (changed.includes('places') || changed.includes('machine')) void engine.sync(c.places).catch((e) => ctx.log.error('places could not be applied', e));
+      else if (changed.includes('machines') || changed.includes('map')) engine.refresh();
     });
 
     // ── folder picker for Settings ──
@@ -152,6 +171,56 @@ export default defineModule({
         const parent = up === path || parse(path).root === path ? '' : up;
         return { path, parent, entries, roots } as unknown as Json;
       }),
+    });
+
+    // ── the map: any folder of this machine, and what is pinned ──
+
+    ctx.action({
+      name: 'fs.list',
+      description: 'List any folder of this machine for the map: names, sizes and dates, no contents.',
+      audience: 'owner',
+      handover: false, // the whole machine, also outside the places: only for the owner's own screen
+      params: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'full path of the folder' }, hidden: { type: 'boolean', description: 'also list hidden entries' } },
+        required: ['path'],
+      },
+      handler: guarded(async (p) => {
+        const path = fullPath(p.path);
+        const network = engine.isNetwork(path);
+        if (!(await engine.answers(path))) throw new ActionError(`The drive of ${path} does not answer right now.`);
+        try {
+          return (await listFolder(path, {
+            hidden: p.hidden === true, ms: network ? FOLDER_NETWORK_MS : FOLDER_MS, drive: network ? engine.mountOf(path) : undefined, closed: [resolve(DATA_DIR)], mounts: engine.networkMounts(),
+          })) as unknown as Json;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw new ActionError(`${path} is a file, not a folder.`);
+          if (['EACCES', 'EPERM'].includes((e as NodeJS.ErrnoException).code ?? '')) throw new ActionError(`The operating system does not let AtlasOS look into ${path}.`);
+          throw e;
+        }
+      }),
+    });
+
+    ctx.action({
+      name: 'map.pin',
+      description: 'Pin a folder of this machine, so it is always large on the map. It need not be a place, and pinning opens none of its contents.',
+      audience: 'owner',
+      params: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'full path of the folder' }, name: { type: 'string', description: 'name on the map; default: the name of the place, project or folder' } },
+        required: ['path'],
+      },
+      preview: (p) => `The folder ${fullPath(p.path)} is pinned to the map.`,
+      handler: guarded(async (p) => ({ pin: await pins.pin(fullPath(p.path), str(p.name).trim() || undefined) })),
+    });
+
+    ctx.action({
+      name: 'map.unpin',
+      description: 'Take a pinned folder off the map again. The folder itself stays as it is.',
+      audience: 'owner',
+      params: { type: 'object', properties: { path: { type: 'string', description: 'full path of the pinned folder' } }, required: ['path'] },
+      preview: (p) => `The folder ${fullPath(p.path)} is no longer pinned to the map. The folder itself stays as it is.`,
+      handler: guarded((p) => ({ unpinned: pins.unpin(fullPath(p.path)) })),
     });
 
     // ── reading ──
@@ -527,6 +596,8 @@ export default defineModule({
   },
 
   async ready(ctx: ModuleContext) {
+    // a pinned project is known only after the look at its place
+    ctx.use('projects')?.onScanned?.(() => current?.onShown?.());
     await current?.start().then(() => ctx.store.clear('files:start')).catch((e) => {
       ctx.log.error('could not start', e);
       ctx.store.notice('Files could not be indexed', (e as Error).message, undefined, { level: 2, key: 'files:start' });

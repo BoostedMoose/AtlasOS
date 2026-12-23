@@ -4,7 +4,8 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { Item, ItemType, Json } from '@atlas/protocol';
-import { changeFiles, clip } from './map.ts';
+import { patchLines } from '../agents/act.ts';
+import { changeFiles, changeLines, clip } from './map.ts';
 
 export interface RolloutMeta {
   id: string;
@@ -14,6 +15,8 @@ export interface RolloutMeta {
   source?: string;
   /** sub-agents (guardian reviews, spawned helpers) belong to another session and are not shown */
   subagent: boolean;
+  /** a helper the session itself started (not a guardian review): whose it is, and what it is called */
+  spawned?: { by: string; name: string };
   model?: string;
 }
 
@@ -43,6 +46,24 @@ function statusOf(s: unknown, exitCode?: unknown): NonNullable<Item['tool']>['st
 function parseArgs(raw: unknown): Json {
   if (typeof raw !== 'string') return (raw ?? null) as Json;
   try { return JSON.parse(raw) as Json; } catch { return { text: clip(raw, 2000) }; }
+}
+
+/** Files and lines of a patch in the form Codex writes, as far as the call carries it. */
+function patchOf(text: string, cwd: string): { files: string[]; add: number; del: number } | undefined {
+  if (!text.includes('*** Begin Patch')) return undefined;
+  const files = changeFiles([...text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$/gm)].map((m) => ({ path: m[1] })), cwd);
+  return { files, ...patchLines(text) };
+}
+
+const changesOf = (changes: unknown) => (Array.isArray(changes) ? changes : isObj(changes) ? Object.values(changes) : []).map(changeLines);
+
+function spawnedBy(p: Record<string, any>): RolloutMeta['spawned'] {
+  const sub = isObj(p.source) ? p.source.subagent ?? p.source.subAgent : undefined;
+  const spawn = isObj(sub) && isObj(sub.thread_spawn) ? sub.thread_spawn : undefined;
+  const by = spawn?.parent_thread_id;
+  if (typeof by !== 'string' || !by) return undefined;
+  const path = String(spawn.agent_path ?? p.agent_path ?? '').split('/').pop();
+  return { by, name: (path || String(spawn.agent_nickname ?? p.agent_nickname ?? spawn.agent_role ?? 'Subagent')).replace(/_/g, ' ').slice(0, 60) };
 }
 
 /** Reads one rollout file; feed it text as it grows. Malformed lines are skipped. */
@@ -132,6 +153,7 @@ export class RolloutParser {
         startedAt: Date.parse(p.timestamp) || ts,
         originator: typeof p.originator === 'string' ? p.originator : undefined,
         source: typeof src === 'string' ? src : isObj(src) ? Object.keys(src)[0] : undefined,
+        spawned: spawnedBy(p),
         subagent: (isObj(src) && ('subagent' in src || 'subAgent' in src)) || !!p.parent_thread_id || p.thread_source === 'guardian_review',
       };
       if (this.meta.id) out.push({ kind: 'meta', meta: this.meta });
@@ -187,7 +209,7 @@ export class RolloutParser {
         }
         case 'patch_apply_end': {
           const files = changeFiles(p.changes, cwd);
-          this.tool(out, ts, p.call_id, 'apply_patch', { files }, {
+          this.tool(out, ts, p.call_id, 'apply_patch', { files, changes: changesOf(p.changes) }, {
             status: p.success === false ? 'error' : 'ok', files: files.length ? files : undefined,
             output: clip(String(p.stderr || p.stdout || '')) || undefined,
           });
@@ -204,10 +226,11 @@ export class RolloutParser {
         case 'custom_tool_call':
         case 'local_shell_call': {
           const name = String(p.name ?? (p.type === 'local_shell_call' ? 'shell' : 'tool'));
+          const patch = name === 'apply_patch' ? patchOf(String(p.input ?? ''), cwd) : undefined;
           const input: Json = p.type === 'custom_tool_call'
-            ? { code: clip(String(p.input ?? ''), 2000) }
+            ? { code: clip(String(p.input ?? ''), 2000), ...(patch ? { changes: [{ add: patch.add, del: patch.del }] } : {}) }
             : p.type === 'local_shell_call' ? { command: (p.action?.command ?? []).join?.(' ') ?? '' } : parseArgs(p.arguments);
-          this.tool(out, ts, p.call_id ?? p.id, name, input);
+          this.tool(out, ts, p.call_id ?? p.id, name, input, patch?.files.length ? { files: patch.files } : {});
           return;
         }
         case 'function_call_output':
@@ -249,7 +272,7 @@ export class RolloutParser {
       case 'FileChange': {
         const files = changeFiles(it.changes, cwd);
         this.item(out, ts, 'tool', {
-          tool: { name: 'apply_patch', input: { files }, status: statusOf(it.status), files: files.length ? files : undefined, output: clip(String(it.stderr ?? '')) || undefined },
+          tool: { name: 'apply_patch', input: { files, changes: changesOf(it.changes) }, status: statusOf(it.status), files: files.length ? files : undefined, output: clip(String(it.stderr ?? '')) || undefined },
         }, id);
         return;
       }

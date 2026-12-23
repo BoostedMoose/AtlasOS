@@ -24,7 +24,9 @@ export type Step =
   | { kind: 'assistant' | 'thinking'; id: string; ts: number; text: string }
   | { kind: 'tool'; id: string; ts: number; name: string; input: Record<string, unknown> }
   | { kind: 'result'; toolUseId: string; ts: number; isError: boolean; output: string; images?: SeenImage[] }
-  | { kind: 'system'; id: string; ts: number; text: string };
+  | { kind: 'system'; id: string; ts: number; text: string }
+  /** something that ran in the background is over: a subagent (`task` is its agent id) or a command */
+  | { kind: 'ended'; task: string; toolUseId?: string; ts: number; ok: boolean };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -49,6 +51,11 @@ function promptText(text: string): string | undefined {
   return t;
 }
 
+function endedTasks(text: string, ts: number): Step[] {
+  const head = /<task-notification>\s*<task-id>([\w-]+)<\/task-id>\s*(?:<tool-use-id>([\w-]+)<\/tool-use-id>\s*)?(?:<output-file>[^<]*<\/output-file>\s*)?<status>(\w+)<\/status>/g;
+  return [...text.matchAll(head)].map((m) => ({ kind: 'ended', task: m[1], ...(m[2] ? { toolUseId: m[2] } : {}), ts, ok: m[3] !== 'failed' }));
+}
+
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -68,6 +75,9 @@ export function parseLine(line: string, meta: Meta, sidechain = false): Step[] {
   if (!isObj(o)) return [];
   const type = o.type;
   const ts = time(o.timestamp);
+  // written once when it arrives and once more when Claude reads it
+  const note = type === 'queue-operation' && o.operation === 'enqueue' ? o.content : type === 'user' && isObj(o.message) ? o.message.content : undefined;
+  if (typeof note === 'string' && note.startsWith('<task-notification>')) return endedTasks(note, ts ?? Date.now());
   if (typeof o.sessionId === 'string' && !meta.sessionId) meta.sessionId = o.sessionId;
   switch (type) {
     case 'custom-title': if (typeof o.customTitle === 'string') meta.customTitle = o.customTitle; return [];

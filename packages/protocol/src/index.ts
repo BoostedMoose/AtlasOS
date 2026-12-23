@@ -213,6 +213,7 @@ export interface AttentionItem {
   snoozedUntil?: number;
 }
 
+export * from './activity.ts';
 export * from './attention.ts';
 export * from './edits.ts';
 export * from './events.ts';

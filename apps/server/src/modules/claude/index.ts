@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Json } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
+import { activityOf } from '../agents/activity.ts';
 import { createProvider, testClaude } from './provider.ts';
 import { Limits } from './limits.ts';
 import { Observer } from './observer.ts';
@@ -27,7 +28,13 @@ export default defineModule({
   setup(ctx) {
     const own = new Set<string>();
     const limits = new Limits(join(ctx.dataDir(), 'limits.json'), (g) => ctx.store.setLimits('claude', g));
-    const provider = createProvider({ config: ctx.config, log: ctx.log, limits, own, attachments: () => ctx.use('attachments') });
+    const provider = createProvider({
+      config: ctx.config, log: ctx.log, limits, own, attachments: () => ctx.use('attachments'),
+      subagent: (session, item, state) => {
+        if (state === 'running') activityOf(ctx.store).start(session, item);
+        else activityOf(ctx.store).end(session, item, state === 'done');
+      },
+    });
     const observer = new Observer(ctx, join(claudeHome(), 'projects'), own);
     const hookUrl = () => `http://127.0.0.1:${ctx.config.value.server.port}${hooks.HOOK_PATH}`;
     const backups = () => join(ctx.dataDir(), 'backups');

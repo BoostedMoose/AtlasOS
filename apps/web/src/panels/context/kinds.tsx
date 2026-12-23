@@ -13,6 +13,7 @@ import { AppButtons, stateOf, ThingLog, where } from '../../ui/things.tsx';
 import { RunView } from '../agents/run.tsx';
 import { FileBody } from '../files/index.tsx';
 import { openSettings } from '../settings/nav.ts';
+import { readable } from '../../shell/nav.ts';
 import { thingOf } from '../../shell/overlay.ts';
 import { NapButton, napText } from '../../ui/nap.tsx';
 import type { Nap } from '../../ui/nap.tsx';
@@ -191,7 +192,8 @@ function Drive({ t }: { t: Thing }) {
         <Sec label="Places on this drive" right={String(places.length)} />
         {places.map((p) => <PlaceRow key={p.id} p={p} />)}
         {!places.length && <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>No place registered on this drive.</Empty>}
-        {mount && <div className="acts" style={{ marginTop: 12 }}><Btn kind="ghost" onClick={() => fire('file.reveal', { path: mount })}>Open in file manager</Btn></div>}
+        {mount && <><Sec label="Contents" right="name · type · size · modified" /><FolderList path={mount} /></>}
+        {readable(mount, things) && <div className="acts" style={{ marginTop: 12 }}><Btn kind="ghost" onClick={() => fire('file.reveal', { path: mount })}>Open in file manager</Btn></div>}
       </div>
     </>
   );
@@ -203,11 +205,14 @@ function FolderList({ path, limit = 40 }: { path: string; limit?: number }) {
   const [entries, setEntries] = useState<{ name: string; path: string; dir: boolean; size?: number; modified?: number }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const now = useNow(60_000);
+  const open = useAtlas((s) => readable(path, s.things));
   useEffect(() => {
     let off = false;
-    act<{ entries: typeof entries }>('file.list', { path }).then((r) => { if (!off) setEntries(r?.entries ?? []); }).catch((e) => { if (!off) { setEntries([]); setError(message(e)); } });
+    setEntries(null);
+    setError(null);
+    act<{ entries: typeof entries }>(open ? 'file.list' : 'fs.list', { path }).then((r) => { if (!off) setEntries(r?.entries ?? []); }).catch((e) => { if (!off) { setEntries([]); setError(message(e)); } });
     return () => { off = true; };
-  }, [path]);
+  }, [path, open]);
   if (error) return <div className="empty bad">{error}</div>;
   if (!entries) return <Empty>Loading…</Empty>;
   const list = [...entries].sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -216,7 +221,7 @@ function FolderList({ path, limit = 40 }: { path: string; limit?: number }) {
       <div className="lh"><span /><span>Name</span><span>Type</span><span>Size</span><span>Modified</span></div>
       <div className="lb">
         {list.slice(0, limit).map((e) => (
-          <button key={e.path} className="lr" onClick={() => showFile(e.path)}>
+          <button key={e.path} className="lr" disabled={!open} onClick={() => showFile(e.path)}>
             <FileIcon kind={fileKind(e.name, e.dir)} />
             <span className="nm">{e.name}</span>
             <span className="ty">{typeOf(e.name, e.dir)}</span>
@@ -225,7 +230,7 @@ function FolderList({ path, limit = 40 }: { path: string; limit?: number }) {
           </button>
         ))}
       </div>
-      <div className="lf">{list.length > limit ? `Showing ${limit} of ${list.length} · open Files for the rest` : `${list.length} item${list.length === 1 ? '' : 's'}`}</div>
+      <div className="lf">{list.length > limit ? `Showing ${limit} of ${list.length} · ${open ? 'open Files for the rest' : 'the map shows more'}` : `${list.length} item${list.length === 1 ? '' : 's'}`}</div>
     </div>
   );
 }
@@ -366,6 +371,7 @@ function Area({ t }: { t: Thing }) {
   const path = attr<string>(t, 'path');
   const files = attr<number>(t, 'files');
   const last = attr<number>(t, 'lastActivity');
+  const open = readable(path, things);
   const touching = useSessionsOf(project?.id).filter((s) => LIVE.has(s.state));
   return (
     <>
@@ -377,12 +383,16 @@ function Area({ t }: { t: Thing }) {
         {t.summary && <div className="mission">{t.summary}</div>}
         {t.origin === 'suggested' && <div className="mission">Suggested by the local model; confirm or correct it in the project's <span className="mono">.atlas/atlas.json</span>.</div>}
         {path && <><Sec label="Contents" right="name · type · size · modified" /><FolderList path={path} /></>}
-        <div className="acts" style={{ marginTop: 10 }}>
-          {path && <Btn kind="pri" onClick={() => fire('file.open', { path })}>Open in editor</Btn>}
-          {path && <Btn kind="ghost" onClick={() => fire('file.reveal', { path })}>Reveal</Btn>}
-          {/* a folder the map listed itself is not in the store: Files opens the folder it is in, with it marked */}
-          <Btn kind="ghost" onClick={() => (things[t.id] || !path ? browse(t) : showFile(path))}>Browse files</Btn>
-        </div>
+        {open || !path ? (
+          <div className="acts" style={{ marginTop: 10 }}>
+            {path && <Btn kind="pri" onClick={() => fire('file.open', { path })}>Open in editor</Btn>}
+            {path && <Btn kind="ghost" onClick={() => fire('file.reveal', { path })}>Reveal</Btn>}
+            {/* a folder the map listed itself is not in the store: Files opens the folder it is in, with it marked */}
+            <Btn kind="ghost" onClick={() => (things[t.id] || !path ? browse(t) : showFile(path))}>Browse files</Btn>
+          </div>
+        ) : (
+          <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>AtlasOS shows the names here. To open files or send agents, add the folder.</Empty>
+        )}
         <Relations id={t.id} />
         <Sec label="Recent" />
         <ThingLog thing={t.id} limit={10} />
@@ -391,8 +401,59 @@ function Area({ t }: { t: Thing }) {
   );
 }
 
+/** A pinned folder is the place or project it shows, or just a folder. */
+function Pin({ t }: { t: Thing }) {
+  const target = useAtlas((s) => s.things[attr<string>(t, 'target') ?? '']);
+  return target?.kind === 'project' ? <Project t={target} /> : target?.kind === 'place' ? <Place t={target} /> : <Area t={t} />;
+}
+
+/** A subagent with its task, its reasoning and its steps, inside the run of the agent that sent it. */
+function Subagent({ t }: { t: Thing }) {
+  const agent = useAtlas((s) => (t.parent ? s.things[t.parent] : undefined));
+  const session = String(attr(t, 'session') ?? ''), known = useAtlas((s) => !!s.sessions[session]);
+  return (
+    <>
+      <Head cap="Subagent" right={agent?.name} />
+      <div className="cx">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><span className="ttl">{t.name}</span>{t.state && <span style={{ marginLeft: 'auto' }}><Pill state={t.state} /></span>}</div>
+        {t.summary && <div className="mission">{t.summary}</div>}
+        {agent && <div className="acts" style={{ marginTop: 10 }}><Btn kind="ghost" onClick={() => go(agent.id)}>Sent by {agent.name}</Btn></div>}
+      </div>
+      {known && <RunView key={t.id} session={session} bare at={t.id.slice(t.id.indexOf('/') + 1)} />}
+    </>
+  );
+}
+
+function Core({ t }: { t: Thing }) {
+  return (
+    <>
+      <Head cap="Atlas" right={attr<string>(t, 'model')} />
+      <div className="cx">
+        <div className="ttl">{t.name}</div>
+        <div className="mission">{t.state === 'running' ? 'Atlas is answering.' : 'Atlas is ready.'}</div>
+        <div className="acts" style={{ marginTop: 10 }}><Btn kind="pri" onClick={() => openConversation({ kind: 'core' })}>Open conversation</Btn></div>
+        <Relations id={t.id} />
+      </div>
+    </>
+  );
+}
+
 function FileThing({ t }: { t: Thing }) {
   const path = attr<string>(t, 'path') ?? t.name;
+  const things = useAtlas((s) => s.things);
+  if (!readable(path, things)) {
+    return (
+      <>
+        <Head cap="File" right={thingOf(t.parent)?.name} />
+        <div className="cx">
+          <div className="ttl mono" style={{ fontSize: 17 }}>{t.name}</div>
+          <div className="sub mono">{path}</div>
+          <Stats items={[['type', typeOf(t.name, false)], ['size', fmtSize(attr<number>(t, 'size'))]]} />
+          <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('places', 'add')}>Add a folder</Btn>}>To open this file, add its folder to AtlasOS.</Empty>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <Head cap="File" right={thingOf(t.parent)?.name} />
@@ -642,8 +703,8 @@ function Generic({ t }: { t: Thing }) {
 }
 
 export const VIEWS: Record<string, (p: { t: Thing }) => React.ReactNode> = {
-  machine: Machine, drive: Drive, place: Place, project: Project, area: Area, folder: Area, file: FileThing,
-  app: App, agent: Agent, model: Model, memory: Memory, knowledge: Knowledge,
+  machine: Machine, drive: Drive, place: Place, project: Project, area: Area, folder: Area, file: FileThing, pin: Pin,
+  app: App, agent: Agent, model: Model, memory: Memory, knowledge: Knowledge, subagent: Subagent, core: Core,
 };
 
 export { Generic };

@@ -7,7 +7,7 @@ import { useAtlas } from '../../state.ts';
 import { DispatchForm } from '../../ui/dispatch.tsx';
 import { CoreMark, Empty } from '../../ui/index.tsx';
 import { DropZone } from '../../ui/attachments.tsx';
-import { draftKey, isLive, useTalk } from '../../ui/talk.ts';
+import { draftKey, useTalk } from '../../ui/talk.ts';
 import type { Conversation } from '../../ui/talk.ts';
 import { ClearCore, CoreThinkToggle, CoreThread } from '../core/index.tsx';
 import { ChatView, NewChat } from './chat.tsx';
@@ -65,9 +65,7 @@ export default definePanel({
   wide: true,
   main: true,
   icon: 'M4 5h16v11H9l-5 4z',
-  badge: () => {
-    const s = useAtlas.getState();
-    return Object.values(s.sessions).filter(isLive).length + Object.values(s.chats).filter((c) => c.state === 'answering').length;
-  },
+  // agents at work stand in the crew strip
+  badge: () => Object.values(useAtlas.getState().chats).filter((c) => c.state === 'answering').length,
   component: Chats,
 });

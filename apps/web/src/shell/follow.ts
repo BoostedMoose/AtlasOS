@@ -1,10 +1,11 @@
-// A new agent, or a chat Atlas started, is shown as soon as it appears (preference "followNewAgents"), unless the owner
+// A new agent, or a chat Atlas started, is shown as soon as it appears (preference "followNewAgents"): an agent on the
+// map with its run beside it, or in the Chats workspace if that is open. Not while the owner
 // is writing somewhere the switch would take the text away from, or Atlas is still answering. Then, and with the preference
 // off, a note offers it.
 import { useEffect } from 'react';
 import { usePrefs } from '../prefs.ts';
 import { onNewChat, onNewSession, useAtlas } from '../state.ts';
-import { sessionName } from '../ui/index.tsx';
+import { go, sessionName } from '../ui/index.tsx';
 import { isLive, openConversation, startedHere } from '../ui/talk.ts';
 import type { Conversation } from '../ui/talk.ts';
 import { useTile } from '../artifact/store.ts';
@@ -29,8 +30,9 @@ function coreAnswering(): boolean {
 }
 
 function show(c: Conversation, t1: string, t2: string) {
-  if (usePrefs.getState().followNewAgents && !ownerIsWriting() && !coreAnswering()) openConversation(c);
-  else notify({ t1, t2, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: () => openConversation(c) } });
+  const open = () => (c.kind === 'run' && useAtlas.getState().panel !== 'chats' ? go(`agent:${c.id}`) : openConversation(c));
+  if (usePrefs.getState().followNewAgents && !ownerIsWriting() && !coreAnswering()) open();
+  else notify({ t1, t2, tone: 'ok', ttl: 15_000, action: { label: 'Watch', run: open } });
 }
 
 export function useFollow() {

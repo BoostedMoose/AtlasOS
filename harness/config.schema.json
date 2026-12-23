@@ -246,6 +246,26 @@
       "additionalProperties": false
     },
     "git": { "type": "string", "default": "git", "description": "git executable, for branches, changes, worktrees and mandates." },
+    "map": {
+      "type": "object",
+      "description": "The map.",
+      "properties": {
+        "pins": {
+          "type": "array",
+          "description": "Folders that are always shown large, in this order. Any folder of this computer, also outside the places; pinning opens none of its contents. Without this list every place of kind projects is pinned; an empty list pins nothing.",
+          "items": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "description": "Absolute folder path." },
+              "name": { "type": "string", "description": "Name on the map. Default: the name of the place, project or folder." }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "storage": {
       "type": "object",
       "description": "How long the steps and pictures of a run are kept, in days after it last did something. 0: for ever. The entry of the run and its task report stay.",

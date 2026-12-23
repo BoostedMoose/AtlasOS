@@ -280,7 +280,8 @@ function Steer({ s, bare, away, jump }: { s: Session; bare: boolean; away: boole
 const NO_ITEMS: Item[] = [];
 
 /** `bare`: inside the Chats workspace, whose head already names the run and its state. */
-export function RunView({ session, bare = false }: { session: string; bare?: boolean }) {
+/** at: the step that started a subagent; the run opens with that subagent on its own. */
+export function RunView({ session, bare = false, at = null }: { session: string; bare?: boolean; at?: string | null }) {
   const s = useAtlas((st) => st.sessions[session]);
   const watching = useAtlas((st) => st.watching);
   const items = useAtlas((st) => (st.watching === session ? st.items : null));
@@ -295,8 +296,8 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
     if (watching !== session) useAtlas.getState().watch(session);
   }, [session]); // eslint-disable-line react-hooks/exhaustive-deps
   /** a subagent shown on its own */
-  const [sub, setSub] = useState<string | null>(null);
-  useEffect(() => setSub(null), [session]);
+  const [sub, setSub] = useState<string | null>(at);
+  useEffect(() => setSub(at), [session, at]);
 
   // approvals pop up above the text field and are no part of the conversation
   const open = useMemo(() => attention.filter((a) => a.session === session && a.state === 'open' && a.kind !== 'permission'), [attention, session]);
@@ -318,7 +319,8 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
   }, [items]);
   if (!s) return <div className="cx"><Empty>This run is not known (any more).</Empty></div>;
 
-  const subStart = sub && nested.has(sub) ? starts.find((x) => x.id === sub) : undefined;
+  // one that has just been sent has no steps yet
+  const subStart = sub ? items?.find((x) => x.id === sub) : undefined;
   const goal = list.find((i) => i.type === 'user')?.text || s.title;
   const from = Math.max(0, list.length - shown);
   const tokens = (s.usage?.inputTokens ?? 0) + (s.usage?.outputTokens ?? 0);
@@ -349,7 +351,7 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
         </>
       )}
       <Links s={s} />
-      <div className="goal">
+      {!subStart && <div className="goal">
         <div className="cap">Goal{s.mandate ? ' · under a mandate' : ''}</div>
         <div className="g">{goal}</div>
         <div className="kv" style={{ marginTop: 8 }}>
@@ -361,12 +363,12 @@ export function RunView({ session, bare = false }: { session: string; bare?: boo
           {live && s.step && <span>now <b>{s.step}</b></span>}
         </div>
         <FreeHandRow s={s} />
-      </div>
+      </div>}
       {starts.length > 0 && <Subagents starts={starts} nested={nested} current={subStart ? sub : null} onOpen={setSub} />}
       <div className="sec"><span className="cap">{subStart ? 'Steps of the subagent' : 'Steps'}</span><span className="r">time</span></div>
       <OpenSub.Provider value={setSub}>
       <div className="steps">
-        {subStart ? <SubView start={subStart} steps={nested.get(subStart.id)!} nested={nested} back={() => setSub(null)} /> : <>
+        {subStart ? <SubView start={subStart} steps={nested.get(subStart.id) ?? NO_ITEMS} nested={nested} back={() => setSub(null)} /> : <>
         {items === null && <Empty>Loading the run…</Empty>}
         {items !== null && !!s.forgotten && <Empty>{`${list.length ? 'Earlier steps' : 'The steps'} and pictures of this run were removed on ${new Date(s.forgotten).toLocaleDateString()} to save space.${s.controllable ? ' Its task report stays in the project.' : ''}`}</Empty>}
         {items !== null && !list.length && !s.forgotten && <Empty>No steps yet. They appear here as the agent works.</Empty>}

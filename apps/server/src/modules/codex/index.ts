@@ -10,6 +10,8 @@ import type { Item, Json, LimitGauge, Session } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import type { ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
+import { actOf } from '../agents/act.ts';
+import { activityOf } from '../agents/activity.ts';
 import { codexInput } from '../attachments/image.ts';
 import { imageType } from '../attachments/read.ts';
 import { showImages } from '../attachments/seen.ts';
@@ -48,6 +50,13 @@ interface Entry {
   timer?: NodeJS.Timeout;
 }
 
+/** what a subagent is called: its path in the session, else the first words of its task */
+function helperName(codex: CodexItem): string {
+  const path = typeof codex.agentPath === 'string' ? codex.agentPath.split('/').pop()?.replace(/_/g, ' ') : '';
+  const line = path || String(codex.prompt ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
+
 function signInHint(path: string) {
   const cmd = resolveCodex(path).file === path && !isAbsolute(path) ? `${path} login` : `"${path}" login`;
   return `Codex is not signed in. Open a terminal, run ${cmd} and sign in with your ChatGPT account in the browser window that opens, then press Test again.`;
@@ -55,6 +64,7 @@ function signInHint(path: string) {
 
 function create(ctx: ModuleContext) {
   const { store, log } = ctx;
+  const activity = activityOf(store);
   const cfg = () => ctx.config.value.providers.codex;
   const runs = new Map<string, CodexRun>(); // by thread id
   /** threads of subagents: their steps are recorded under the item that started them */
@@ -342,12 +352,20 @@ function create(ctx: ModuleContext) {
     /** A subagent works in a thread of its own; the item that started it names that thread. */
     private adopt(codex: CodexItem, item?: Item) {
       const threads: unknown[] = codex.type === 'subAgentActivity' ? [codex.agentThreadId] : codex.type === 'collabAgentToolCall' && codex.tool === 'spawnAgent' ? codex.receiverThreadIds ?? [] : [];
-      for (const t of threads) if (typeof t === 'string' && t !== this.threadId && !children.has(t)) children.set(t, { run: this, parentItem: item?.id });
+      for (const t of threads) {
+        if (typeof t !== 'string' || t === this.threadId || children.has(t)) continue;
+        children.set(t, { run: this, parentItem: item?.id });
+        // the call that starts it returns at once
+        if (item) activity.start(this.ctx.session.id, item.id, { name: helperName(codex), cwd: this.ctx.cwd, background: true });
+      }
     }
 
     /** Steps of a subagent. Only its items count: turns, state and usage of the session stay its own. */
     notifyChild(threadId: string, child: { parentItem?: string }, method: string, p: any) {
-      if (this.ended || !method.startsWith('item/') || !child.parentItem) return;
+      if (this.ended || !child.parentItem) return;
+      if (method === 'turn/started') activity.start(this.ctx.session.id, child.parentItem);
+      if (method === 'turn/completed') activity.end(this.ctx.session.id, child.parentItem, p.turn?.status !== 'failed');
+      if (!method.startsWith('item/')) return;
       const own = (id: string) => `${threadId.slice(-8)}-${id}`;
       if (p.item?.id) {
         const e = this.entry({ ...p.item, id: own(p.item.id) });
@@ -524,7 +542,9 @@ function create(ctx: ModuleContext) {
 
   // ── observer: sessions started elsewhere ──
 
-  const tracked = new Map<string, TrackedFile & { session?: string; known: Map<string, string>; mtime: number; usage?: Session['usage']; model?: string; firstUser?: string }>();
+  /** threads of observed subagents → the observed session they work for */
+  const helpers = new Map<string, string>();
+  const tracked = new Map<string, TrackedFile & { session?: string; known: Map<string, string>; mtime: number; usage?: Session['usage']; model?: string; firstUser?: string; left?: boolean }>();
   let names = new Map<string, string>();
   let namesStamp = 0;
 
@@ -550,7 +570,9 @@ function create(ctx: ModuleContext) {
     if (!existsSync(root)) return;
     const now = Date.now();
     refreshNames();
+    const listed = new Set<string>();
     for (const f of recentRollouts(root, now, OBSERVE_RECENT_MS, OBSERVE_MAX_FILES)) {
+      listed.add(f.path);
       let t = tracked.get(f.path);
       if (!t) {
         t = { path: f.path, offset: 0, parser: new RolloutParser(), decoder: new StringDecoder('utf8'), skip: false, known: new Map(), mtime: 0 };
@@ -562,17 +584,22 @@ function create(ctx: ModuleContext) {
         try { changes = readGrowth(t, f.size); } catch (e) { log.warn('rollout not readable:', f.path, (e as Error).message); continue; }
       }
       t.mtime = f.mtime;
+      t.left = false;
       apply(t, changes, now);
     }
+    // no longer among the recent ones, as after the computer slept: whatever was at work there is not any more
+    for (const [path, t] of tracked) if (!listed.has(path) && !t.left && t.session && now - t.mtime >= OBSERVE_STALE_MS) { t.left = true; apply(t, [], now); }
   }
 
   function apply(t: NonNullable<ReturnType<typeof tracked.get>>, changes: RolloutChange[], now: number) {
     const agents = ctx.use('agents')!;
     const meta = t.parser.meta;
     if (!meta) return;
+    if (meta.spawned && meta.originator !== ORIGINATOR) return helper(t, meta.id, meta.spawned, meta.cwd, changes, now);
     if (meta.subagent || meta.originator === ORIGINATOR || ours(meta.id)) { t.skip = true; return; }
     const id = `codex-${meta.id}`;
-    if (!t.session) {
+    const first = !t.session;
+    if (first) {
       t.session = id;
       for (const i of store.items(id)) t.known.set(i.id, fingerprint(i));
     }
@@ -585,8 +612,10 @@ function create(ctx: ModuleContext) {
         if (item.type === 'user' && !t.firstUser && item.text) t.firstUser = item.text;
         const fp = fingerprint(item);
         if (t.known.get(item.id) === fp) continue;
+        const news = !t.known.has(item.id);
         t.known.set(item.id, fp);
         items.push(item);
+        if (item.tool) observed(id, item, meta.cwd, { past: first || !news });
       } else if (c.kind === 'usage') t.usage = { ...(t.usage ?? {}), inputTokens: c.inputTokens, outputTokens: c.outputTokens };
       else if (c.kind === 'model') t.model = c.model;
     }
@@ -596,7 +625,7 @@ function create(ctx: ModuleContext) {
     const title = (names.get(meta.id) ?? t.firstUser?.split('\n').find((l) => l.trim())?.trim() ?? old?.title ?? 'Codex session').slice(0, 70);
     const state: Session['state'] = running ? 'running' : 'idle';
     const project = ctx.use('projects')?.forPath(meta.cwd)?.id ?? old?.project;
-    const step = last ? (last.tool ? last.tool.name : 'writing') : old?.step;
+    const step = last ? (last.tool ? actOf({ ...last.tool, cwd: meta.cwd }).text : 'writing') : old?.step;
     const changed = !old || old.state !== state || old.title !== title || old.project !== project || (t.model && old.model !== t.model) ||
       JSON.stringify(old.usage ?? null) !== JSON.stringify(t.usage ?? old.usage ?? null) || (running && old.step !== step);
     if (changed) {
@@ -609,6 +638,30 @@ function create(ctx: ModuleContext) {
       });
     }
     for (const i of items) agents.observeItem(i);
+  }
+
+  /** A step of an observed session or of its subagent, for the map. */
+  function observed(session: string, item: Item, cwd: string, how: { past: boolean; parentItem?: string }) {
+    activity.call(session, { ...item.tool!, id: item.id, cwd, ...how });
+    activity.result(session, item.id, item.tool!.status, item.tool!.output);
+  }
+
+  /** A subagent of an observed session has a file of its own. On the map it belongs to the session; its id there is its
+   *  thread, because the call that started it does not say which one it is. */
+  function helper(t: NonNullable<ReturnType<typeof tracked.get>>, thread: string, about: { by: string; name: string }, cwd: string, changes: RolloutChange[], now: number) {
+    if (ours(about.by)) { t.skip = true; return; }
+    const session = helpers.get(about.by) ?? `codex-${about.by}`, first = !t.session;
+    helpers.set(thread, session);
+    t.session = session;
+    if (!t.parser.open || now - t.mtime >= OBSERVE_STALE_MS) {
+      if (!first) { count(true); activity.end(session, thread, true); }
+      return;
+    }
+    activity.start(session, thread, { name: about.name, cwd });
+    count(first);
+    function count(past: boolean) {
+      for (const c of changes) if (c.kind === 'item' && c.item.tool) observed(session, { ...c.item, session }, cwd, { past, parentItem: thread });
+    }
   }
 
   const fingerprint = (i: Item) => `${i.type}|${i.turn}|${i.text?.length ?? 0}|${i.tool?.status ?? ''}|${i.tool?.output?.length ?? 0}|${i.tool?.files?.length ?? 0}`;

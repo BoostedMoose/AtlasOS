@@ -128,8 +128,8 @@ function Status() {
 export default definePanel({
   id: 'status',
   title: 'Limits',
-  slot: 'overlay',
-  order: 30,
+  slot: 'dock',
+  order: 35,
   icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-6',
   component: Status,
 });

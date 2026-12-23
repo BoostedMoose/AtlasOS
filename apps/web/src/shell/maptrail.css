@@ -1,11 +1,18 @@
-/* The trail to the selection in the phone's top bar (MapTrail.tsx). It scrolls; its end, the selection, is in view. */
-.maptrail { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
-.maptrail::-webkit-scrollbar { display: none; }
-.maptrail .mtx-st { display: flex; align-items: center; flex: none; }
-.maptrail .mtx-sep { color: var(--mu); padding: 0 1px; font-size: 14px; line-height: 1; }
-.maptrail button { height: 40px; padding: 0 9px; border-radius: 9px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+/* Where one is on the map (MapTrail.tsx), in the top bar of both shells. On the phone it scrolls; its end is in view. */
+.maptrail { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.maptrail .mtx-st { display: flex; align-items: center; flex: 0 1 auto; min-width: 34px; }
+.maptrail .mtx-st.end { flex-shrink: .25; }
+.maptrail .mtx-sep { color: var(--l2); font-size: 15px; line-height: 1; flex: none; }
+.maptrail button { height: 32px; padding: 0 8px; border-radius: 8px; font-size: 13px; color: var(--tx2); white-space: nowrap; max-width: 17em; overflow: hidden; text-overflow: ellipsis; transition: background .15s, color .15s; }
 .maptrail button.mono { font-family: var(--mono); font-size: 12px; }
 .maptrail button:hover { background: var(--c2); color: var(--tx); }
 .maptrail button.cur { color: var(--tx); font-weight: 600; }
-.maptrail button.mtx-files { flex: none; margin-left: 4px; color: var(--tealT); border: 1px solid var(--tealL); }
-.maptrail .mtx-cut { flex: none; margin-left: 4px; padding: 3px 7px; border-radius: 8px; font: 11px var(--mono); color: var(--warn); background: var(--warnS); white-space: nowrap; }
+.maptrail button.home { display: flex; align-items: center; gap: 7px; flex: none; }
+.maptrail button.mtx-pin { flex: none; width: 32px; padding: 0; display: grid; place-items: center; color: var(--mu); }
+.maptrail button.mtx-pin.on { color: var(--tealT); }
+.maptrail button.mtx-pin.on path { fill: var(--tealS); }
+.phone .maptrail { overflow-x: auto; scrollbar-width: none; }
+.phone .maptrail::-webkit-scrollbar { display: none; }
+.phone .maptrail .mtx-st { flex: none; }
+.phone .maptrail button { height: 40px; }
+.phone .maptrail button:is(.home, .mtx-pin) { min-width: 40px; justify-content: center; }

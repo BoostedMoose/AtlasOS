@@ -156,6 +156,8 @@ export interface ProviderDeps {
   own: Set<string>;
   /** where pictures tools return are kept (may be missing) */
   attachments?: () => Attachments | undefined;
+  /** a subagent in the background, by the item that started it, has ended or goes on; its call returned long before */
+  subagent?: (session: string, item: string, state: 'running' | 'done' | 'failed') => void;
 }
 
 export function createProvider(deps: ProviderDeps): AgentProvider {
@@ -189,6 +191,8 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     const tools = new Map<string, Item>();
     /** tool call id → item id, kept after the result: a background subagent goes on after its call returned */
     const itemIds = new Map<string, string>();
+    /** task id of a background subagent → the item that started it; a follow-up to it comes with another call */
+    const tasks = new Map<string, string>();
     const live = new LiveBlocks(run);
     const denied = new Set<string>();
     const startTurns = run.session.usage?.turns ?? 0;
@@ -307,6 +311,12 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
               run.emit({ type: 'system', text: `Claude Code uses an API key (${m.apiKeySource}) instead of the subscription login.` });
             }
             void refreshLimits();
+          } else if (m.subtype === 'task_started' || m.subtype === 'task_notification') {
+            const item = tasks.get(m.task_id) ?? (m.tool_use_id ? itemIds.get(m.tool_use_id) : undefined);
+            if (!item) return;
+            if (m.subtype === 'task_notification') deps.subagent?.(run.session.id, item, m.status === 'failed' ? 'failed' : 'done');
+            else if (tasks.has(m.task_id)) deps.subagent?.(run.session.id, item, 'running');
+            else if (m.task_type === 'local_agent') tasks.set(m.task_id, item);
           } else if (m.subtype === 'compact_boundary') {
             run.emit({ type: 'system', text: 'Context compacted' });
           } else if (m.subtype === 'api_retry') {

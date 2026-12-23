@@ -4,7 +4,7 @@
 // and edits made by hand are picked up while the server runs.
 import { existsSync, readFileSync, writeFileSync, watch } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { Json } from '@atlas/protocol';
 
 export type Zone = 'read' | 'work' | 'request';
@@ -97,6 +97,9 @@ export interface ConnectionConfig {
   tools: Record<string, ConnectionTool>;
 }
 
+/** A folder that stays large on the map; without a name it is called like its place or folder. */
+export interface PinConfig { path: string; name?: string }
+
 export interface Config {
   server: { port: number; host: string; https: boolean; httpsPort: number; allowedHosts: string[] };
   /** this machine */
@@ -155,6 +158,8 @@ export interface Config {
   };
   /** this computer's own screen; trayIcon: an icon next to the clock (Windows only) */
   desktop: { trayIcon: boolean };
+  /** pins: the folders shown large on the map, in this order; absent: every place of kind "projects" (see pinsOf) */
+  map: { pins?: PinConfig[] };
   /** days until the steps and pictures of a run are removed; 0: never. observed: runs started outside AtlasOS */
   storage: { observedDays: number; ownDays: number };
   /** git executable, for branch, changes and last commit of projects */
@@ -208,6 +213,7 @@ export function detect(): Config {
     git: 'git',
     desktop: { trayIcon: true },
     notifications: { quietHours: { enabled: true, from: '23:00', to: '07:00' }, agentFinished: { enabled: true, minMinutes: 5 } },
+    map: {},
     storage: { observedDays: 30, ownDays: 90 },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
@@ -221,6 +227,13 @@ function merge<T>(base: T, over: unknown): T {
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(over)) out[k] = k in base ? merge((base as Record<string, unknown>)[k], v) : v;
   return out as T;
+}
+
+/** The settings as text, indented and with line ends like the text that stood there before. */
+export function written(content: Record<string, unknown>, before: string): string {
+  const indent = /^\uFEFF?\s*\{\r?\n([ \t]+)"/.exec(before)?.[1] ?? '  ';
+  const text = JSON.stringify(content, null, indent) + '\n';
+  return before.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
 }
 
 /** A problem in the settings. `key` names the matter for the notice about it (store.notice). */
@@ -264,6 +277,35 @@ export function checkStorage(s: unknown, defaults: Config['storage']): { value: 
   return { value, issues: wrong.length ? [{ key: 'settings:storage', title: 'Storage settings are not valid', text: `Storage: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
 }
 
+/** An entry that is no folder path is left out and named; the others stay. */
+export function checkMap(m: unknown): { value: Config['map']; issues: ConfigIssue[] } {
+  const wrong: string[] = [];
+  const given = isObj(m) ? m.pins : undefined;
+  if (m !== undefined && !isObj(m)) wrong.push('map must be an object with "pins"');
+  if (given !== undefined && !Array.isArray(given)) wrong.push(`pins must be a list, not ${JSON.stringify(given)}`);
+  const pins: PinConfig[] = [];
+  for (const p of Array.isArray(given) ? given : []) {
+    if (!isObj(p) || typeof p.path !== 'string' || !isAbsolute(p.path)) { wrong.push(`${JSON.stringify(p)} needs a "path" with the full path of a folder`); continue; }
+    if (p.name !== undefined && typeof p.name !== 'string') wrong.push(`the name of ${p.path} must be text`);
+    pins.push({ path: p.path, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name.trim() } : {}) });
+  }
+  return {
+    value: Array.isArray(given) ? { pins } : {},
+    issues: wrong.length ? [{ key: 'settings:map', title: 'Pinned folders are not valid', text: `Map: ${wrong.join('; ')}.`, level: 2 }] : [],
+  };
+}
+
+/** The pinned folders in effect. */
+export const pinsOf = (config: Pick<Config, 'places'> & Partial<Pick<Config, 'map'>>): PinConfig[] =>
+  config.map?.pins ?? config.places.filter((p) => p.kind === 'projects').map((p) => ({ path: p.path, name: p.name }));
+
+/** how long `ConfigStore.checked` waits for the folders of the places */
+const CHECK_MS = 1500;
+/** places asked at the same time */
+const ASK_AT_ONCE = 3;
+/** Whether a folder is there; undefined: no answer in time. */
+type Ask = (path: string) => Promise<boolean | undefined>;
+
 type Listener = (config: Config, changed: string[]) => void;
 
 export class ConfigStore {
@@ -276,6 +318,12 @@ export class ConfigStore {
   private issueListeners: ((issues: ConfigIssue[]) => void)[] = [];
   private listeners: Listener[] = [];
   private lastText = '';
+  private ask?: Ask;
+  /** what is known about the folders of places, by path; a path without an entry has not answered yet */
+  private missing = new Map<string, boolean>();
+  private asking = new Map<string, Promise<void>>();
+  private queue: { path: string; done: () => void }[] = [];
+  private open = 0;
 
   constructor() {
     this.value = detect();
@@ -283,7 +331,7 @@ export class ConfigStore {
     if (!existsSync(CONFIG_FILE)) this.writeFile(this.firstRunFile());
     try {
       let timer: NodeJS.Timeout | undefined;
-      watch(CONFIG_FILE, () => {
+      watch(CONFIG_FILE, { persistent: false }, () => {
         clearTimeout(timer);
         timer = setTimeout(() => this.reload(), 200);
       });
@@ -308,7 +356,7 @@ export class ConfigStore {
     return this.issues.map((i) => i.text);
   }
 
-  /** Called after every read of the settings, also when the file could not be used. */
+  /** Called after every read of the settings, also when the file could not be used, and when the folder of a place answered. */
   onIssues(listener: (issues: ConfigIssue[]) => void) {
     this.issueListeners.push(listener);
   }
@@ -316,6 +364,62 @@ export class ConfigStore {
   private read() {
     this.readFile();
     for (const l of this.issueListeners) l(this.issues);
+    if (!this.issues.some((i) => i.key === 'settings:file')) this.checkPlaces();
+  }
+
+  /** Resolves when every place has answered whether its folder is there, or the time is up. */
+  async checked(ms = CHECK_MS): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((r) => { timer = setTimeout(r, ms); });
+    await Promise.race([Promise.all(this.asking.values()), late]);
+    clearTimeout(timer);
+  }
+
+  /** Who says whether a folder is there: the file module, which knows the drives. Until then nobody asks. */
+  askWith(ask: Ask) {
+    this.ask = ask;
+    this.checkPlaces();
+  }
+
+  /** Nobody waits for this: a share whose machine is off can take half a minute to say so. Every place is asked for itself,
+   *  a few at a time and none twice, so one that hangs hides no other. Places of another machine are reported by their module. */
+  private checkPlaces() {
+    if (!this.ask) return;
+    for (const { machine, path } of this.value.places) {
+      if (machine || this.asking.has(path)) continue;
+      this.asking.set(path, new Promise((done) => { this.queue.push({ path, done }); }));
+    }
+    this.askNext();
+  }
+
+  private askNext() {
+    while (this.open < ASK_AT_ONCE && this.queue.length) {
+      const { path, done } = this.queue.shift()!;
+      this.open++;
+      void this.ask!(path).catch(() => undefined).then((there) => {
+        this.open--;
+        this.asking.delete(path);
+        try {
+          if (there !== undefined) this.learn(path, !there);
+        } finally {
+          done();
+          this.askNext();
+        }
+      });
+    }
+  }
+
+  private learn(path: string, gone: boolean) {
+    const before = !!this.missing.get(path);
+    this.missing.set(path, gone);
+    if (gone === before || this.issues.some((i) => i.key === 'settings:file')) return;
+    this.issues = [...this.placeIssues(this.value.places), ...this.issues.filter((i) => !i.key.startsWith('place:'))];
+    for (const l of this.issueListeners) l(this.issues);
+  }
+
+  private placeIssues(places: PlaceConfig[]): ConfigIssue[] {
+    return places.filter((p) => !p.machine && this.missing.get(p.path)).map((p) => (
+      { key: `place:${p.id}`, title: `The folder of place "${p.name}" is missing`, text: `Place "${p.name}": folder ${p.path} does not exist.`, level: 2, thing: `place:${p.id}` }));
   }
 
   private readFile() {
@@ -336,16 +440,16 @@ export class ConfigStore {
     }
     const next = merge(detect(), this.file);
     if (process.env.ATLAS_PORT) next.server.port = Number(process.env.ATLAS_PORT);
-    // places on another machine are network paths: checking them here could stall the server; their module reports them
-    for (const p of next.places) if (!p.machine && !existsSync(p.path)) {
-      this.issues.push({ key: `place:${p.id}`, title: `The folder of place "${p.name}" is missing`, text: `Place "${p.name}": folder ${p.path} does not exist.`, level: 2, thing: `place:${p.id}` });
-    }
+    this.issues.push(...this.placeIssues(next.places));
     const checked = checkNotifications(next.notifications, detect().notifications);
     next.notifications = checked.value;
     this.issues.push(...checked.issues);
     const kept = checkStorage(next.storage, detect().storage);
     next.storage = kept.value;
     this.issues.push(...kept.issues);
+    const map = checkMap(next.map);
+    next.map = map.value;
+    this.issues.push(...map.issues);
     this.value = next;
   }
 
@@ -363,7 +467,7 @@ export class ConfigStore {
 
   private writeFile(content: Record<string, unknown>) {
     this.file = content;
-    this.lastText = JSON.stringify(content, null, 2) + '\n';
+    this.lastText = written(content, this.lastText);
     writeFileSync(CONFIG_FILE, this.lastText);
   }
 

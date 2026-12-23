@@ -60,5 +60,5 @@ button.corebadge:hover { background: var(--c2); }
 .napline { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--l1); color: var(--mu); font-size: 12px; }
 /* choosing for how long takes the whole row */
 .napask { flex-wrap: wrap; justify-content: flex-end; }
-:is(.th .r, .corehead):has(> .napask) > :not(.napask) { display: none; }
+:is(.th .r, .corehead, .ps-acts):has(> .napask) > :not(.napask) { display: none; }
 .napline span { flex: 1; min-width: 0 }

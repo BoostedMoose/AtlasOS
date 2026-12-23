@@ -3,6 +3,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { Item, ItemType, Json, LimitGauge } from '@atlas/protocol';
 import type { ToolRequest } from '../../kernel/services.ts';
+import { countLines, patchLines } from '../agents/act.ts';
 import { imagesIn } from '../attachments/seen.ts';
 import type { SeenImage } from '../attachments/seen.ts';
 
@@ -47,6 +48,12 @@ export function changeFiles(changes: unknown, cwd: string): string[] {
   return [];
 }
 
+/** Lines a change adds and takes away: Codex sends a diff for a changed file, and the whole text of a new or deleted one. */
+export function changeLines(c: any): { add: number; del: number } {
+  const kind = String(c?.kind?.type ?? c?.type ?? 'update'), text = String(c?.diff ?? c?.unified_diff ?? c?.content ?? '');
+  return kind === 'add' ? { add: countLines(text), del: 0 } : kind === 'delete' ? { add: 0, del: countLines(text) } : patchLines(text);
+}
+
 const textOf = (parts: unknown): string =>
   Array.isArray(parts) ? parts.map((p) => (typeof p === 'string' ? p : typeof p?.text === 'string' ? p.text : '')).filter(Boolean).join('\n\n') : '';
 
@@ -85,7 +92,7 @@ export function mapItem(item: CodexItem, cwd: string, output?: string): Mapped {
         type: 'tool',
         tool: {
           name: 'apply_patch',
-          input: { changes: changes.map((c: any) => ({ path: abs(String(c?.path ?? ''), cwd), kind: String(c?.kind?.type ?? 'update') })) },
+          input: { changes: changes.map((c: any) => ({ path: abs(String(c?.path ?? ''), cwd), kind: String(c?.kind?.type ?? 'update'), ...changeLines(c) })) },
           status: toolStatus(item.status),
           output: diff ? clip(diff) : undefined,
           files,

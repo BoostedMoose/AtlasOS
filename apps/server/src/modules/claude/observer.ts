@@ -7,6 +7,8 @@ import type { Item, Json, Session, SessionState } from '@atlas/protocol';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { headLines, JsonlTail, parseLine, titleOf } from './transcript.ts';
 import type { Meta, Step } from './transcript.ts';
+import { actOf } from '../agents/act.ts';
+import { activityOf, atWork, launched } from '../agents/activity.ts';
 import { closingQuestion } from '../agents/turn.ts';
 import { toolFiles } from './tools.ts';
 import { showImages } from '../attachments/seen.ts';
@@ -28,6 +30,14 @@ const TAIL_BYTES = 256 * 1024;
 const ITEM_WINDOW = 2 * 1024 * 1024;
 const SUBAGENT_WINDOW = 512 * 1024;
 const MAX_TRACKED = 300;
+/** a session that did nothing for this long has no subagents at work either */
+const SUB_LOOK_MS = 60 * 60 * 1000;
+/** a subagent that wrote nothing for this long is taken as ended */
+const SUB_STALE_MS = 10 * 60 * 1000;
+/** how much of a subagent at work is read when AtlasOS starts, to know what it is doing */
+const SUB_TAIL = 64 * 1024;
+/** how far back the ends of subagents are looked for when AtlasOS starts */
+const ENDS_WINDOW = 12 * 1024 * 1024;
 
 interface Tracked {
   uuid: string;
@@ -43,7 +53,14 @@ interface Tracked {
   itemIds: Map<string, string>;
   /** transcripts of its subagents, by file name; `tool` is the call that started it */
   subagents: Map<string, { tail?: JsonlTail; meta: Meta; tool?: string }>;
-  hook?: { state: SessionState; step?: string; at: number; asks?: Ask };
+  /** its subagents as the map shows them, by agent id */
+  subs: Map<string, Sub>;
+  /** when a subagent last wrote */
+  subAt: number;
+  /** calls and subagents that are over, by tool call and by agent id */
+  ended: Map<string, { ts: number; ok: boolean }>;
+  /** `doing`: the call it is at, with more of a command than the map shows */
+  hook?: { state: SessionState; step?: string; doing?: string; at: number; asks?: Ask };
   /** when a tool result or a message last arrived in the transcript: what was waited for is over */
   movedAt?: number;
   /** the last thing it said */
@@ -51,6 +68,12 @@ interface Tracked {
   step?: string;
   sent?: string;
 }
+
+interface Sub { item: string; toolUseId: string; name: string; meta: Meta; tail: JsonlTail; mtime: number }
+
+const newTracked = (uuid: string, file: string, tail: JsonlTail, mtime: number): Tracked => ({
+  uuid, file, meta: { sessionId: uuid }, tail, mtime, follow: false, turn: 0, tools: new Map(), itemIds: new Map(), subagents: new Map(), subs: new Map(), subAt: 0, ended: new Map(),
+});
 
 /** what a session outside AtlasOS waits for; the owner answers it where it runs */
 interface Ask { kind: 'permission' | 'question'; text: string }
@@ -67,6 +90,9 @@ export interface HookInput {
   transcript_path?: string;
   tool_name?: string;
   tool_input?: Record<string, unknown>;
+  tool_use_id?: string;
+  /** set when a subagent makes the call */
+  agent_id?: string;
   notification_type?: string;
   message?: string;
   reason?: string;
@@ -134,7 +160,9 @@ export class Observer {
     if (this.scanning) return;
     this.scanning = true;
     try {
+      const listed = new Set<string>();
       for (const f of this.files()) {
+        listed.add(f.uuid);
         if (this.isOwn(f.uuid)) {
           if (this.tracked.delete(f.uuid)) this.ctx.store.clear(askKey(f.uuid));
           continue;
@@ -145,9 +173,13 @@ export class Observer {
           t = this.track(f.uuid, f.file, initial || f.size > HEAD_BYTES);
           t.hook = hook;
           this.tracked.set(f.uuid, t);
+          if (initial) this.readEnds(t);
+          this.followSubagents(t, true);
           this.publish(t);
           continue;
         }
+        // before the session itself: what it says about their end comes after what they did
+        this.followSubagents(t);
         if (f.mtime !== t.mtime) {
           t.mtime = f.mtime;
           this.consume(t, t.tail.read(), true);
@@ -156,6 +188,8 @@ export class Observer {
         this.publish(t);
         this.ask(t);
       }
+      // too old for the list, as after the computer slept for days, or without a transcript
+      for (const t of this.tracked.values()) if (!listed.has(t.uuid) && this.silent(t) && activityOf(this.ctx.store).working(observedId(t.uuid))) this.publish(t);
     } catch (e) {
       this.ctx.log.warn('transcript scan failed:', (e as Error).message);
     } finally {
@@ -165,10 +199,9 @@ export class Observer {
 
   /** Learn what a session is about from its start and its last part; follow it from the end. */
   private track(uuid: string, file: string, fromEnd: boolean): Tracked {
-    const meta: Meta = { sessionId: uuid };
     let mtime = Date.now();
     try { mtime = statSync(file).mtimeMs; } catch { /* keep now */ }
-    const t: Tracked = { uuid, file, meta, tail: new JsonlTail(file, 0), mtime, follow: false, turn: 0, tools: new Map(), itemIds: new Map(), subagents: new Map() };
+    const t = newTracked(uuid, file, new JsonlTail(file, 0), mtime), { meta } = t;
     if (fromEnd) {
       for (const l of headLines(file, HEAD_BYTES)) parseLine(l, meta);
       const firstPrompt = meta.firstPrompt;
@@ -188,14 +221,84 @@ export class Observer {
     for (const line of lines) {
       const steps = parseLine(line, t.meta);
       for (const s of steps) {
-        if (s.kind === 'tool') t.step = stepText(s.name, s.input, t.meta.cwd);
+        if (s.kind === 'tool') t.step = this.words(t, s.name, s.input);
         if (s.kind === 'user') t.step = 'thinking';
         if (s.kind === 'assistant') t.said = s.text;
         if (s.kind === 'user') t.said = undefined;
         if (live && (s.kind === 'result' || s.kind === 'user')) t.movedAt = Date.now();
         if (live && t.follow) this.toItem(t, s);
-        if (live && s.kind === 'tool' && !t.hook) this.emitTool(t, s.name, s.input);
+        this.report(t, s, !live);
       }
+    }
+  }
+
+  /** Tell the map about a step. While hooks report the session's calls, those in the transcript are no news; a call of a
+   *  subagent counts from wherever it is heard first. */
+  private report(t: Tracked, s: Step, past: boolean, sub?: Sub) {
+    const session = observedId(t.uuid);
+    if (s.kind === 'tool') {
+      if (past ? sub || Date.now() - t.mtime < SUB_LOOK_MS : sub || !t.hook) this.call(t, s.name, s.input, s.id, sub?.item, past);
+    } else if (s.kind === 'result') {
+      activityOf(this.ctx.store).result(session, `${session}-${s.toolUseId}`, s.isError ? 'error' : 'ok', s.output);
+      if (!launched(s.output)) this.over(t, s.toolUseId, s);
+    } else if (s.kind === 'ended') {
+      const known = t.subs.get(s.task) ?? [...t.subs.values()].find((x) => x.toolUseId === s.toolUseId);
+      const item = known?.item ?? (s.toolUseId ? `${session}-${s.toolUseId}` : undefined);
+      if (item) activityOf(this.ctx.store).end(session, item, s.ok);
+      this.over(t, s.task, s);
+      if (s.toolUseId) this.over(t, s.toolUseId, s);
+    }
+  }
+
+  /** Which subagents had ended before AtlasOS started: a session with pictures in it says so far above its last part. */
+  private readEnds(t: Tracked) {
+    if (Date.now() - t.mtime > SUB_LOOK_MS || !existsSync(join(t.file.replace(/\.jsonl$/, ''), 'subagents'))) return;
+    for (const line of JsonlTail.fromEnd(t.file, ENDS_WINDOW).read(ENDS_WINDOW)) {
+      if (!line.includes('<task-notification>')) continue;
+      for (const s of parseLine(line, { sessionId: t.uuid })) if (s.kind === 'ended') { this.over(t, s.task, s); if (s.toolUseId) this.over(t, s.toolUseId, s); }
+    }
+  }
+
+  private over(t: Tracked, id: string, s: { ts: number; ok?: boolean; isError?: boolean }) {
+    t.ended.delete(id);
+    t.ended.set(id, { ts: s.ts, ok: s.ok ?? !s.isError });
+    if (t.ended.size > 500) t.ended.delete(t.ended.keys().next().value!);
+  }
+
+  /** The subagents of a session for the map. They write files of their own, often long after the session itself fell
+   *  silent: one in the background works on while its session waits. `first`: AtlasOS sees the session for the first time. */
+  private followSubagents(t: Tracked, first = false) {
+    const now = Date.now();
+    if (!t.file || this.silent(t)) return;
+    const dir = join(t.file.replace(/\.jsonl$/, ''), 'subagents');
+    let names: string[];
+    try { names = readdirSync(dir).filter((n) => /^agent-.+\.jsonl$/.test(n)); } catch { return; }
+    const activity = activityOf(this.ctx.store), session = observedId(t.uuid);
+    for (const n of names) {
+      const agent = n.slice(6, -6), file = join(dir, n);
+      let mtime: number;
+      try { mtime = statSync(file).mtimeMs; } catch { continue; }
+      let sub = t.subs.get(agent), past = false;
+      if (!sub) {
+        if (now - mtime > SUB_STALE_MS) continue;
+        const about = subagentAbout(dir, n);
+        if (!about) continue; // not written yet, or an older version
+        sub = { item: `${session}-${about.toolUseId}`, ...about, meta: { cwd: t.meta.cwd }, mtime: 0, tail: first ? JsonlTail.fromEnd(file, SUB_TAIL) : new JsonlTail(file, 0) };
+        t.subs.set(agent, sub);
+        past = first;
+      }
+      if (mtime === sub.mtime) {
+        if (now - mtime > SUB_STALE_MS) activity.end(session, sub.item, true);
+        continue;
+      }
+      sub.mtime = mtime;
+      t.subAt = Math.max(t.subAt, mtime);
+      const end = Math.max(t.ended.get(agent)?.ts ?? 0, t.ended.get(sub.toolUseId)?.ts ?? 0);
+      // a last write may come with its end; a real one afterwards means that it was sent on
+      const over = end > 0 && mtime <= end + 5000;
+      const lines = sub.tail.read();
+      if (!over) activity.start(session, sub.item, { name: sub.name, cwd: sub.meta.cwd });
+      for (const line of lines) for (const s of parseLine(line, sub.meta, true)) this.report(t, s, past || over || s.ts <= end, sub);
     }
   }
 
@@ -212,12 +315,7 @@ export class Observer {
         let sub = t.subagents.get(n);
         if (!sub) t.subagents.set(n, sub = { meta: {} });
         if (sub.tail) continue;
-        if (!sub.tool) {
-          try {
-            const id = (JSON.parse(readFileSync(join(dir, n.replace(/\.jsonl$/, '.meta.json')), 'utf8')) as { toolUseId?: unknown }).toolUseId;
-            if (typeof id === 'string') sub.tool = id;
-          } catch { /* not written yet, or an older version */ }
-        }
+        sub.tool ??= subagentAbout(dir, n)?.toolUseId;
         // the step that started it is not loaded (yet)
         if (!sub.tool || !t.itemIds.has(sub.tool)) continue;
         sub.tail = JsonlTail.fromEnd(join(dir, n), SUBAGENT_WINDOW);
@@ -317,19 +415,20 @@ export class Observer {
   private projectOf(cwd: string): string | undefined {
     if (!cwd) return undefined;
     const hit = this.projects.get(cwd);
-    if (hit && Date.now() - hit.at < 60_000) return hit.id;
+    // right after the start the projects are still being looked for
+    if (hit && Date.now() - hit.at < (hit.id ? 60_000 : 3000)) return hit.id;
     const id = this.ctx.use('projects')?.forPath(cwd)?.id;
     this.projects.set(cwd, { id, at: Date.now() });
     return id;
   }
 
-  private emitTool(t: Tracked, name: string, input: Record<string, unknown>) {
-    const s = this.ctx.store.sessions.get(observedId(t.uuid));
-    const files = toolFiles(name, input, t.meta.cwd ?? '');
-    this.ctx.store.emit('agent.tool', {
-      thing: `agent:${observedId(t.uuid)}`, to: s?.project, text: stepText(name, input, t.meta.cwd),
-      data: { session: observedId(t.uuid), tool: name, files },
-    });
+  private call(t: Tracked, name: string, input: Record<string, unknown>, id?: string, parentItem?: string, past = false) {
+    const session = observedId(t.uuid), cwd = t.meta.cwd;
+    activityOf(this.ctx.store).call(session, { name, input, files: cwd ? toolFiles(name, input, cwd) : [], cwd, ...(id ? { id: `${session}-${id}` } : {}), parentItem, past });
+  }
+
+  private words(t: Tracked, name: string, input: Record<string, unknown>) {
+    return actOf({ name, input, files: toolFiles(name, input, t.meta.cwd ?? ''), cwd: t.meta.cwd }).text;
   }
 
   private stateOf(t: Tracked): SessionState {
@@ -349,13 +448,24 @@ export class Observer {
     return now - t.mtime < ACTIVE_MS ? 'running' : 'idle';
   }
 
+  /** neither the session nor a subagent of it was heard of for so long that nothing can be at work */
+  private silent(t: Tracked) {
+    return Date.now() - Math.max(t.mtime, t.subAt, t.hook?.at ?? 0) > SUB_LOOK_MS;
+  }
+
   /** Hand the session to the agent runtime when something visible changed. */
   private publish(t: Tracked) {
     const agents = this.ctx.use('agents');
     if (!agents) return;
     const cwd = t.meta.cwd ?? '';
     const project = this.projectOf(cwd);
-    const state = this.stateOf(t);
+    let state = this.stateOf(t);
+    let step = t.hook?.step ?? t.step;
+    // not every subagent leaves word of its end: a remote one has no file here, and a window may close without a word
+    if (this.silent(t)) activityOf(this.ctx.store).close(observedId(t.uuid));
+    // it waits for them: to the owner it is at work
+    const helpers = state === 'idle' ? activityOf(this.ctx.store).working(observedId(t.uuid)) : 0;
+    if (helpers) { state = 'running'; step = atWork(helpers); }
     const session: Omit<Session, 'controllable' | 'updatedAt'> = {
       id: observedId(t.uuid), provider: 'claude', nativeId: t.uuid, cwd,
       title: titleOf(t.meta, cwd ? basename(cwd) : 'Claude session'),
@@ -363,12 +473,12 @@ export class Observer {
       ...(byOwner(t.meta).from ? { startedBy: 'owner' as const } : {}),
       ...(project ? { project } : {}),
       ...(t.meta.model ? { model: t.meta.model } : {}),
-      ...((t.hook?.step ?? t.step) ? { step: state === 'running' || state === 'waiting' ? (t.hook?.step ?? t.step) : state } : {}),
+      ...(step ? { step: state === 'running' || state === 'waiting' ? step : state } : {}),
     };
     const key = JSON.stringify(session);
     if (key === t.sent) return;
     t.sent = key;
-    agents.observe({ ...session, updatedAt: Math.max(t.mtime, t.hook?.at ?? 0) });
+    agents.observe({ ...session, updatedAt: Math.max(t.mtime, t.subAt, t.hook?.at ?? 0) });
   }
 
   /** A session that waits in VS Code or a terminal is put on the owner's list, without buttons: the answer is given
@@ -399,8 +509,9 @@ export class Observer {
       const file = input.transcript_path && existsSync(input.transcript_path) ? input.transcript_path : undefined;
       t = file
         ? this.track(uuid, file, true)
-        : { uuid, file: input.transcript_path ?? '', meta: { sessionId: uuid }, tail: new JsonlTail(input.transcript_path ?? '', 0), mtime: Date.now(), follow: false, turn: 0, tools: new Map(), itemIds: new Map(), subagents: new Map() };
+        : newTracked(uuid, input.transcript_path ?? '', new JsonlTail(input.transcript_path ?? '', 0), Date.now());
       this.tracked.set(uuid, t);
+      this.followSubagents(t, true);
     }
     if (input.cwd) t.meta.cwd = input.cwd;
     t.meta.startedAt ??= Date.now();
@@ -412,17 +523,25 @@ export class Observer {
         if (input.prompt && !t.meta.firstPrompt) t.meta.firstPrompt = input.prompt;
         break;
       case 'PreToolUse': {
-        const step = stepText(input.tool_name ?? 'tool', input.tool_input ?? {}, t.meta.cwd);
-        const question = questionOf(input.tool_name, input.tool_input);
-        t.hook = question ? { state: 'waiting', step: 'waits for an answer', at, asks: { kind: 'question', text: question } } : { state: 'running', step, at };
-        this.emitTool(t, input.tool_name ?? 'tool', input.tool_input ?? {});
+        const name = input.tool_name ?? 'tool', args = input.tool_input ?? {};
+        if (input.agent_id) {
+          // a subagent's call: what the session itself does or waits for stays as it is, except that an approval was given
+          if (t.hook?.asks?.kind === 'permission') t.movedAt = at;
+          if (!t.subs.has(input.agent_id)) this.followSubagents(t);
+          t.subAt = at;
+          this.call(t, name, args, input.tool_use_id, t.subs.get(input.agent_id)?.item);
+          break;
+        }
+        const question = questionOf(name, input.tool_input);
+        t.hook = question ? { state: 'waiting', step: 'waits for an answer', at, asks: { kind: 'question', text: question } } : { state: 'running', step: this.words(t, name, args), doing: stepText(name, args, t.meta.cwd), at };
+        this.call(t, name, args, input.tool_use_id);
         break;
       }
       case 'Notification':
         if (/permission_prompt$/.test(input.notification_type ?? '')) {
           // a question it asks with a tool is reported as a permission prompt as well
           if (t.hook?.state === 'waiting' && t.hook.asks?.kind === 'question') break;
-          const doing = t.hook?.state === 'running' && t.hook.step !== 'thinking' ? t.hook.step : undefined;
+          const doing = t.hook?.state === 'running' ? t.hook.doing : undefined;
           t.hook = { state: 'waiting', step: `waits for approval${input.message ? ': ' + input.message.slice(0, 60) : ''}`, at, asks: { kind: 'permission', text: [doing, input.message].filter(Boolean).join('\n') || 'It wants to use a tool.' } };
         } else if (input.notification_type === 'elicitation_dialog') {
           t.hook = { state: 'waiting', step: 'waits for an answer', at, asks: { kind: 'question', text: input.message ?? 'It waits for your input.' } };
@@ -433,7 +552,10 @@ export class Observer {
         }
         break;
       case 'Stop': t.hook = { state: 'idle', step: 'waits for input', at }; break;
-      case 'SessionEnd': t.hook = { state: 'finished', step: 'ended', at }; break;
+      case 'SessionEnd':
+        t.hook = { state: 'finished', step: 'ended', at };
+        activityOf(this.ctx.store).close(observedId(uuid));
+        break;
       default: return;
     }
     this.publish(t);
@@ -459,12 +581,22 @@ function questionOf(tool: string | undefined, input: Record<string, unknown> | u
 
 const whereRuns = (meta: Meta) => (/vscode/.test(meta.entrypoint ?? '') ? 'VS Code' : /desktop/.test(meta.entrypoint ?? '') ? 'the Claude app' : /jetbrains/i.test(meta.entrypoint ?? '') ? 'the IDE' : 'its terminal');
 
+/** What Claude Code notes beside a subagent's transcript: the call that started it, and its description. */
+function subagentAbout(dir: string, transcript: string): { toolUseId: string; name: string } | undefined {
+  try {
+    const m = JSON.parse(readFileSync(join(dir, transcript.replace(/\.jsonl$/, '.meta.json')), 'utf8')) as { toolUseId?: unknown; description?: unknown; agentType?: unknown };
+    if (typeof m.toolUseId !== 'string') return undefined;
+    return { toolUseId: m.toolUseId, name: String(m.description || m.agentType || '').slice(0, 60) };
+  } catch { return undefined; }
+}
+
 function samePath(a: string, b: string): boolean {
   if (!a || !b) return a === b;
   const x = resolve(a), y = resolve(b);
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 }
 
+/** a step with the beginning of its command, for the owner who is asked about it */
 function stepText(name: string, input: Record<string, unknown>, cwd?: string): string {
   const files = toolFiles(name, input, cwd ?? '');
   if (files[0]) return `${name} ${basename(files[0])}`;

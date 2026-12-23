@@ -12,7 +12,8 @@ You are one of several agents building AtlasOS at the same time, each in its own
 | `apps/server/src/kernel/store.ts` | The model: `upsert`, `sync`, `relate`, `emit`, `ask`, `saveSession`, `saveItem` |
 | `apps/server/src/kernel/actions.ts`, `http.ts`, `config.ts`, `db.ts` | Actions, routes, settings, SQLite |
 | `apps/server/src/modules/agents/index.ts` | Example of a module; the agent runtime |
-| `apps/web/src/state.ts`, `panels.ts`, `atlas/api.ts`, `tokens.css` | Client state, `act()`, panel contract, renderer contract, colours |
+| `apps/web/src/state.ts`, `panels.ts`, `map/api.ts`, `tokens.css` | Client state, `act()`, panel contract, map contract, colours |
+| `apps/web/src/map/types.ts` | How the parts of the map work together: boxes, stage, layers |
 
 ## Rules
 
@@ -40,15 +41,20 @@ End with a short report: what works and how you tested it, what is not done, eve
 | Kind | Parent | attrs |
 |---|---|---|
 | `machine` | – | `host`, `local` (bool), `os` |
-| `drive` | machine | `mount`, `label`, `fsType`, `usedGb`, `totalGb` |
-| `place` | drive | `path`, `kind` (projects/files), `zone`, `sizeGb`, `files` |
+| `drive` | machine | `mount`, `label`, `fsType`, `usedGb`, `totalGb`, `network?` (true), `remote?` (`\\host\share` or `host:/path`). Every disk, stick, mapped share and mount, whether a place lies on it or not. A share whose host is the `host` of a machine in the settings belongs to that machine, everything else to this one. `state`: `ok`, `offline` (does not answer), none (not known yet) |
+| `pin` | drive (or machine) | `path`, `order`, `target?` (id of the place or project at that path). A folder the owner wants to see large; the id stays the same in every order |
+| `core` | the local machine | `core:atlas`, Atlas itself; `state` running/idle |
+| `place` | drive (the machine, when the place names a `machine` that its drive does not belong to) | `path`, `kind` (projects/files), `zone`, `sizeGb`, `files` |
 | `project` | place | `path`, `slug`, `git` (bool), `branch`, `dirty` (count), `lastCommit` (ms), `lastActivity` (ms), `languages` (string[]), `hasAtlas` (bool), `zone`, `aliases` (string[], from atlas.json) |
 | `area` | project | `path`, `files`, `lastActivity`; `origin` set |
 | `app` | project or machine | `url`, `startable`, `gpu`, `health` (up/down/unknown), `pid`, `startedAt`; `state` running/stopped/starting/stopping |
-| `agent` | project | `session`, `provider`, `controllable`, `state`, `model`, `startedAt` |
+| `agent` | project | `session`, `provider`, `controllable`, `state`, `model`, `startedAt`, `cwd`, `startedBy`, `continues?`, `file?`, `edits`, `mandate?`, `free?` |
+| `subagent` | agent | id `subagent:<session>/<itemId>`; `state` (running/done/failed; the thing's own `state` is running/ok/bad), `summary`; `session`, `cwd` |
 | `model` | machine | `name`, `loaded`, `vramGb`, `contextTokens`, `tokensPerSec`, `baseUrl` |
 | `memory` | project or machine | `layer` (atlas/native), `text`, `status` (active/suggested/check) |
 | `knowledge` | machine | `path`, `sizeGb`, `title`, `articles` |
+
+Relations of agents: `dispatched` (`core:atlas` or an agent → the agent it started) and `continues` (an agent → the agent it goes on from).
 
 ## Action catalogue
 
@@ -70,7 +76,7 @@ Risky handovers (`HANDOVER_WARN` in the protocol) are switched on in the setting
 
 `.atlas/atlas.json` of a project (all keys optional; unknown keys are kept): `name` (display name), `aliases` (further names it is found by, e.g. `["AtlasOS"]`), `summary`, `areas`, `links`, `dismissed`, and `agent: { provider?, model?, effort?, instructions? }`. `agent` sets how `agent.dispatch` starts a run there when the caller leaves it open (`model` and `effort` only for that provider, or any provider when `provider` is not set); `instructions` go into every start context under "Project instructions", together with the project's `AGENTS.md` (else `CLAUDE.md`) for a provider that does not load that file itself (local always; Claude only without a `CLAUDE.md`, Codex only without an `AGENTS.md`).
 
-**Files:** `fs.browse { path? }` (o) → `{ path, parent, entries: [{ name, path, dir }], roots }` (folder picker for Settings, whole machine) · `file.list { path }` → `{ path, entries: [{ name, path, dir, size, modified }] }` · `file.search { query, place?, limit? }` → `[{ name, path, place, size, modified }]` · `file.grep { query, path }` → `[{ path, line, text }]` · `file.open { path }` (editor) · `file.reveal { path }` · `file.rename { path, name }` (o) · `file.move { path, to }` (o) · `file.delete { path }` (o): into the recycle bin of the system (`modules/files/recycle.ts`); where that cannot take it (network drive, too large), a second question to the owner decides about deleting it for good, whoever called. `file.read { path, from? }` → `{ name, size, version, text, readOnly? }` (a part of the text for Atlas and agents) · `file.write { path, text, version }` (o): refused when the file changed since `version` was read; keeps line ends and encoding (`modules/files/textfile.ts`) · `file.propose { path, edits: [{ old, new }], note? }`: shows the change in the artifact tile, only the owner saves it. Routes: `GET /api/files/content?path=` streams a file inside a registered place; `GET /api/files/drawing?path=` draws a `.kicad_sch` as SVG with the newest `kicad-cli` on the computer (`modules/files/schematic.ts`; works on a copy, because KiCad writes files of its own beside what it opens).
+**Files:** `fs.browse { path? }` (o) → `{ path, parent, entries: [{ name, path, dir }], roots }` (folder picker for Settings, whole machine) · `fs.list { path, hidden? }` (o, never handed to Atlas) → `{ path, entries: [{ name, path, dir, size, modified, hidden }], total, truncated }` (`modules/files/folder.ts`): any folder of the machine for the map, names, sizes and dates only. At most 2000 entries, folders first; `total` counts all. System folders (recycle bin and the like) and AtlasOS's own data are left out; a link that leads back to a folder on the way comes as `dir: false`; `modified: 0` means it could not be read in time · `map.pin { path, name? }` (o) → `{ pin }` (thing id), again with a name: renames it · `map.unpin { path }` (o) → `{ unpinned }`. Both write `map.pins`; without that list every place of kind `projects` is pinned, and the first change writes the list out · `file.list { path }` → `{ path, entries: [{ name, path, dir, size, modified }] }` · `file.search { query, place?, limit? }` → `[{ name, path, place, size, modified }]` · `file.grep { query, path }` → `[{ path, line, text }]` · `file.open { path }` (editor) · `file.reveal { path }` · `file.rename { path, name }` (o) · `file.move { path, to }` (o) · `file.delete { path }` (o): into the recycle bin of the system (`modules/files/recycle.ts`); where that cannot take it (network drive, too large), a second question to the owner decides about deleting it for good, whoever called. `file.read { path, from? }` → `{ name, size, version, text, readOnly? }` (a part of the text for Atlas and agents) · `file.write { path, text, version }` (o): refused when the file changed since `version` was read; keeps line ends and encoding (`modules/files/textfile.ts`) · `file.propose { path, edits: [{ old, new }], note? }`: shows the change in the artifact tile, only the owner saves it. Routes: `GET /api/files/content?path=` streams a file inside a registered place; `GET /api/files/drawing?path=` draws a `.kicad_sch` as SVG with the newest `kicad-cli` on the computer (`modules/files/schematic.ts`; works on a copy, because KiCad writes files of its own beside what it opens).
 
 **Apps and machines:** `app.list` → `[{ id, name, state, url, health, gpu, machine }]` · `app.start { app }` · `app.stop { app }` · `app.open { app }` · `app.detect` (o) → suggestions for the `apps` section · `machine.status { machine? }` → `MachineStats` · `limits.get` → `LimitGauge[]`
 
@@ -131,9 +137,22 @@ Risky handovers (`HANDOVER_WARN` in the protocol) are switched on in the setting
 - `file.list`, `file.grep`, `file.open`, `file.reveal` refuse paths in "on request" places (deepest place or policy zone decides); `file.search` and `file.grep` leave such files out; `task.list` and `task.search` leave out reports of "on request" projects. `PlaceGuard.resolve(path, { caller })` does the refusing: pass `caller.kind` from every action; leave it out only for the server's own work (indexing).
 - `app.test` with `url` or `health` is owner-only; Atlas tests a configured app by its id.
 
+## The map in the web app
+
+`apps/web/src/map` draws the whole map on one canvas and knows neither React nor the server. `shell/AtlasMap.tsx` pushes things, relations and events in and listens to what the owner does (`map/api.ts`). `shell/overlay.ts` answers `need` with `fs.list` and keeps those listings on the client only.
+
+- **World** (`world*.ts`, `paths.ts`): turns things into nested boxes. One machine holds its pins, then its drives, then a strip with apps and models. A pinned folder is drawn twice, large as a pin and at its place in the drive, so boxes have a key of their own.
+- **Engine** (`engine.ts`, `view.ts`, `flight.ts`, `input.ts`, `boxes.ts`): camera, frame, touch and mouse, and the boxes with their previews. The zoom is continuous; a box opens as soon as it is large enough on the screen. The map stops drawing when nothing moves or when it is covered (`setCovered`).
+- **Layers** (`agents*.ts`, `links*.ts`): agents, subagents, traces of edits, and the lines between them. A layer draws over the boxes and says what was hit. Add new living things as a layer, not in the engine.
+- **Memory** (`memory.ts`): the order of the boxes stays in this browser (localStorage `atlas.map`).
+
+Try it without a server: `src/map/dev.html` in the vite dev server (`?stress` for many things, with the frame time in the title), or the whole app on demo data with `?fixture` (`&crew=40` for many agents, `&quiet` for nothing that waits for the owner).
+
+The shell has two forms: `shell/Desktop.tsx` and `shell/Phone.tsx` with its sheet (`Sheet.tsx`, `sheetmath.ts`). Move the map through `shell/nav.ts` (`flyTo`, `goHome`, `goOut`), so that back and Escape stay right.
+
 ## Events on the map
 
-Emit events with `thing` (and `to` for a flow between two things) so the map can draw them: `app.started`, `app.stopped`, `agent.started`, `agent.tool`, `agent.turn` (the agent stopped working: `outcome` is `done`, `failed`, `stuck` or `question`; `agent.finished` follows when its process ends, which can be much later), `file.changed`, `briefing.updated`, `sheet.published`, `core.action`, `memory.suggested`, `relation.found`, `attention.added`, `app.crashed` (ended by itself with an error). Other modules may listen to: `access.device.revoked { device }` (a device was signed out or revoked), `mandate.granted`, `mandate.ended`, `proposal.<status>`, `server.restarting`, `app.restarting`, `limit.high`, `attention.opened` and `attention.snoozed`. `/api/events` leaves out `agent.tool` and `file.changed` (`DETAIL_EVENTS`), which are kept for 14 days; `&all=1` brings them back.
+Emit events with `thing` (and `to` for a flow between two things) so the map can draw them: `app.started`, `app.stopped`, `agent.started`, `agent.tool` (`{ session, tool, files, verb, add?, del?, sub? }`: `files` absolute, `verb` as in `packages/protocol/src/activity.ts`, `sub` the id of the subagent that did it), `agent.turn` (the agent stopped working: `outcome` is `done`, `failed`, `stuck` or `question`; `agent.finished` follows when its process ends, which can be much later), `file.changed` (`{ count, place, paths? }`: one event for all changes of a project within 4 seconds, `paths` up to 20 of them, absolute, without those in "on request" folders), `briefing.updated`, `sheet.published`, `core.action`, `memory.suggested`, `relation.found`, `attention.added`, `app.crashed` (ended by itself with an error). Other modules may listen to: `access.device.revoked { device }` (a device was signed out or revoked), `mandate.granted`, `mandate.ended`, `proposal.<status>`, `server.restarting`, `app.restarting`, `limit.high`, `attention.opened` and `attention.snoozed`. Events from before these fields existed lack them (`verbOf(tool)` stands in for `verb`). `/api/events` leaves out `agent.tool` and `file.changed` (`DETAIL_EVENTS`), which are kept for 14 days; `&all=1` brings them back.
 
 **Approvals** (`kind: 'permission'`) are shown by `apps/web/src/ui/approval.tsx`: one card of fixed height, above the text field and under Needs you, never as part of a conversation. Keep button labels short, use the id `deny` for no and `style: 'primary'` for yes, and put what is asked for into `data` (`command`, `tool`, `input`, `cwd`; from Atlas `coreRequest`, `action`, `params`).
 

@@ -7,7 +7,7 @@ import { usePrefs } from '../prefs.ts';
 import { Btn, call, cx, message, sessionName } from './index.tsx';
 import { FreeOfferText, useFreeOffer } from './freehand.tsx';
 import { ModelField } from './models.tsx';
-import { openRun, startingHere } from './talk.ts';
+import { openRun, startingHere, useTalk } from './talk.ts';
 import { AttachButton, DraftFiles, DropZone, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
 import { notify } from '../shell/Toasts.tsx';
 
@@ -29,6 +29,14 @@ function useProviders() {
   return { list, error };
 }
 
+// The task is kept outside the form, per project, until the agent was started: menus, sheets and panels close easily.
+const draftOf = (project?: string) => `dispatch:${project ?? ''}`;
+const lead = (context: string) => `Context: \`${context}\``;
+/** what the owner wrote, without a draft that only names the file the form was opened for */
+const written = (draft: string) => (/^(\s*Context: `[^`]*`)*\s*$/.test(draft) ? '' : draft);
+/** Whether a task for this project is written but not sent. */
+export const hasTask = (project?: string) => !!written(useTalk.getState().drafts[draftOf(project)] ?? '');
+
 export function DispatchForm({ project, compact, context, onDone }: { project?: string; compact?: boolean; context?: string; onDone?: () => void }) {
   const [open, setOpen] = useState(!compact);
   const things = useAtlas((s) => s.things);
@@ -42,7 +50,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   }, [things, sessions]);
   const [proj, setProj] = useState(project ?? '');
   const [provider, setProvider] = useState('auto');
-  const [task, setTask] = useState(context ? `Context: \`${context}\`\n\n` : '');
+  const draft = draftOf(project);
+  const task = useTalk((s) => s.drafts[draft] ?? '');
+  const setTask = (text: string) => useTalk.getState().setDraft(draft, text);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [think, setThink] = useState<boolean | null>(null);
@@ -55,14 +65,16 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const [budget, setBudget] = useState<MandateGrant['budget']['kind']>('turns');
   const [amount, setAmount] = useState(40);
   const { list, error } = useProviders();
-  const draft = `dispatch:${project ?? ''}`;
   const files = useDraftFiles(draft);
 
   const target = proj || project;
   const { offer, error: offerError } = useFreeOffer(open && how === 'free' && target ? { project: target, provider, ...(model.trim() ? { model: model.trim() } : {}) } : null);
 
   useEffect(() => { if (project) setProj(project); }, [project]);
-  useEffect(() => { if (context) setTask((t) => (t.includes(context) ? t : `Context: \`${context}\`\n\n${t}`)); }, [context]);
+  useEffect(() => {
+    const own = written(useTalk.getState().drafts[draft] ?? '');
+    setTask(context && !own.includes(lead(context)) ? `${lead(context)}\n\n${own}` : own);
+  }, [context, draft]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (provider === 'local') setBudget('local-only'); }, [provider]);
 
   if (!open) {
@@ -86,7 +98,8 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     startingHere(started.then((x) => x?.session ?? null, () => null));
     const r = await started.catch((e) => { taken.keep(); throw e; });
     taken.drop();
-    setTask('');
+    // the form may be gone by now, or the next task begun in it
+    if (useTalk.getState().drafts[draft] === task) setTask('');
     setHow('steps');
     if (compact) setOpen(false);
     onDone?.();

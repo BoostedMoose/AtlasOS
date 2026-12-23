@@ -1,0 +1,197 @@
+/* The phone shell (Phone.tsx, Sheet.tsx, PhoneCard.tsx). shell.css holds what both shells share.
+   From the back to the front: map, artifact tile (5), top row (6), sheet (7), foot (8), toasts (9), menus (20 and up).
+   --foot: height of what stands at the bottom, set by Phone.tsx. --vvt, --kb: see useVisualViewport (common.tsx). */
+.atlas-root.phone { --top: 52px; --sheet: calc(var(--foot, 160px) + 1px); --sat: env(safe-area-inset-top); --sab: env(safe-area-inset-bottom); --lift: calc(var(--vvt, 0px) + var(--sat)); overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.phone :is(.sheetbody, .tile, .appr .ad) { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.phone .sheetbody :is(button, .cap) { -webkit-user-select: none; user-select: none; }
+/* two fingers that begin on the bars mean the map: the browser must not zoom the page with them */
+.phone :is(.ptop, .pfoot, .pchips) { touch-action: pan-x; }
+.phone :is(button, a, .btn) { -webkit-tap-highlight-color: transparent; }
+
+/* top: one floating row */
+.ptop { position: fixed; z-index: 6; top: calc(var(--sat) + 6px); left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); height: 44px; display: flex; align-items: center; gap: 8px; pointer-events: none; transition: opacity .2s; }
+.ptop > * { pointer-events: auto; }
+.ptop:has(.plmenu) { z-index: 20; }
+.pwhere, .pstat, .player { height: 44px; border-radius: 22px; background: var(--glass); border: 1px solid var(--l1); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.pwhere { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; overflow: hidden; }
+.pwhere.home { gap: 9px; padding: 0 16px 0 13px; font-size: 14px; white-space: nowrap; }
+.pwhere.home b { font-weight: 600; } .pwhere.home .mu { font-size: 12.5px; }
+.pback { flex: none; width: 44px; height: 44px; display: grid; place-items: center; color: var(--tx); }
+.pback svg { width: 17px; height: 17px; }
+.pwhere .maptrail { overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain; padding-right: 10px; -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); }
+.pwhere .maptrail::-webkit-scrollbar { display: none; }
+.pwhere .maptrail .mtx-st { flex: none; }
+.pwhere .maptrail button { height: 44px; font-size: 13.5px; }
+.pstat { flex: none; margin-left: auto; min-width: 44px; padding: 0 13px; display: flex; align-items: center; justify-content: center; gap: 7px; font: 600 12px var(--mono); color: var(--tx2); }
+.player { flex: none; width: 44px; display: grid; place-items: center; color: var(--tx2); }
+.player.on, .player[aria-expanded=true] { color: var(--tealT); border-color: var(--tealL); }
+.pscrim { position: fixed; inset: 0; z-index: 0; }
+.plmenu { position: absolute; z-index: 1; top: 52px; right: 0; width: min(300px, calc(100vw - 16px)); max-height: calc(100dvh - 130px); overflow-y: auto; padding: 12px; display: grid; gap: 8px; background: var(--c1); border: 1px solid var(--l2); border-radius: 18px; box-shadow: 0 16px 44px color-mix(in srgb, var(--color-ground) 70%, transparent); animation: pin .16s ease-out; transform-origin: 90% 0; }
+@keyframes pin { from { opacity: 0; transform: scale(.94); } }
+.plmenu .cap { padding: 2px 4px 0; }
+.pl-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pl-opts button { height: 44px; padding: 0 12px; border-radius: 12px; background: var(--c2); font-size: 14px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-opts button.on { background: var(--tealS); color: var(--tealT); font-weight: 600; }
+
+/* the agents at work, over the map; they ride on the edge of the sheet */
+.pchips { position: absolute; left: 0; right: 0; bottom: 0; height: 52px; padding: 0 max(8px, env(safe-area-inset-left)) 8px; display: flex; align-items: center; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; pointer-events: auto; will-change: transform; }
+.pchips::-webkit-scrollbar { display: none; }
+.pchip { flex: none; display: flex; align-items: center; gap: 8px; height: 44px; max-width: 190px; padding: 0 13px 0 7px; border-radius: 22px; background: var(--glassHi); border: 1px solid var(--l1); }
+.pchip .pmk, .pc-mark { flex: none; display: grid; place-items: center; border-radius: 50%; }
+.pchip .pmk { width: 30px; height: 30px; color: rgb(var(--c)); background: rgba(var(--c), .14); }
+.pchip .pmk svg { width: 13px; height: 13px; }
+.pchip .ptx { min-width: 0; display: grid; line-height: 1.25; }
+.pchip :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pchip b { font-size: 12.5px; font-weight: 600; } .pchip small { font-size: 11px; color: var(--mu); }
+.pchip.on { border-color: rgba(var(--c), .7); background: var(--c2); }
+.pchip.waits { border-color: var(--warnL); } .pchip.waits small { color: var(--warn); }
+
+/* bottom: approval, text field, tabs */
+.pfoot { position: fixed; z-index: 8; left: 0; right: 0; bottom: var(--kb, 0px); }
+.pfoot::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--glassHi); border-top: 1px solid var(--l1); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+/* over the bare map an approval floats: the bar begins below it */
+.phone[data-over=closed] .pfoot:has(.popwrap)::before { top: var(--pop); }
+.phone[data-over=closed] .pfoot:has(.appr.big:not(.open)) { --pop: 166px; }
+.phone[data-over=closed] .pfoot:has(.appr-line) { --pop: 52px; }
+.phone[data-over=closed] .pfoot:has(.appr.open) { --pop: 0px; }
+.phone:not([data-over=closed]) .pfoot::before { background: var(--c1); border-color: transparent; }
+.sheetin { padding: 7px 8px 5px; }
+.phone[data-typing] .sheetin { padding-bottom: 7px; }
+/* the list of what needs the owner shows the approval itself */
+.phone.at-needs .sheetin .popwrap { display: none; }
+.sheetin .popwrap { position: static; margin: 0 0 8px; }
+.phone[data-over=closed] .sheetin .popwrap { margin-bottom: 15px; }
+.pothers { margin: 6px 8px; width: calc(100% - 16px); }
+.ptabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0 4px var(--sab); }
+.ptabs button { position: relative; height: 50px; display: grid; justify-items: center; align-content: center; gap: 2px; font-size: 10.5px; font-weight: 500; color: var(--mu); white-space: nowrap; }
+.ptabs button.on { color: var(--tealT); }
+.ptabs span, .pm-i { position: relative; display: grid; }
+.ptabs i, .pm-i i { position: absolute; left: 55%; top: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: var(--page); font: 600 11px/18px var(--mono); text-align: center; }
+.phone[data-typing] :is(.ptabs, .pchips) { display: none; }
+
+/* the text field in one line: it grows with the text */
+.sheetin .composer.inrow { min-height: 46px; padding: 2px 3px 2px 12px; gap: 2px; border-radius: 23px; background: var(--g1); backdrop-filter: none; -webkit-backdrop-filter: none; align-items: flex-end; }
+.sheetin .composer .cf { flex: 1 1 100px; gap: 2px; }
+.sheetin .composer textarea { padding: 9px 4px 8px; line-height: 1.4; max-height: min(180px, 30dvh); }
+.phone .sheetin .composer .corebadge { height: 40px; font-size: 0; letter-spacing: 0; gap: 0; padding: 0; }
+.phone .sheetin .composer .corebadge svg { width: 17px; height: 17px; }
+.phone .sheetin .composer:has(textarea:not(:placeholder-shown)) .corebadge { display: none; }
+.phone .sheetin .composer .ct { gap: 0; }
+.phone .sheetin .composer .ib { border-radius: 20px; }
+.phone .sheetin .composer .ib.go[disabled] { background: transparent; color: var(--mu); }
+.phone .sheetin .dfiles { flex-wrap: nowrap; overflow-x: auto; padding-top: 6px; }
+.phone .sheetin .dfile { width: 220px; flex: none; }
+.sheetin .sres { max-height: 36dvh; overflow-y: auto; }
+
+/* the sheet; it is cut off where the foot begins */
+.pclip { position: fixed; z-index: 7; left: 0; right: 0; top: calc(var(--lift) + 4px); bottom: calc(var(--foot, 104px) + var(--kb, 0px)); overflow: hidden; overflow: clip; pointer-events: none; }
+.psheet { position: absolute; left: 0; right: 0; bottom: 0; height: calc(100% - var(--toasts, 0px)); display: flex; flex-direction: column; pointer-events: auto; background: var(--c1); border-radius: 20px 20px 0 0; box-shadow: 0 0 0 1px var(--l2), 0 -10px 34px color-mix(in srgb, var(--color-ground) 55%, transparent); transform: translateY(100%); visibility: hidden; }
+/* pulled past its end the sheet does not come off the ground */
+.psheet::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 110px; background: inherit; }
+.ps-head { flex: none; touch-action: pan-x; }
+.ps-grab { display: grid; place-items: start center; width: 100%; height: 18px; padding-top: 7px; position: relative; z-index: 1; }
+.ps-grab::after { content: ""; position: absolute; left: calc(50% - 60px); width: 120px; top: 0; height: 34px; }
+.ps-grab i { width: 38px; height: 4px; border-radius: 2px; background: var(--c3); box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--color-muted) 55%, transparent); }
+.ps-row { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 6px 4px 18px; }
+.ps-row[hidden] { display: none; }
+.ps-row h2 { font-size: 19px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: auto; position: relative; z-index: 2; }
+.ps-acts { display: flex; align-items: center; gap: 0; min-width: 0; }
+.ps-row:has(.napask, .clearask) h2 { display: none; }
+.ps-row .napask, .ps-row .clearask { flex-wrap: nowrap; }
+.ps-body { flex: 1; min-height: 0; overflow: hidden; }
+.ps-scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.ps-scroll::-webkit-scrollbar { display: none; }
+.psheet.fill .ps-scroll { overflow: hidden; }
+.psheet.fill .ps-in { height: 100%; }
+/* the card already says what the details begin with */
+.psheet.details :is(.ctxhead, .cx > .ttl:first-child, .cx > .ttl:first-child + .sub.mono, .cx > div:first-child:has(> .ttl), .cx > div:first-child:has(> .ttl) + .sub.mono) { display: none; }
+.psheet.details .cx { padding-top: 6px; }
+.psheet.p-context .ctxhead { display: none; }
+.phone .ctxtabs { padding: 0 12px 4px; }
+.phone .ctxtabs button { height: 44px; padding: 0 16px; font-size: 14px; }
+
+/* what was tapped on the map, in brief */
+.pcard { padding: 0 6px 12px 14px; }
+.pc-top { display: flex; align-items: center; gap: 11px; min-height: 46px; }
+.pc-mark { width: 38px; height: 38px; border-radius: 12px; background: var(--c2); border: 1px solid var(--l1); color: var(--tx2); }
+.pc-mark.agent { border-radius: 50%; } .pc-mark.agent svg { width: 16px; height: 16px; } .pc-mark.core { color: var(--tealT); }
+.pc-t { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
+.pc-t b { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-t small { font-size: 12.5px; color: var(--mu); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-st { color: var(--tx2); font-weight: 600; } .pc-st::after { content: " · "; color: var(--mu); font-weight: 400; }
+.pc-st.warn { color: var(--warn); } .pc-st.bad { color: var(--bad); }
+.pc-line { margin: 3px 12px 0 0; font-size: 13.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-line .mono { font-size: 12px; color: var(--mu); }
+.pc-acts { display: flex; gap: 8px; margin: 9px -6px 0 -14px; padding: 0 14px; overflow-x: auto; scrollbar-width: none; }
+.pc-acts::-webkit-scrollbar { display: none; }
+.phone .pc-acts .btn { flex: 1 0 auto; height: 44px; padding: 0 16px; font-size: 14px; border-radius: 14px; }
+.pc-acts .btn.on { border-color: var(--tealL); color: var(--tealT); background: var(--tealS); }
+
+/* open to its end, on a low screen, the card leaves the room to the conversation */
+@media (max-height: 700px) { .psheet[data-snap=full] :is(.pc-acts, .pc-line) { display: none; } }
+
+/* everything else */
+.pmore { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; padding: 2px 12px 16px; }
+.pmore button { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 92px; padding: 10px 4px 8px; border-radius: 16px; background: var(--c2); text-align: center; min-width: 0; }
+.pmore button:active { background: var(--c3); }
+.pm-i { color: var(--tealT); margin-bottom: 3px; } .pm-i i { background: var(--c3); color: var(--tx); box-shadow: 0 0 0 2px var(--c2); }
+.pmore b { font-size: 13px; font-weight: 600; } .pmore small { font-size: 11px; color: var(--mu); min-height: 15px; }
+.pstart { padding: 0 12px 16px; }
+.pstart .disp { border: 0; background: none; padding: 0; } .pstart .disp > .hd { display: none; }
+
+/* reading: a little larger than beside a map */
+.psheet .msgs { gap: 16px; }
+.psheet :is(.md, .msg.me, .turn .msg.me) { font-size: 15px; line-height: 1.55; }
+.psheet .reason .md { font-size: 13.5px; }
+.psheet .msg.core { max-width: 100%; }
+.psheet .corethread-tab .msgs { padding: 4px 16px 18px; }
+.psheet .corethread-tab .empty { font-size: 14px; }
+.psheet .step { padding-right: 4px; }
+/* a box inside the content must not hold the finger back when it has nothing (more) to scroll */
+.psheet :is(.reason .rb, .crows, .convscroll, pre) { overscroll-behavior: auto; }
+
+/* the panels under a thumb */
+.phone .btn, .phone .btn.sm { height: 44px; padding: 0 14px; font-size: 13px; }
+.phone .ib { width: 44px; height: 44px; }
+/* under a message the button is low, what the thumb hits is not */
+.psheet .msgs .ib { position: relative; height: 26px; }
+.psheet .msgs .ib::after { content: ""; position: absolute; inset: -9px 0; }
+.phone .lnk { min-height: 44px; padding: 0 6px; }
+.phone .row, .phone .prow, .phone .plrow, .phone .drow, .phone .sr, .phone .logrow { min-height: 44px; }
+.phone :is(.msg.act button, .h > button.t2) { position: relative; }
+.phone :is(.msg.act button, .h > button.t2)::after { content: ""; position: absolute; inset: -15px -12px; }
+.phone .stats { grid-template-columns: repeat(2,1fr); }
+.phone .lst .lh, .phone .lst .lr { grid-template-columns: 16px minmax(0,1fr) 56px 82px; }
+.phone .lst .ty, .phone .lst .lh span:nth-child(3) { display: none; }
+.phone .lst .lr { height: 44px; }
+.phone .inp { min-height: 44px; font-size: 16px; }
+.phone .seg button { min-height: 44px; }
+.phone .cx:has(> .runbar .popwrap) > .steps { padding-bottom: 166px; }
+.phone .runbar:has(.popwrap) .jump { bottom: calc(100% + 174px); }
+
+/* messages from above */
+.phone .toasts { z-index: 9; width: auto; left: 8px; right: 8px; top: calc(var(--sat) + 56px); }
+.phone:is([data-over=full]) .toasts { top: calc(var(--lift) + 4px); }
+.phone .toast .x { width: 44px; height: 44px; }
+.phone .toast:nth-child(n+3) { display: none; }
+
+/* the artifact tile lies over the map; the foot stays */
+.phone .tile { top: calc(var(--sat) + 56px); }
+.phone.tiled .pfoot::before { top: 0 !important; background: var(--c1); }
+
+/* a phone held sideways: the tabs stand at the right edge, the sheet and the text field beside them, the map has the rest */
+.sideways { --beside: min(400px, 48vw); --rail: calc(64px + env(safe-area-inset-right)); }
+.sideways .ptop { right: calc(var(--beside) + var(--rail) + 8px); }
+.sideways[data-over=closed] .ptop { right: calc(var(--rail) + 8px); }
+.sideways .pfoot { left: auto; right: var(--rail); width: var(--beside); }
+.sideways .pfoot::before { border-left: 1px solid var(--l1); }
+.sideways .ptabs { position: fixed; z-index: 8; right: 0; top: 0; bottom: 0; width: var(--rail); grid-auto-flow: row; grid-auto-columns: auto; align-content: space-evenly; padding: 0 env(safe-area-inset-right) 0 0; background: var(--c1); border-left: 1px solid var(--l1); }
+.sideways[data-over=closed] .sheetin { padding-bottom: max(8px, var(--sab)); }
+.sideways[data-over=closed] .pfoot::before { border-radius: 24px 0 0 0; }
+.sideways .pclip { left: auto; right: var(--rail); width: var(--beside); top: calc(var(--vvt, 0px) + 4px); overflow: visible; clip-path: inset(-4px 0 0 -100vw); }
+.sideways .pchips { position: fixed; z-index: 6; left: 0; right: calc(var(--beside) + var(--rail)); bottom: 0; padding-bottom: max(8px, var(--sab)); height: calc(44px + max(8px, var(--sab))); transform: none !important; opacity: 1 !important; visibility: visible !important; }
+/* the keyboard takes most of the height: what is written comes first */
+.sideways[data-typing] { --rail: env(safe-area-inset-right); }
+.sideways[data-typing] .sheetin .popwrap { display: none; }
+.sideways .toasts { right: calc(var(--beside) + var(--rail) + 8px); top: 56px; }
+.sideways .tile { right: calc(var(--beside) + var(--rail)); bottom: 0; padding-left: env(safe-area-inset-left); }

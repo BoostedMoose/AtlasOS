@@ -7,14 +7,15 @@ import { watch } from 'chokidar';
 import type { FSWatcher } from 'chokidar';
 import type { Json } from '@atlas/protocol';
 import type { ModuleContext } from '../../kernel/module.ts';
-import { DATA_DIR } from '../../kernel/config.ts';
+import { DATA_DIR, pinsOf } from '../../kernel/config.ts';
 import type { PlaceConfig } from '../../kernel/config.ts';
 import { slug } from '../../kernel/store.ts';
 import { IgnoreMatcher, SKIPPED_DIRS } from './ignore.ts';
 import { walk } from './walker.ts';
 import type { Entry } from './walker.ts';
-import { detectDrives, driveFor } from './drives.ts';
+import { REACH_MS, detectDrives, driveFor, driveKey, drivesMark, rootOf, sameHost, hostOf, serverAnswers, shareOf } from './drives.ts';
 import type { DriveInfo } from './drives.ts';
+import { askDrive, hangs } from './probe.ts';
 import { isInside } from './guard.ts';
 
 export const MIGRATIONS = [
@@ -29,10 +30,15 @@ export const MIGRATIONS = [
 
 /** how often a remote place or share is compared with the disk */
 const REMOTE_EVERY_MS = 20 * 60 * 1000;
-/** how long a folder or drive may take to answer before it counts as not reachable for now */
-const REACH_MS = 1500;
+/** how often the numbers of the drives are read, and how often it is only checked whether one came or went */
+const DRIVES_EVERY_MS = 2 * 60 * 1000;
+const PLUGGED_EVERY_MS = 15 * 1000;
 /** one file.changed event per project within this window */
+/** a file touched longer ago than this is not news */
+const JUST_NOW_MS = 10 * 60_000;
 const EVENT_WINDOW_MS = 4000;
+/** paths named in one file.changed event */
+const EVENT_PATHS = 20;
 
 interface Rt {
   cfg: PlaceConfig;
@@ -47,6 +53,8 @@ interface Rt {
   indexed: boolean;
   /** the folder cannot be read right now */
   offline: boolean;
+  /** a folder behind the network that has not answered yet whether it is there */
+  unasked: boolean;
   dirty: boolean;
   aggTimer?: NodeJS.Timeout;
   pending: Map<string, string>;
@@ -55,7 +63,6 @@ interface Rt {
   files: number;
   sizeGb: number;
   lastActivity: number;
-  driveId?: string;
 }
 
 export interface Hit { name: string; path: string; place: string; size: number; modified: number; dir: boolean }
@@ -63,24 +70,26 @@ export interface Hit { name: string; path: string; place: string; size: number; 
 const gb = (bytes: number) => Math.round((bytes / 1024 ** 3) * 1000) / 1000;
 const placeKey = (p: PlaceConfig) => `${p.path}|${p.machine ?? ''}`;
 
-/** Never waits longer than REACH_MS: a share whose machine is off can take half a minute to say so. */
-async function reachable(path: string): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), REACH_MS); });
-  return Promise.race([stat(path).then(() => true, () => false), late]).finally(() => clearTimeout(timer));
-}
-
 export class FileEngine {
   private ctx: ModuleContext;
   private rts = new Map<string, Rt>();
   private drives: DriveInfo[] = [];
-  private drivesTimer?: NodeJS.Timeout;
+  private timers: NodeJS.Timeout[] = [];
+  private looking?: Promise<void>;
+  private mark?: string;
   private lanes: Record<'local' | 'remote', Promise<void>> = { local: Promise.resolve(), remote: Promise.resolve() };
-  private bursts = new Map<string, { count: number; timer: NodeJS.Timeout; place: string }>();
+  private bursts = new Map<string, { count: number; timer: NodeJS.Timeout; place: string; paths: Set<string> }>();
   private stopped = false;
+  private closed: () => (file: string) => boolean;
+  /** pinned folders that were not there at the last look */
+  private lost = new Set<string>();
+  /** runs after drives and places were shown anew */
+  onShown?: () => void;
 
-  constructor(ctx: ModuleContext) {
+  /** `closed`: whether a file lies where only the owner looks; asked anew for every event */
+  constructor(ctx: ModuleContext, closed: () => (file: string) => boolean = () => () => false) {
     this.ctx = ctx;
+    this.closed = closed;
   }
 
   private get db() { return this.ctx.db; }
@@ -96,16 +105,54 @@ export class FileEngine {
     const known = this.drives.length > 0;
     if (known) await this.sync(places());
     void this.look().then(() => (known ? undefined : this.sync(places()))).catch((e) => this.ctx.log.error('places could not be shown', e));
-    this.drivesTimer = setInterval(() => void this.look(), 2 * 60 * 1000);
-    this.drivesTimer.unref();
+    this.timers = [setInterval(() => void this.look(), DRIVES_EVERY_MS), setInterval(() => void this.watchDrives(), PLUGGED_EVERY_MS)];
+    for (const t of this.timers) t.unref();
   }
 
   /** Current numbers of the drives; places that were not reachable are tried again. */
-  private async look() {
-    await this.refreshDrives();
-    if (this.stopped) return;
-    this.publishAll();
-    for (const rt of this.rts.values()) if (rt.offline) this.enqueue(rt, rt.remote ? 'remote' : 'local');
+  private look(): Promise<void> {
+    this.looking ??= (async () => {
+      await this.refreshDrives();
+      if (this.stopped) return;
+      // a stick that was pulled out takes its places along; a place without an answer in time stays as it is
+      for (const rt of [...this.rts.values()]) {
+        if (rt.offline || rt.unasked) continue;
+        const { path } = rt.cfg;
+        if (this.driveOf(path).state === 'offline' || (!rt.remote && (await this.exists(path)) === false)) await this.leave(rt);
+      }
+      for (const { path } of pinsOf(this.ctx.config.value)) {
+        if ([...this.rts.values()].some((rt) => rt.cfg.path === path)) continue;
+        const there = this.driveOf(path).state === 'offline' ? false : await this.exists(path);
+        if (there) this.lost.delete(path); else if (there === false) this.lost.add(path);
+      }
+      if (this.stopped) return;
+      this.publishAll();
+      for (const rt of this.rts.values()) {
+        if (rt.offline && this.driveOf(rt.cfg.path).state !== 'offline') this.enqueue(rt, rt.remote ? 'remote' : 'local');
+      }
+    })().finally(() => { this.looking = undefined; });
+    return this.looking;
+  }
+
+  /** A stick that was plugged in or pulled out shows within seconds. */
+  private async watchDrives() {
+    if (this.looking || this.stopped) return;
+    const mark = await drivesMark(this.drives);
+    const changed = this.mark !== undefined && mark !== this.mark;
+    this.mark = mark;
+    if (changed) await this.look();
+  }
+
+  /** The folder of a local place is gone. Its watcher ends, for it would not come back with the folder; the index stays. */
+  private async leave(rt: Rt) {
+    rt.offline = true;
+    rt.pending.clear();
+    for (const t of [rt.flushTimer, rt.rescanTimer]) clearTimeout(t);
+    rt.flushTimer = rt.rescanTimer = undefined;
+    const w = rt.watcher;
+    rt.watcher = undefined;
+    await w?.close().catch(() => {});
+    if (!rt.cancel) this.publish(rt);
   }
 
   private remembered(key: string): string | undefined {
@@ -116,7 +163,7 @@ export class FileEngine {
     this.db.run('INSERT INTO files_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value);
   }
 
-  /** The drives of the last run that are still there. */
+  /** The drives of the last run that are still there. Network drives are not asked here: that can wait, the start cannot. */
   private async savedDrives(): Promise<DriveInfo[]> {
     let list: DriveInfo[];
     try {
@@ -125,13 +172,13 @@ export class FileEngine {
     } catch {
       return [];
     }
-    const there = await Promise.all(list.map((d) => reachable(d.mount.endsWith(sep) ? d.mount : d.mount + sep)));
-    return list.filter((_, i) => there[i]);
+    const there = await Promise.all(list.map((d) => d.network || this.exists(rootOf(d.mount), list)));
+    return list.filter((_, i) => there[i]).map((d) => (d.network ? { ...d, state: 'unknown' } : d));
   }
 
   async stop() {
     this.stopped = true;
-    clearInterval(this.drivesTimer);
+    for (const t of this.timers) clearInterval(t);
     for (const rt of [...this.rts.values()]) await this.teardown(rt);
     for (const b of this.bursts.values()) clearTimeout(b.timer);
   }
@@ -152,8 +199,11 @@ export class FileEngine {
         this.rts.delete(rt.cfg.id);
       }
     }
-    const there = new Map(await Promise.all(places.filter((p) => !this.rts.has(p.id)).map(async (p) => [p.id, await reachable(resolve(p.path))] as const)));
+    // only disks are waited for; what lies behind the network says so when it answers
+    const near = places.filter((p) => !this.rts.has(p.id) && !this.isRemote(p));
+    const there = new Map(await Promise.all(near.map(async (p) => [p.id, !!(await this.exists(p.path))] as const)));
     if (this.stopped) return;
+    this.publishDrives();
     for (const p of places) {
       const rt = this.rts.get(p.id);
       if (rt) {
@@ -161,28 +211,50 @@ export class FileEngine {
         this.publish(rt);
         continue;
       }
-      this.add(p, there.get(p.id) ?? true);
+      this.add(p, there.get(p.id));
     }
     for (const row of this.db.all<{ place: string }>('SELECT DISTINCT place FROM files')) {
       if (!want.has(row.place)) this.db.run('DELETE FROM files WHERE place = ?', row.place);
     }
     this.publishDrives();
+    this.onShown?.();
   }
 
-  private add(cfg: PlaceConfig, there: boolean) {
-    const drive = driveFor(resolve(cfg.path), this.drives);
+  private isRemote(p: PlaceConfig): boolean {
+    return !!p.machine || this.isNetwork(resolve(p.path));
+  }
+
+  /** Whether a folder is there; undefined when nobody can say in time. Behind a machine that is off, no file is touched. */
+  async exists(path: string, drives = this.drives): Promise<boolean | undefined> {
+    const full = resolve(path);
+    const { network } = driveFor(full, drives);
+    if (network && !(await this.answers(full))) return undefined;
+    return askDrive(await driveKey(full, drives), network, () => stat(full).then(() => true, () => false), REACH_MS);
+  }
+
+  /** `there`: undefined while nobody has asked */
+  private add(cfg: PlaceConfig, there: boolean | undefined) {
     const key = placeKey(cfg);
     const indexedFor = this.remembered(`place:${cfg.id}`);
     // the settings were changed while the server was off: what is indexed belongs to another folder
     if (indexedFor !== undefined && indexedFor !== key) this.db.run('DELETE FROM files WHERE place = ?', cfg.id);
     const rt: Rt = {
-      cfg, key, remote: !!cfg.machine || drive.network, indexed: indexedFor === key, offline: !there,
+      cfg, key, remote: this.isRemote(cfg), indexed: indexedFor === key, offline: there === false, unasked: there === undefined,
       matcher: new IgnoreMatcher(resolve(cfg.path), undefined, [DATA_DIR]),
       cancel: false, walking: false, dirty: false, pending: new Map(), files: 0, sizeGb: 0, lastActivity: 0,
     };
     this.rts.set(cfg.id, rt);
     this.aggregate(rt);
     this.publish(rt, rt.indexed ? undefined : 'Waiting to be indexed');
+    if (rt.unasked) {
+      // not left to the index: that takes one remote place after the other
+      void this.exists(cfg.path).then((ok) => {
+        if (rt.cancel || this.stopped || !rt.unasked) return;
+        rt.unasked = false;
+        rt.offline = !ok;
+        this.publish(rt, rt.indexed ? undefined : 'Waiting to be indexed');
+      });
+    }
     if (rt.remote) {
       this.enqueue(rt, 'remote');
       rt.timer = setInterval(() => this.enqueue(rt, 'remote'), REMOTE_EVERY_MS);
@@ -212,9 +284,13 @@ export class FileEngine {
   private async index(rt: Rt, lane: 'local' | 'remote') {
     if (rt.cancel || this.stopped || rt.walking) return;
     const root = resolve(rt.cfg.path);
-    rt.offline = !(await reachable(root));
+    const there = await this.exists(root);
+    rt.unasked = false;
     if (rt.cancel || this.stopped || rt.walking) return;
-    if (rt.offline) return this.publish(rt);
+    // a disk that is only slow keeps its state and its watcher
+    if (there === undefined && !rt.remote && rt.watcher) return;
+    if (!there) return this.leave(rt);
+    rt.offline = false;
     rt.walking = true;
     this.publish(rt);
     if (lane === 'local' && !rt.watcher) this.watch(rt, root);
@@ -228,8 +304,9 @@ export class FileEngine {
     try {
       await walk({
         root, matcher: rt.matcher,
-        dirs: lane === 'remote' ? 2 : 6,
-        stats: lane === 'remote' ? 6 : 24,
+        // a share that dies meanwhile keeps the calls it got
+        dirs: lane === 'remote' ? 1 : 6,
+        stats: lane === 'remote' ? 2 : 24,
         cancelled: () => rt.cancel,
         onBatch: (batch) => {
           this.db.tx(() => {
@@ -249,7 +326,7 @@ export class FileEngine {
       });
       if (rt.cancel) return;
       // the share went away during the walk: what was not seen is not gone
-      if (known.size && !(await reachable(root))) { rt.offline = true; return this.publish(rt); }
+      if (known.size && !(await this.exists(root))) return await this.leave(rt);
       if (rt.cancel) return;
       const gone = [...known.keys()];
       for (let i = 0; i < gone.length; i += 500) {
@@ -333,6 +410,8 @@ export class FileEngine {
     rt.flushTimer = undefined;
     const batch = [...rt.pending];
     rt.pending.clear();
+    // the folder itself went, with the drive or without: its files did not change
+    if (batch.some(([path, event]) => event === 'unlinkDir' && path === resolve(rt.cfg.path))) return this.leave(rt);
     for (const [path, event] of batch) {
       if (rt.cancel) return;
       if (basename(path) === '.gitignore') {
@@ -350,7 +429,8 @@ export class FileEngine {
         const name = basename(path);
         const isDir = st.isDirectory();
         this.put(rt.cfg.id, { path, name, ext: isDir ? '' : extname(name).slice(1).toLowerCase(), dir: isDir, size: isDir ? 0 : st.size, modified: isDir ? 0 : Math.round(st.mtimeMs) });
-        if (!isDir) this.noteChange(rt, path);
+        // the watcher also names files it only sees for the first time; those did not change now
+        if (!isDir && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < JUST_NOW_MS) this.noteChange(rt, path);
       } catch { this.dropPath(path); }
     }
     this.markDirty(rt);
@@ -366,19 +446,28 @@ export class FileEngine {
     }, 5000);
   }
 
-  /** file.changed, at most one event per project per window, with the number of changes. */
+  /** file.changed, at most one event per project per window, with the number of changes and the first of the paths. */
   private noteChange(rt: Rt, path: string) {
     if (rt.cfg.kind !== 'projects') return;
     const rel = path.slice(resolve(rt.cfg.path).length).split(sep).filter(Boolean);
     if (rel.length < 2) return;
     const thing = `project:${slug(rel[0])}`;
     const b = this.bursts.get(thing);
-    if (b) { b.count++; return; }
+    if (b) {
+      b.count++;
+      if (b.paths.size < EVENT_PATHS) b.paths.add(path);
+      return;
+    }
     const burst = {
-      count: 1, place: rt.cfg.id,
+      count: 1, place: rt.cfg.id, paths: new Set([path]),
       timer: setTimeout(() => {
         this.bursts.delete(thing);
-        this.ctx.store.emit('file.changed', { thing, text: `${burst.count} file${burst.count === 1 ? '' : 's'} changed`, data: { count: burst.count, place: burst.place } });
+        const closed = this.closed();
+        const paths = [...burst.paths].filter((p) => !closed(p));
+        this.ctx.store.emit('file.changed', {
+          thing, text: `${burst.count} file${burst.count === 1 ? '' : 's'} changed`,
+          data: { count: burst.count, place: burst.place, ...(paths.length ? { paths } : {}) },
+        });
       }, EVENT_WINDOW_MS),
     };
     burst.timer.unref();
@@ -400,15 +489,38 @@ export class FileEngine {
     return `drive:${this.machineId}-${slug(drive.mount)}`;
   }
 
+  /** The machine a drive belongs to: a share of a machine from the settings is that machine's, everything else is this one's. */
+  private ownerOf(drive: DriveInfo): string {
+    const host = drive.network ? hostOf(drive.remote) : undefined;
+    return (host && this.ctx.config.value.machines?.find((m) => sameHost(m.host, host))?.id) || this.machineId;
+  }
+
+  /** The drive of a path as it is now: offline when it was there and is no longer. */
+  private driveOf(path: string): DriveInfo {
+    const drive = driveFor(resolve(path), this.drives);
+    if (this.drives.includes(drive)) return drive;
+    return { ...drive, state: this.drives.length && !drive.network ? 'offline' : 'unknown' };
+  }
+
+  /** A pinned folder that was not there at the last look. */
+  isLost(path: string): boolean {
+    return this.lost.has(path);
+  }
+
+  /** What a folder hangs on: its drive, or the machine the settings name when the drive is not that machine's. */
+  homeOf(path: string, machine?: string): { drive: DriveInfo; parent: string } {
+    const drive = this.driveOf(path);
+    return { drive, parent: !machine || machine === this.ownerOf(drive) ? this.driveId(drive) : `machine:${machine}` };
+  }
+
   /** `progress`: what is shown while the first index is being built */
   private publish(rt: Rt, progress?: string) {
-    const drive = driveFor(resolve(rt.cfg.path), this.drives);
-    const parent = rt.cfg.machine ? `machine:${rt.cfg.machine}` : this.driveId(drive);
-    rt.driveId = rt.cfg.machine ? undefined : parent;
+    const { parent } = this.homeOf(rt.cfg.path, rt.cfg.machine);
     const building = !rt.indexed && (rt.walking || !!progress);
+    const wasOffline = this.ctx.store.things.get(`place:${rt.cfg.id}`)?.state === 'offline';
     this.ctx.store.upsert({
       id: `place:${rt.cfg.id}`, kind: 'place', name: rt.cfg.name, parent, source: 'files',
-      state: rt.offline ? 'offline' : building ? 'starting' : 'ok',
+      ...(rt.unasked ? {} : { state: rt.offline ? 'offline' : building ? 'starting' : 'ok' }),
       summary: rt.offline ? (rt.cfg.machine ? 'Not reachable' : 'Folder not found')
         : building ? progress ?? 'Indexing…'
         : `${rt.files.toLocaleString('en-US')} files, ${rt.sizeGb} GB${rt.remote ? ', checked periodically' : ''}`,
@@ -417,36 +529,71 @@ export class FileEngine {
         lastActivity: rt.lastActivity, watched: !rt.remote, ...(rt.cfg.machine ? { machine: rt.cfg.machine } : {}),
       } as Record<string, Json>,
     });
+    // its pin says the same
+    if (wasOffline !== rt.offline) this.onShown?.();
+  }
+
+  /** Show drives and places again: whose a share is may have changed with the settings. */
+  refresh() {
+    if (!this.stopped) this.publishAll();
   }
 
   private publishAll() {
-    for (const rt of this.rts.values()) this.publish(rt);
     this.publishDrives();
+    for (const rt of this.rts.values()) this.publish(rt);
+    this.onShown?.();
   }
 
   private publishDrives() {
-    const used = new Map<string, DriveInfo>();
-    for (const rt of this.rts.values()) {
-      if (rt.cfg.machine) continue;
-      const d = driveFor(resolve(rt.cfg.path), this.drives);
-      used.set(this.driveId(d), d);
+    const shown = new Map<string, DriveInfo>();
+    for (const d of this.drives) if (!shown.has(this.driveId(d))) shown.set(this.driveId(d), d);
+    // the drive of a place or pin stays, also while it is unplugged
+    const pins = pinsOf(this.ctx.config.value).map((p) => ({ path: p.path, machine: this.placeOf(resolve(p.path))?.machine }));
+    for (const { path, machine } of [...[...this.rts.values()].map((rt) => rt.cfg), ...pins]) {
+      const { drive, parent } = this.homeOf(path, machine);
+      if (parent === this.driveId(drive) && !shown.has(parent)) shown.set(parent, drive);
     }
-    this.ctx.store.sync('files', 'drive', [...used].map(([id, d]) => ({
-      id, name: d.label ? `${d.label} (${d.mount})` : d.mount, parent: `machine:${this.machineId}`, state: 'ok' as const,
-      summary: d.totalGb ? `${d.usedGb} of ${d.totalGb} GB used${d.network ? ', network' : ''}` : d.network ? 'network' : undefined,
-      attrs: { mount: d.mount, label: d.label, fsType: d.fsType, usedGb: d.usedGb, totalGb: d.totalGb, network: d.network },
+    this.ctx.store.sync('files', 'drive', [...shown].map(([id, d]) => ({
+      id, name: d.label ? `${d.label} (${d.mount})` : d.mount, parent: `machine:${this.ownerOf(d)}`,
+      ...(d.state === 'unknown' ? {} : { state: d.state ?? 'ok' }),
+      summary: d.state === 'offline' ? 'Not reachable'
+        : d.totalGb ? `${d.usedGb} of ${d.totalGb} GB used${d.network ? ', network' : ''}` : d.state === 'unknown' ? 'No answer yet' : d.network ? 'network' : undefined,
+      attrs: {
+        mount: d.mount, label: d.label, fsType: d.fsType, usedGb: d.usedGb, totalGb: d.totalGb,
+        ...(d.network ? { network: true } : {}), ...(d.remote ? { remote: d.remote } : {}),
+      },
     })));
   }
 
   private async refreshDrives() {
     try {
-      const found = await detectDrives();
-      if (!found.length) return;
+      const shares = [...this.ctx.config.value.places, ...pinsOf(this.ctx.config.value)].map((p) => shareOf(resolve(p.path))).filter((s) => s !== undefined);
+      const found = await detectDrives(this.drives, shares);
+      if (!found) return;
       this.drives = found;
       this.remember('drives', JSON.stringify(found));
     } catch (e) {
       this.ctx.log.warn('drives could not be read:', (e as Error).message);
     }
+  }
+
+  /** Whether it makes sense to touch this path now: a drive behind another machine is asked only when that machine answers. */
+  async answers(path: string): Promise<boolean> {
+    const d = driveFor(path, this.drives);
+    return !d.network || (!hangs(d.mount) && (await serverAnswers(d.remote, d.fsType)));
+  }
+
+  mountOf(path: string): string {
+    return driveFor(path, this.drives).mount;
+  }
+
+  isNetwork(path: string): boolean {
+    return driveFor(path, this.drives).network;
+  }
+
+  /** Where network drives are mounted. */
+  networkMounts(): string[] {
+    return this.drives.filter((d) => d.network).map((d) => d.mount);
   }
 
   // ── queries ──
