@@ -6,6 +6,7 @@ import { cx, Icon } from '../ui/index.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
 import { LayersMenu, Mount, SideArea, useInsets, useLayer, useMedia } from './common.tsx';
 import { Crew } from './Crew.tsx';
+import { MapBlob } from './MapBlob.tsx';
 import { MapMenu } from './MapMenu.tsx';
 import { mapZoom, setCovered, useMapView } from './mapview.ts';
 import { goHome, sideOpen } from './nav.ts';
@@ -66,6 +67,7 @@ export function Desktop() {
     <div ref={root} className={cx('atlas-root desktop', open && 'aside', rail && 'railed', wide && 'wide', tile && 'tiled')}>
       <AtlasMap />
       <TopBar />
+      <MapBlob />
       <Crew />
       {rail && <Needs {...needs} brief={open && narrow} />}
       {/* over the whole map there is nothing left to frame: the map keeps its place behind the workspace */}
