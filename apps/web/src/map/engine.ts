@@ -10,7 +10,7 @@ import { createLinks } from './links.ts';
 import { keep, type Keep } from './memory.ts';
 import { C, F_SANS, clamp, fit, lerp, smooth, str, textW } from './theme.ts';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
-import { fills, Relief } from './relief.ts';
+import { fills, reach, Relief } from './relief.ts';
 import { heightOf, surfaceOf, View, type Cam } from './view.ts';
 import { buildWorld } from './world.ts';
 
@@ -341,7 +341,7 @@ export class Engine implements MapView {
   }
   private anchor(id: string): { x: number; y: number; r: number } | null {
     const a = this.agents.anchor(id);
-    if (a) return a;
+    if (a || this.world?.things.get(id)?.kind === 'core') return a;
     const n = this.boxFor(id);
     if (!n) return null;
     const r = n.live, q = this.view.at(r.x + r.w / 2, r.y + r.h / 2, heightOf(n, this.stage.frame));
@@ -511,10 +511,12 @@ export class Engine implements MapView {
   private limits() {
     const r = this.world!.root.live, a = this.stage.area, c = Math.cos(this.cam.tilt), z = this.cam.zoom;
     const hw = (a.r - a.l) / 2 / z, hh = (a.b - a.t) / 2 / z / c, soft = this.phone ? 0.06 : 0.3;
-    const mx = r.x + r.w / 2, my = r.y + r.h / 2;
+    const mx = r.x + r.w / 2, my = r.y + r.h / 2, up = this.phone ? 0.12 : soft;
+    // what rises is what lies in the middle of the view: the middle must get to the boxes at the rim of the map too
+    const m = reach(this.world!.root, z, a);
     return {
-      x0: Math.min(r.x + hw, mx) - hw * soft, x1: Math.max(r.x + r.w - hw, mx) + hw * soft,
-      y0: Math.min(r.y + hh, my) - hh * (this.phone ? 0.12 : soft), y1: Math.max(r.y + r.h - hh, my) + hh * (this.phone ? 0.12 : soft), hw, hh,
+      x0: Math.min(r.x + hw - hw * soft, mx - hw * soft, m.x0), x1: Math.max(r.x + r.w - hw + hw * soft, mx + hw * soft, m.x1),
+      y0: Math.min(r.y + hh - hh * up, my - hh * up, m.y0), y1: Math.max(r.y + r.h - hh + hh * up, my + hh * up, m.y1), hw, hh,
     };
   }
 

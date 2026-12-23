@@ -239,6 +239,7 @@ export class Links implements MapLayer {
       e.x = token.x; e.y = token.y; e.hw = e.hh = token.r;
       const g = s.view.ground(e.x, e.y);
       e.wx = g.x; e.wy = g.y;
+    } else if (t?.kind === 'core') { e.ok = false; return;
     } else if (!t) {
       // it is gone: the line goes back from where it was
       if (Number.isNaN(wx)) { e.ok = false; return; }

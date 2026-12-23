@@ -48,6 +48,27 @@ function weight(r: Rect, x: number, y: number, zoom: number, a: Area): number {
   return off >= 1 ? 0 : fills(r, zoom, a) * (1 - smooth(off));
 }
 
+/** below this weight a box has hardly risen: nobody notices that it is not in the middle */
+const SEEN = 0.1;
+/** How far the middle of the view has to get so that every box that rises at this zoom can be the one in the middle: the
+ *  frame around their own middles. Nothing rises: the frame is inside out, and widens no limit. */
+export function reach(root: Node, zoom: number, a: Area): { x0: number; y0: number; x1: number; y1: number } {
+  const out = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  const walk = (n: Node) => {
+    for (const c of n.kids) {
+      // what lies in a box is smaller than the box
+      if (FLAT.has(c.kind) && c.kind !== 'dock' || fills(c.live, zoom, a) < SEEN) continue;
+      if (RISES.has(c.kind)) {
+        const x = c.live.x + c.live.w / 2, y = c.live.y + c.live.h / 2;
+        out.x0 = Math.min(out.x0, x); out.x1 = Math.max(out.x1, x); out.y0 = Math.min(out.y0, y); out.y1 = Math.max(out.y1, y);
+      }
+      walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
+
 /** how far a box has risen from the one around it, world units */
 export const rise = (n: Node): number => n.lift * RISE * side(n);
 

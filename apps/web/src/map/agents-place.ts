@@ -95,6 +95,14 @@ export function part(all: { x: number; y: number; r: number; group: string }[], 
   }
 }
 
+/** Where something waits whose own place is out of sight: at the edge of the area, `pad` px inside, on the straight way
+ *  from its middle to that place. In sight it is at the place itself. */
+export function docked(a: Area, to: Pt, pad: number): Pt {
+  const cx = (a.l + a.r) / 2, cy = (a.t + a.b) / 2, dx = to.x - cx, dy = to.y - cy;
+  const k = Math.min(1, Math.max(1, (a.r - a.l) / 2 - pad) / Math.max(1e-6, Math.abs(dx)), Math.max(1, (a.b - a.t) / 2 - pad) / Math.max(1e-6, Math.abs(dy)));
+  return { x: cx + dx * k, y: cy + dy * k };
+}
+
 export interface Chip { x: number; y: number; w: number; h: number; /** where it points, radians */ dir: number }
 
 /** Chips at the edge of the area that point to what lies outside, side by side where they would overlap.

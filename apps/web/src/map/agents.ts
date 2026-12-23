@@ -7,7 +7,7 @@ import { clipBelow, heightOf, hiddenAt, surfaceOf, type Quad } from './view.ts';
 import { Crew, lineOf, rank, type Mate } from './agents-model.ts';
 import { COOL, Heat, type Spot } from './agents-heat.ts';
 import { ALL, FEW, above, along, beside, highOf, NAMED, shownOf, slotsOf, SMALL, tailW, type Kin } from './agents-kin.ts';
-import { beginAt, drawnFor, edge, ground, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
+import { beginAt, docked, drawnFor, edge, ground, part, roomy, seats, share, vague, visible, type Chip, type Vis, type Way } from './agents-place.ts';
 import * as D from './agents-draw.ts';
 import { base, norm } from './paths.ts';
 import { RGB, clamp, ease, glow, hashStr, lerp, num, rgba, smooth } from './theme.ts';
@@ -58,6 +58,8 @@ interface Body {
   kids: Body[]; way: Kin; /** none of them found room in the last frame */ folded: boolean; /** how many are shown one by one; a last place counts the rest */ few: number; tailFrom: number; hotAt: number; plus: { x: number; y: number; n: number } | null;
   /** a subagent: where it stands beside its agent, when it was done, what it was before */
   ox: number; oy: number; done: number | null; mode: Mate['mode'];
+  /** Atlas: its own place is out of sight, it waits at the edge of the view */
+  dock: boolean;
 }
 
 interface Fx { kind: 'read' | 'edit' | 'search' | 'web' | 'spark'; who: string; to?: string; path: string | null; t0: number | null; until: number; dur: number; add: number; del: number }
@@ -83,13 +85,15 @@ export function createAgents(): AgentsLayer {
   let world: World | null = null, packs: Pack[] = [], chips: Pointer[] = [], tags: { x: number; y: number; w: number; s: string; rgb: string; full: boolean; node: Node }[] = [];
   let first = true, crewRev = -1, heatAt = -1, heatRev = -1, heatFrame: World | null = null, on = true;
   let list: Body[] = [];
+  /** agents that have a line to Atlas */
+  const sent = new Set<string>();
 
   function body(m: Mate): Body {
     return {
       id: m.id, m, gx: 0, gy: 0, gu: 0, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, put: false, aim: m.file, aimed: 0, host: null, on: null, hx: 0, hy: 0, as: 'none', was: 'none', fly: null,
       r: 0, a: 0, rw: 0, aw: 0, phase: (hashStr(m.id) % 997) / 997, level: 0, wide: 0, pill: null, side: 1, turned: -9, room: 0, free: 0, left: null,
       verb: null, line: '', look: { provider: m.provider, rgb: m.rgb, mode: m.mode, verb: null, a: 0, hot: false, phase: 0 },
-      kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: null, ox: 0, oy: 0, done: null, mode: m.mode,
+      kids: [], way: 'fold', folded: false, few: 0, tailFrom: 0, hotAt: -9, plus: null, ox: 0, oy: 0, done: null, mode: m.mode, dock: false,
     };
   }
 
@@ -176,7 +180,7 @@ export function createAgents(): AgentsLayer {
       const m = b.m;
       if ((m.kind === 'sub') !== (kind === 'sub')) continue;
       if (b.left !== null) { b.aw = 0; continue; }
-      if (m.kind === 'core') { atlas(s, b, tok); continue; }
+      if (m.kind === 'core') { atlas(s, b, tok, now); continue; }
       const resting = m.mode === 'done' ? smooth(clamp((now - m.since - REST) / 6000, 0, 1)) : 0;
       b.rw = (m.kind === 'sub' ? sub : m.mode === 'idle' ? tok * 0.4 : tok * 0.5) * (1 - 0.25 * resting);
       b.aw = 1 - 0.6 * resting;
@@ -239,10 +243,11 @@ export function createAgents(): AgentsLayer {
       const at = seats(way, g.of.length, g.vis, tok, over);
       g.of.forEach((b, i) => { b.room = way !== 'list' && i > 0 ? 0 : g.vis.r - at[i].x; stand.push({ x: at[i].x, y: at[i].y, r: b.rw + 3, group: key, of: b }); });
     }
+    for (const b of list) if (b.dock && b.left === null) stand.push({ x: b.tx, y: b.ty, r: b.rw + 3, group: b.id, of: b });
     if (ways.size > 400) for (const k of ways.keys()) if (!groups.has(k)) ways.delete(k);
     part(stand);
     // who works below what has risen is out of sight; who works beside it stands in the dark with its box
-    for (const b of list) if (b.host && (b.as === 'seat' || b.as === 'pack') && b.aw > 0) b.aw *= (0.6 + 0.4 * b.host.lit) * (1 - hiddenAt(s.covers, b.host, b.tx, b.ty));
+    for (const b of list) if (b.host && !b.dock && (b.as === 'seat' || b.as === 'pack') && b.aw > 0) b.aw *= (0.6 + 0.4 * b.host.lit) * (1 - hiddenAt(s.covers, b.host, b.tx, b.ty));
     for (const p of stand) if ('m' in p.of) { p.of.tx = p.x; p.of.ty = p.y; } else {
       p.of.x = p.x; p.of.y = p.y;
       for (const b of p.of.of) { b.tx = p.x; b.ty = p.y; }
@@ -266,15 +271,26 @@ export function createAgents(): AgentsLayer {
     const g = groups.get(key);
     if (g) g.of.push(b); else groups.set(key, { node, tile, vis, mid, of: [b] });
   }
-  /** Atlas rests in the head of its machine, between its name and what is said about it */
-  function atlas(s: Stage, b: Body, tok: number) {
+  /** Atlas rests in the head of its machine, between its name and what is said about it. Further in, it waits at the edge
+   *  of the view on the side where that is, as long as somebody it sent is in sight: their line has to lead to somebody. */
+  function atlas(s: Stage, b: Body, tok: number, now: number) {
     const n = b.m.parent ? s.world.nodeOf(b.m.parent) : s.world.machines[0] ?? null;
-    b.rw = tok * 0.46; b.host = n;
+    b.rw = tok * 0.46; b.host = n; b.dock = false;
     if (!n) { b.as = 'none'; b.aw = 0; return; }
     const r = n.live, p = s.view.at(r.x + r.w * 0.47, r.y + n.head * 0.5, heightOf(n, s.frame));
     // further in it would only lie in the way
     const inn = r.w * p.s < (s.area.r - s.area.l) * 1.05 && p.x > s.area.l && p.x < s.area.r && p.y > s.area.t && p.y < s.area.b;
     b.as = inn ? 'seat' : 'out'; b.aw = inn ? 1 : 0; b.tx = p.x; b.ty = inn ? Math.max(p.y, s.area.t + b.rw + 3) : p.y; b.room = 200;
+    if (inn || !s.layers.links || !list.some((o) => sent.has(o.id) && waited(s, o, now))) return;
+    // by the map as it is laid out: how deep the machine lies below what is gone into must not turn the direction
+    const { cam, cx, cy } = s.view, flat = { x: cx + (r.x + r.w * 0.47 - cam.x) * cam.zoom, y: cy + (r.y + n.head * 0.5 - cam.y) * cam.zoom };
+    const at = docked(s.area, flat, b.rw + 8);
+    b.as = 'seat'; b.aw = 1; b.dock = true; b.tx = at.x; b.ty = at.y;
+  }
+  /** it is in sight, and at work or looked at: Atlas stays for it, and a moment longer to hear how it went */
+  function waited(s: Stage, o: Body, now: number): boolean {
+    return o.left === null && (o.as === 'seat' || o.as === 'pack') && o.tx > s.area.l && o.tx < s.area.r && o.ty > s.area.t && o.ty < s.area.b
+      && (o.m.mode !== 'done' || now - o.m.since < REST || o.id === s.selected || o.id === s.hover);
   }
 
   // ── 2 getting there ──
@@ -331,7 +347,7 @@ export function createAgents(): AgentsLayer {
         if (by?.put && by.as !== 'none' && b.host && !p) { launch(s, b, by.x, by.y, { x: b.tx, y: b.ty }); if (b.fly) { b.a = 0.6; b.r = b.rw * 0.5; } }
         else if (by?.put && p) { b.x = by.x; b.y = by.y; }
         if (first || s.reduced) { b.a = b.aw; b.r = b.rw; }
-      } else {
+      } else if (!b.dock) {
         // a box that moves (new neighbours, a new order) takes its agents along
         const h = b.host;
         if (h && h.key === b.on) { b.gx += h.live.x - b.hx; b.gy += h.live.y + h.live.h - b.hy; b.gu = heightOf(h, s.frame); }
@@ -714,6 +730,11 @@ export function createAgents(): AgentsLayer {
   function data(things: Map<string, Thing>, relations: Relation[], w: World) {
     world = w;
     crew.data(things, relations);
+    sent.clear();
+    for (const r of relations) if (r.status !== 'dismissed') {
+      if (things.get(r.from)?.kind === 'core') sent.add(r.to);
+      if (things.get(r.to)?.kind === 'core') sent.add(r.from);
+    }
   }
 
   function event(e: AtlasEvent) {
@@ -750,6 +771,8 @@ export function createAgents(): AgentsLayer {
   function anchor(id: string) {
     const b = bodies.get(id);
     if (!on || !b?.put || b.as === 'none' || b.left !== null) return null;
+    // Atlas has gone from the view: where it would be, there is nothing a line could lead to
+    if (b.m.kind === 'core' && b.as === 'out' && b.a < 0.05) return null;
     if (b.as === 'pack') { const p = packs.find((x) => x.of.includes(b)); if (p) return { x: p.x, y: p.y, r: p.r + 3 }; }
     return { x: b.x, y: b.y, r: b.r + 3 };
   }
