@@ -30,6 +30,7 @@ export default defineModule({
     const limits = new Limits(join(ctx.dataDir(), 'limits.json'), (g) => ctx.store.setLimits('claude', g));
     const provider = createProvider({
       config: ctx.config, log: ctx.log, limits, own, attachments: () => ctx.use('attachments'),
+      used: (model, count) => ctx.use('usage')?.add({ provider: 'claude', model, purpose: 'agent', ...count }),
       subagent: (session, item, state) => {
         if (state === 'running') activityOf(ctx.store).start(session, item);
         else activityOf(ctx.store).end(session, item, state === 'done');

@@ -112,13 +112,24 @@ function LayerMenu({ layer, setLayer, close }: { layer: string; setLayer: Return
   );
 }
 
+/** How much of Claude's limit is used, as a ring; inside it whether AtlasOS is connected. */
+function LimitRing({ pct, online }: { pct: number | null; online: boolean }) {
+  const r = 8, round = 2 * Math.PI * r, part = Math.min(100, Math.max(0, pct ?? 0)) / 100;
+  return (
+    <svg className={cx('pring', pct != null && (pct >= 95 ? 'bad' : pct >= 80 && 'high'))} width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      {pct != null && <><circle className="of" cx="10" cy="10" r={r} /><circle className="is" cx="10" cy="10" r={r} strokeDasharray={`${part * round} ${round}`} transform="rotate(-90 10 10)" /></>}
+      <circle className={cx('on', !online && 'off')} cx="10" cy="10" r="3" />
+    </svg>
+  );
+}
+
 function Top({ working, menu, setMenu }: { working: number; /** what the map shows, being chosen */ menu: boolean; setMenu: (open: boolean) => void }) {
   const [layer, setLayer] = useLayer();
   const deep = useMapView((s) => !!s.trail?.length);
   const selected = useAtlas((s) => s.selected);
   const tile = useTile((s) => !!s.current);
   const online = useAtlas((s) => s.connection === 'online');
-  const limit = useAtlas((s) => mainLimit(s.limits, 'claude'));
+  const used = useAtlas((s) => mainLimit(s.limits, 'claude')?.usedPct ?? null);
   const away = deep || !!selected || tile;
   // the row gets narrower (a sheet beside it): the end of the trail stays in view
   const where = useRef<HTMLDivElement>(null);
@@ -140,8 +151,8 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
           <b>AtlasOS</b><span className="mu">{working ? `${working} working` : 'all quiet'}</span>
         </>}
       </div>
-      <button type="button" className="pstat" onClick={() => openPanel('status')} aria-label={`${online ? 'Connected' : 'Not connected'}${limit?.usedPct != null ? `, Claude limit ${Math.round(limit.usedPct)}% used` : ''}. Open the limits`}>
-        <span className={cx('dot', online ? 'teal' : 'idle')} />{!away && limit?.usedPct != null && <span>{Math.round(limit.usedPct)}%</span>}
+      <button type="button" className="pstat" onClick={() => openPanel('status')} aria-label={`${online ? 'Connected' : 'Not connected'}${used != null ? `, Claude limit ${Math.round(used)}% used` : ''}. Open the usage`}>
+        <LimitRing pct={used} online={online} />{!away && used != null && <span className="pused"><small>Claude</small>{Math.round(used)}%</span>}
       </button>
       <button type="button" className={cx('player', layer !== 'all' && 'on')} onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="What the map shows"><Icon d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5" size={20} /></button>
       {menu && <LayerMenu layer={layer} setLayer={setLayer} close={() => setMenu(false)} />}
@@ -164,7 +175,7 @@ function More({ onStart, close }: { onStart: () => void; close: () => void }) {
   useAtlas((s) => s); // badges read the store
   const v = useVitals();
   const says: Record<string, string> = {
-    apps: v.apps ? `${v.up} of ${v.apps} up` : '', status: v.c5 != null ? `Claude ${Math.round(v.c5)}%` : '', context: `${v.live} agents`,
+    apps: v.apps ? `${v.up} of ${v.apps} up` : '', status: v.claude != null ? `Claude ${Math.round(v.claude)}%` : 'limits, tokens', context: `${v.live} agents`,
   };
   const rail = railPanels();
   const seen = new Set(['chats', 'attention']);

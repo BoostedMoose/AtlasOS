@@ -56,6 +56,7 @@ interface Live {
   n: number;
   /** purpose and conversation: only a request of the same one continues or replaces this turn */
   key: string;
+  purpose: string;
   session: ToolSession;
   model: string;
   /** the full id Claude Code resolved the model to */
@@ -85,6 +86,8 @@ export interface ClaudeChatDeps {
   log: Log;
   /** working folder for the Claude Code process (nothing is read from it) */
   cwd: () => string;
+  /** a step was answered: what it read and wrote */
+  used?: (model: string, purpose: string, usage: ChatResult['usage']) => void;
 }
 
 export function createClaudeChat(deps: ClaudeChatDeps) {
@@ -150,6 +153,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
       clearTimeout(L.idle);
       L.idle = setTimeout(() => close(L), CONTINUE_MS);
     }
+    deps.used?.(L.modelId ?? L.model, L.purpose, r.usage);
     step.resolve({ ...r, seconds, tokensPerSec, model: L.modelId ?? L.model });
   }
 
@@ -230,7 +234,7 @@ export function createClaudeChat(deps: ClaudeChatDeps) {
     const model = modelOf(req);
     const thinks = !!req.think || !canStopThinking(model);
     const L = {} as Live;
-    Object.assign(L, { n: ++count, key: keyOf(req), model, thinks, known: req.messages, pending: [], waiters: [], closed: false, steps: 0, stderr: '' });
+    Object.assign(L, { n: ++count, key: keyOf(req), purpose: req.purpose ?? 'other', model, thinks, known: req.messages, pending: [], waiters: [], closed: false, steps: 0, stderr: '' });
     L.session = openToolSession({
       executable: config.value.providers.claude.path,
       model,

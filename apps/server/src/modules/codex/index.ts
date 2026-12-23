@@ -9,6 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { Item, Json, LimitGauge, Session } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
+import { tokenPurpose } from '../../kernel/services.ts';
 import type { ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
 import { actOf } from '../agents/act.ts';
 import { activityOf } from '../agents/activity.ts';
@@ -23,6 +24,7 @@ import { APPROVAL_METHODS, approvalAnswer, approvalToTool, codexImages, gaugesFr
 import type { CodexItem } from './map.ts';
 import { readGrowth, readThreadNames, recentRollouts, RolloutParser } from './rollout.ts';
 import type { RolloutChange, TrackedFile } from './rollout.ts';
+import { since } from '../usage/ledger.ts';
 
 /** must match clientInfo.name in rpc.ts: Codex records it as the originator of threads AtlasOS starts */
 const ORIGINATOR = 'atlasos';
@@ -410,7 +412,11 @@ function create(ctx: ModuleContext) {
         }
         case 'thread/tokenUsage/updated': {
           const t = p.tokenUsage?.total;
-          if (t) this.ctx.patch({ usage: { ...(this.ctx.session.usage ?? {}), inputTokens: t.inputTokens, outputTokens: t.outputTokens } });
+          if (!t) return;
+          const old = this.ctx.session.usage ?? {};
+          const total = { read: t.inputTokens ?? 0, cached: t.cachedInputTokens ?? 0, written: t.outputTokens ?? 0 };
+          ctx.use('usage')?.add({ provider: 'codex', model: this.ctx.session.model ?? '', purpose: 'agent', ...since(total, { read: old.inputTokens, cached: old.cachedTokens, written: old.outputTokens }) });
+          this.ctx.patch({ usage: { ...old, inputTokens: total.read, cachedTokens: total.cached, outputTokens: total.written } });
           return;
         }
         case 'error': {
@@ -703,7 +709,14 @@ export default defineModule({
   setup(ctx) {
     const codex = create(ctx);
     instance = codex;
-    ctx.provide('codexChat', codex.chat);
+    ctx.provide('codexChat', {
+      ...codex.chat,
+      chat: async (req) => {
+        const res = await codex.chat.chat(req);
+        ctx.use('usage')?.add({ provider: 'codex', model: res.model ?? req.model ?? '', purpose: tokenPurpose(req.purpose), read: res.usage.promptTokens, cached: res.usage.cachedTokens ?? 0, written: res.usage.completionTokens });
+        return res;
+      },
+    });
     ctx.action({
       name: 'codex.test',
       description: 'Check that the Codex CLI starts and is signed in with ChatGPT; says what to do if not.',

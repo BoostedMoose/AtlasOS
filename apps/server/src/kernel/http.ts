@@ -117,7 +117,7 @@ export class Http {
       const device = this.access()?.device?.(req);
       this.sockets.set(socket, { watch: null, device });
       const send = (msg: ServerMessage) => socket.readyState === 1 && socket.send(JSON.stringify(msg));
-      send({ t: 'hello', version: this.version, actions: this.actions.list(), user: { signedIn: true } });
+      send({ t: 'hello', version: this.version, started: Math.round(performance.timeOrigin), actions: this.actions.list(), user: { signedIn: true } });
       send(this.store.snapshot());
       socket.on('message', async (raw) => {
         let msg: ClientMessage;

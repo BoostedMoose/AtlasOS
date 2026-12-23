@@ -16,6 +16,8 @@ export interface AtlasState {
   connection: 'connecting' | 'online' | 'offline' | 'login' | 'setup';
   /** the server said it goes down on purpose; cleared once it is back */
   goingDown: 'stop' | 'restart' | null;
+  /** when it said so */
+  downSince: number;
   things: Record<string, Thing>;
   relations: Record<string, Relation>;
   sessions: Record<string, Session>;
@@ -56,7 +58,7 @@ export interface AtlasState {
 let toastId = 0;
 
 export const useAtlas = create<AtlasState>((set, get) => ({
-  connection: 'connecting', goingDown: null,
+  connection: 'connecting', goingDown: null, downSince: 0,
   things: {}, relations: {}, sessions: {}, attention: [], limits: [], stats: {}, events: [], actions: [], core: [], coreState: null, chats: {}, chatEntries: {}, jobs: {}, serviceTalks: {}, serviceEntries: {},
   selected: null, watching: null, items: [], panel: null, toasts: [], messages: [],
   select: (id) => set({ selected: id }),
@@ -136,6 +138,15 @@ export function onNewChat(fn: ChatListener) {
   return () => { chatListeners.delete(fn); };
 }
 
+export interface Back { /** a new server process, not only a new connection */ restarted: boolean; /** ms since the server said it restarts, if it did */ took?: number }
+type BackListener = (back: Back) => void;
+const backListeners = new Set<BackListener>();
+/** The connection is there again after it was lost. */
+export function onBack(fn: BackListener) {
+  backListeners.add(fn);
+  return () => { backListeners.delete(fn); };
+}
+
 // ── HTTP ──
 
 export class ApiError extends Error {
@@ -184,6 +195,14 @@ export function act<T = Json>(name: string, params: Record<string, unknown> = {}
 
 let socket: WebSocket | null = null;
 let retry = 0;
+/** the server process of the last connection; null: there was none yet */
+let server: { started?: number } | null = null;
+
+/** Until the next try: longer each time, but while a restart is awaited the owner is watching. */
+const wait = () => {
+  const { goingDown, downSince } = useAtlas.getState();
+  return goingDown === 'restart' && Date.now() - downSince < 180_000 ? 1000 : Math.min(1000 * 2 ** retry++, 15000);
+};
 
 function send(msg: ClientMessage) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
@@ -194,8 +213,15 @@ const index = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.m
 function receive(msg: ServerMessage) {
   const s = useAtlas.getState();
   switch (msg.t) {
-    case 'hello':
-      useAtlas.setState({ actions: msg.actions, connection: 'online', goingDown: null });
+    case 'hello': {
+      const was = server, same = was?.started !== undefined && was.started === msg.started;
+      server = { started: msg.started };
+      // connected once more to the server that is about to end: it is still going down
+      useAtlas.setState({ actions: msg.actions, connection: 'online', ...(same && s.goingDown ? {} : { goingDown: null }) });
+      if (was && !(same && s.goingDown)) {
+        const back: Back = { restarted: !same, ...(s.goingDown === 'restart' ? { took: Date.now() - s.downSince } : {}) };
+        for (const fn of backListeners) fn(back);
+      }
       if (s.watching) {
         send({ t: 'watch', session: s.watching });
         if (s.items.length) void loadItems(s.watching); // reconnected: fetch what was missed
@@ -209,6 +235,7 @@ function receive(msg: ServerMessage) {
       act<ModelJob[]>('job.list').then((list) => { if (Array.isArray(list)) useAtlas.setState({ jobs: index(list) }); }).catch(() => { /* an older server does not list its jobs */ });
       act<ServiceTalk[]>('gateway.talks', { limit: 300 }).then((list) => { if (Array.isArray(list)) useAtlas.setState({ serviceTalks: index(list) }); }).catch(() => { /* an older server has no connected services */ });
       break;
+    }
     case 'snapshot':
       useAtlas.setState({
         things: index(msg.things), relations: index(msg.relations), sessions: index(msg.sessions),
@@ -230,8 +257,8 @@ function receive(msg: ServerMessage) {
       break;
     }
     case 'event':
-      if (msg.event.type === 'server.stopping') useAtlas.setState({ goingDown: 'stop' });
-      if (msg.event.type === 'server.restarting') useAtlas.setState({ goingDown: 'restart' });
+      if (msg.event.type === 'server.stopping') useAtlas.setState({ goingDown: 'stop', downSince: Date.now() });
+      if (msg.event.type === 'server.restarting') useAtlas.setState({ goingDown: 'restart', downSince: Date.now() });
       useAtlas.setState({ events: [...s.events.slice(-299), msg.event] });
       for (const fn of eventListeners) fn(msg.event);
       break;
@@ -324,9 +351,10 @@ export async function connect() {
     // no access module (development on this machine): go on; anything else: retry
     if (!(e instanceof ApiError && e.status === 404)) {
       useAtlas.setState({ connection: 'offline' });
-      return void setTimeout(connect, Math.min(1000 * 2 ** retry++, 15000));
+      return void setTimeout(connect, wait());
     }
   }
+  if (useAtlas.getState().goingDown === 'restart') useAtlas.setState({ connection: 'connecting' }); // it answers again
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket = ws;
   ws.onopen = () => { retry = 0; };
@@ -336,6 +364,6 @@ export async function connect() {
     for (const p of pending.values()) p.reject(new Error('Connection lost'));
     pending.clear();
     if (useAtlas.getState().connection === 'online' || useAtlas.getState().connection === 'connecting') useAtlas.setState({ connection: 'offline' });
-    setTimeout(connect, Math.min(1000 * 2 ** retry++, 15000));
+    setTimeout(connect, wait());
   };
 }

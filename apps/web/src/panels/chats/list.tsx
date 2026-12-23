@@ -1,6 +1,7 @@
 // Every conversation, as the owner looks for it: what needs me, what was pinned, then by project or by day. Old ones are
 // closed or deleted from here, one by one or many at once.
 import { useEffect, useMemo, useState } from 'react';
+import { create } from 'zustand';
 import type { Author, Chat, ModelJob, ServiceTalk, Session } from '@atlas/protocol';
 import { needsYou } from '@atlas/protocol';
 import { act, useAtlas } from '../../state.ts';
@@ -15,6 +16,8 @@ import { isLive, lastAsked, shortModel, useTalk } from '../../ui/talk.ts';
 import type { Conversation } from '../../ui/talk.ts';
 import { jobTone } from './panes.tsx';
 import { folderName } from '../agents/where.tsx';
+import { notify } from '../../shell/Toasts.tsx';
+import { SwipeRow } from './SwipeRow.tsx';
 
 interface Row { key: string; to: Conversation; title: string; /** the folder or project it works in */ place?: string; about: string; path?: string; by: string; model: string; state: string; tone: Tone; group: string; at: number; since?: number; pinned: boolean; project?: string; closed?: boolean; /** at rest and the owner's to remove */ idle: boolean }
 
@@ -109,21 +112,52 @@ function RowButton({ r, now, under, picked, pick }: { r: Row; now: number; under
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** One after the other; what could not be done is said once at the end. */
-async function forAll(rows: Row[], one: (r: Row) => Promise<unknown>, done: string) {
+async function forAll(rows: Row[], one: (r: Row) => Promise<unknown>, done?: string) {
   let failed = 0, why = '';
   for (const r of rows) { try { await one(r); } catch (e) { failed++; why = message(e); } }
   const { toast } = useAtlas.getState();
   if (failed) toast(`${failed} of ${rows.length} could not be changed: ${why}`, 'bad');
-  else toast(done, 'ok');
+  else if (done) toast(done, 'ok');
 }
 
 const idOf = (r: Row) => (r.to as { id: string }).id;
-async function deleteRows(rows: Row[]) {
+async function deleteRows(rows: Row[], quiet = false) {
   const { open, show } = useTalk.getState();
   const shown = rows.some((r) => same(open, r.to));
-  await forAll(rows, (r) => (r.to.kind === 'run' ? act('agent.delete', { session: idOf(r) }) : act('chat.delete', { chat: idOf(r) })), rows.length === 1 ? 'Deleted' : `${rows.length} conversations deleted`);
+  await forAll(rows, (r) => (r.to.kind === 'run' ? act('agent.delete', { session: idOf(r) }) : act('chat.delete', { chat: idOf(r) })), quiet ? undefined : rows.length === 1 ? 'Deleted' : `${rows.length} conversations deleted`);
   if (shown) show(null);
 }
+
+// ── wiped away ──
+
+/** time to take it back; until then nothing is deleted */
+const UNDO_MS = 6000;
+/** rows wiped away: out of the list, and deleted once the time is up */
+const useWiped = create<{ keys: Set<string> }>(() => ({ keys: new Set() }));
+let wiped: Row[] = [];
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+const showAgain = (rows: Row[]) => useWiped.setState((s) => ({ keys: new Set([...s.keys].filter((k) => !rows.some((r) => r.key === k))) }));
+function deleteWiped() {
+  clearTimeout(timer);
+  const rows = wiped;
+  wiped = [];
+  // what could not be deleted is in the list again
+  if (rows.length) void deleteRows(rows, true).finally(() => showAgain(rows));
+}
+function wipe(r: Row) {
+  clearTimeout(timer);
+  wiped = [...wiped, r];
+  const rows = wiped;
+  useWiped.setState((s) => ({ keys: new Set([...s.keys, r.key]) }));
+  timer = setTimeout(deleteWiped, UNDO_MS);
+  notify({
+    key: 'wiped', tone: 'ok', ttl: UNDO_MS, t1: rows.length === 1 ? 'Deleted' : `${rows.length} conversations deleted`, t2: rows.length === 1 ? r.title : undefined,
+    action: { label: 'Undo', run: () => { if (wiped !== rows) return; clearTimeout(timer); wiped = []; showAgain(rows); } },
+  });
+}
+// put away, the phone stops the clock: then it is done at once
+document.addEventListener('visibilitychange', () => { if (document.hidden) deleteWiped(); });
 
 function whatGoes(rows: Row[]): string {
   const runs = rows.filter((r) => r.to.kind === 'run'), chats = rows.length - runs.length;
@@ -223,8 +257,9 @@ export function ConversationList() {
   const [ask, setAsk] = useState<string | null>(null);
   const names = useAtlas((s) => s.things);
   const found = useFound(query);
+  const away = useWiped((s) => s.keys);
   const q = query.trim().toLowerCase();
-  const kept = rows.filter((r) => (filter === 'all' ? r.to.kind !== 'service' : KEEPS[filter] === r.to.kind)
+  const kept = rows.filter((r) => !away.has(r.key) && (filter === 'all' ? r.to.kind !== 'service' : KEEPS[filter] === r.to.kind)
     && (!q || `${r.title} ${r.place ?? ''} ${r.about} ${r.model} ${r.by}`.toLowerCase().includes(q) || (r.to.kind === 'chat' && found?.has(r.to.id))));
   const sorted = filter === 'services' ? 'day' : by;
   const groups = useMemo(() => groupsOf(kept, sorted, (p) => names[p]?.name), [kept, sorted, names]);
@@ -232,7 +267,7 @@ export function ConversationList() {
     if (picked) return <RowButton key={r.key} r={r} now={now} under={under} picked={picked.has(r.key)} pick={() => { const next = new Set(picked); if (!next.delete(r.key)) next.add(r.key); setPicked(next); }} />;
     return (
       <div key={r.key} className={cx('crowbox', r.idle && 'can')}>
-        <RowButton r={r} now={now} under={under} />
+        {r.idle ? <SwipeRow onAway={() => { setAsk(null); wipe(r); }}><RowButton r={r} now={now} under={under} /></SwipeRow> : <RowButton r={r} now={now} under={under} />}
         {r.idle && <button type="button" className="ib cdel" onClick={() => setAsk(ask === r.key ? null : r.key)} aria-label={`Delete ${r.title}`} title="Delete"><Icon size={14} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></button>}
         {ask === r.key && <Confirm label="Delete" text={whatGoes([r])} onCancel={() => setAsk(null)} onGo={() => { setAsk(null); void deleteRows([r]); }} />}
       </div>

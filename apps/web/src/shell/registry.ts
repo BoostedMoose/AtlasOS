@@ -2,7 +2,7 @@
 import { contextPanelsFor, panels, panelsIn } from '../panels.ts';
 import type { PanelDef } from '../panels.ts';
 
-/** what the phone names first: what waits, the apps, the limits */
+/** what the phone names first: what waits, the apps, the usage */
 const RAIL = ['attention', 'apps', 'status'];
 
 export const byId = (id: string | null | undefined) => (id ? panels.find((p) => p.id === id) : undefined);

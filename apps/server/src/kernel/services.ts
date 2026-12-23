@@ -1,7 +1,7 @@
 // Services that modules offer each other. A module provides one with ctx.provide(name, impl)
 // and others fetch it with ctx.use(name) at the moment they need it (it may be missing: handle undefined).
 import type { FastifyRequest } from 'fastify';
-import type { Attachment, DispatchRequest, Item, ItemType, Json, Mandate, ModelChoice, Provider, Session, Thing } from '@atlas/protocol';
+import type { Attachment, DispatchRequest, Item, ItemType, Json, Mandate, ModelChoice, Provider, Session, Thing, TokenPurpose, TokenUse } from '@atlas/protocol';
 import type { Caller } from './actions.ts';
 import type { Zone } from './config.ts';
 
@@ -410,7 +410,17 @@ export interface Storage {
   part(part: StoragePart): void;
 }
 
+/** Counts what the models read and wrote. Whoever talks to a model reports it once, where the answer arrives. */
+export interface Usage {
+  add(use: Omit<TokenUse, 'day'>): void;
+}
+
+const PURPOSES: Record<string, TokenPurpose> = { core: 'atlas', chat: 'chat', agent: 'agent', service: 'service' };
+/** the `purpose` of a chat request, as the token count names it */
+export const tokenPurpose = (purpose: string | undefined): TokenPurpose => PURPOSES[purpose ?? ''] ?? 'background';
+
 export interface Services {
+  usage: Usage;
   storage: Storage;
   access: Access;
   core: CoreService;

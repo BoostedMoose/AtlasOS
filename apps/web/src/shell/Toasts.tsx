@@ -8,7 +8,7 @@ import { isCovered } from '../ui/approval.tsx';
 import { KIND_LABEL, openAttention } from '../ui/attention.ts';
 import { openRun } from '../ui/talk.ts';
 
-interface Note { id: number; t1: string; t2?: string; tone: 'ok' | 'warn' | 'bad' | 'teal'; action?: { label: string; run: () => void };
+interface Note { id: number; /** takes the place of the one with the same key */ key?: string; t1: string; t2?: string; tone: 'ok' | 'warn' | 'bad' | 'teal'; action?: { label: string; run: () => void };
   /** milliseconds; 0: until closed */
   ttl: number }
 
@@ -73,7 +73,7 @@ export function Toasts({ events = true }: { events?: boolean }) {
 
   useEffect(() => {
     const add = (n: Note) => {
-      setNotes((list) => [n, ...list].slice(0, 3));
+      setNotes((list) => [n, ...list.filter((x) => !n.key || x.key !== n.key)].slice(0, 3));
       if (n.ttl) setTimeout(() => setNotes((list) => list.filter((x) => x.id !== n.id)), n.ttl);
     };
     listeners.add(add);

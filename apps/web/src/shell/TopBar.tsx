@@ -72,7 +72,7 @@ function Limits() {
   if (!panel) return null;
   const shown = ['claude', 'codex'].map((p) => mainLimit(limits, p)).filter((l) => !!l);
   return (
-    <Pop className="limits" label="Limits and machines" button={() => (shown.length ? shown.map((l) => {
+    <Pop className="limits" label="Usage and machines" button={() => (shown.length ? shown.map((l) => {
       const pct = Math.round(l.usedPct!);
       return <span key={l.provider} className={cx('lg', pct >= 95 ? 'bad' : pct >= 80 && 'high')}><span>{PROVIDER_NAMES[l.provider] ?? l.provider}</span><i><b style={{ width: `${Math.min(100, pct)}%` }} /></i><em>{pct}%</em></span>;
     }) : <Icon d={panel.icon ?? ''} />)}>
@@ -85,12 +85,12 @@ function Limits() {
 export function useVitals() {
   const sessions = useAtlas((s) => s.sessions);
   const things = useAtlas((s) => s.things);
-  const limits = useAtlas((s) => s.limits);
+  const claude = useAtlas((s) => mainLimit(s.limits, 'claude')?.usedPct ?? null);
   const apps = Object.values(things).filter((t) => t.kind === 'app');
   return {
     live: Object.values(sessions).filter((x) => LIVE.has(x.state)).length,
     up: apps.filter((a) => a.state === 'running').length, apps: apps.length,
-    c5: limits.find((l) => l.provider === 'claude' && l.window === '5h')?.usedPct ?? null,
+    claude,
   };
 }
 

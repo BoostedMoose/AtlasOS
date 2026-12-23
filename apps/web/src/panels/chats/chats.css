@@ -32,7 +32,16 @@ button.cgroup:hover { color: var(--tx); }
   .crowbox:hover .cdel { opacity: 1; }
   .crowbox.can:hover .crow .e { visibility: hidden; }
 }
-/* a finger has no hover: there it is Clean up, or the head of the conversation */
+/* wiped to the left (SwipeRow.tsx): the row slides off the bin that lies under it */
+.swrow { position: relative; overflow: hidden; border-radius: 9px; touch-action: pan-y; }
+.swtop { position: relative; border-radius: 9px; }
+.swiping .swtop { background: var(--c1); will-change: transform; }
+.swbin { position: absolute; inset: 1px; display: none; align-items: center; justify-content: flex-end; gap: 8px; padding-right: 18px; border-radius: 9px; background: color-mix(in srgb, var(--bad) 22%, var(--c1)); color: var(--bad); font-size: 13px; transition: background .12s, color .12s; }
+.swiping .swbin { display: flex; }
+.swbin b { font-weight: 600; } .swbin svg { transition: scale .16s ease-out; }
+.armed .swbin { background: var(--bad); color: var(--page); }
+.armed .swbin svg { scale: 1.2; }
+/* a finger has no hover: there one wipes, or uses Clean up */
 @media (hover: none) { .crowbox .cdel { display: none; } }
 .crow:disabled { opacity: .5; cursor: default; }
 .cbox { width: 15px; height: 15px; border: 1px solid var(--l2); border-radius: 4px; display: grid; place-items: center; color: var(--tealT); }

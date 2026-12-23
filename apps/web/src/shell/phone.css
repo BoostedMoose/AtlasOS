@@ -23,6 +23,12 @@
 .pwhere .maptrail .mtx-st { flex: none; }
 .pwhere .maptrail button { height: 44px; font-size: 13.5px; }
 .pstat { flex: none; margin-left: auto; min-width: 44px; padding: 0 13px; display: flex; align-items: center; justify-content: center; gap: 7px; font: 600 12px var(--mono); color: var(--tx2); }
+.pring { flex: none; } .pring circle { fill: none; stroke-width: 2.5; }
+.pring .of { stroke: var(--c3); } .pring .is { stroke: var(--mu); stroke-linecap: round; transition: stroke-dasharray .4s; }
+.pring.high .is { stroke: var(--tx); } .pring.bad .is { stroke: var(--bad); }
+.pring .on { fill: var(--tealT); } .pring .on.off { fill: var(--mu); }
+.pused { display: flex; align-items: baseline; gap: 5px; } .pused small { font: 500 11.5px var(--font-sans); color: var(--mu); }
+@media (max-width: 374px) { .pused small { display: none; } }
 .player { flex: none; width: 44px; display: grid; place-items: center; color: var(--tx2); }
 .player.on, .player[aria-expanded=true] { color: var(--tealT); border-color: var(--tealL); }
 .pscrim { position: fixed; inset: 0; z-index: 0; }

@@ -120,7 +120,7 @@ export interface Session {
   think?: boolean;
   startedAt: number;
   updatedAt: number;
-  usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number; turns?: number };
+  usage?: { inputTokens?: number; /** part of inputTokens */ cachedTokens?: number; outputTokens?: number; costUsd?: number; turns?: number };
   /** current step in a few words, for the map */
   step?: string;
   /** its steps and pictures were removed at this time to save space; what stays is this entry and the task report */
@@ -318,6 +318,25 @@ export interface LimitGauge {
   note?: string;
 }
 
+/** what a model was asked for: a run, Atlas, a chat, AtlasOS's own small jobs, a connected service */
+export type TokenPurpose = 'agent' | 'atlas' | 'chat' | 'background' | 'service';
+
+/** Tokens AtlasOS used on one day for one purpose. */
+export interface TokenUse {
+  /** 2026-12-23, on the server's clock */
+  day: string;
+  provider: Provider;
+  model: string;
+  purpose: TokenPurpose;
+  /** everything the model was given, what it still had from before (`cached`) included */
+  read: number;
+  cached: number;
+  written: number;
+}
+
+/** answer of usage.get */
+export interface TokenReport { /** the first day anything was counted */ begun: string | null; rows: TokenUse[] }
+
 export interface MachineStats {
   machine: string;
   cpuPct: number;
@@ -479,7 +498,7 @@ export interface ServiceEntry {
 // ───────────────────────── wire ─────────────────────────
 
 export type ServerMessage =
-  | { t: 'hello'; version: string; actions: ActionInfo[]; user: { signedIn: boolean } }
+  | { t: 'hello'; version: string; /** when this server process began; another value: it was restarted. Absent from older servers */ started?: number; actions: ActionInfo[]; user: { signedIn: boolean } }
   | { t: 'snapshot'; things: Thing[]; relations: Relation[]; sessions: Session[]; attention: AttentionItem[]; limits: LimitGauge[]; stats: MachineStats[]; /** absent from older servers */ core?: CoreState }
   | { t: 'things'; upsert?: Thing[]; remove?: string[] }
   | { t: 'relations'; upsert?: Relation[]; remove?: string[] }

@@ -1,8 +1,7 @@
 // Advanced: starting with the computer, restarting AtlasOS, the settings file, and the modules.
-import { useState } from 'react';
 import { useAtlas } from '../../../state.ts';
 import { saveSection, useAction, useHas, useSaving, useSettings } from '../model.ts';
-import { Card, ConfirmButton, Note, Page, Spinner, SaveText, Switch, Unavailable } from '../ui.tsx';
+import { Button, Card, ConfirmButton, Note, Page, Spinner, SaveText, Switch, Unavailable } from '../ui.tsx';
 import { SettingsFile } from './file.tsx';
 import { Modules } from './modules.tsx';
 
@@ -79,7 +78,7 @@ function RestartCard() {
   const stop = useAction<{ stopping?: boolean }>('server.stop');
   const ending = useEnding();
   const restart = useAction<{ restarting?: boolean }>('server.restart');
-  const [sent, setSent] = useState(false);
+  const going = useAtlas((s) => s.goingDown === 'restart');
   return (
     <Card title="Restart or stop" anchor="advanced.restart">
       {!restart.available ? <Unavailable /> : (
@@ -91,12 +90,12 @@ function RestartCard() {
             Stopping ends the agents AtlasOS runs, saves everything and closes it. Apps it started keep running, unless they are set not to.
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <ConfirmButton
+            {going ? <Button kind="ghost" busy>Restarting…</Button> : <ConfirmButton
               label="Restart AtlasOS"
-              confirm={`Restart now? This page reconnects on its own.${ending}`}
+              confirm={`Restart now? It takes a few seconds; this page shows how far it is and reconnects on its own.${ending}`}
               busy={restart.busy}
-              onConfirm={() => void restart.run().then((r) => { if (r !== undefined) setSent(true); })}
-            />
+              onConfirm={() => void restart.run()}
+            />}
             {stop.available && (
               <ConfirmButton
                 label="Stop AtlasOS"
@@ -106,7 +105,6 @@ function RestartCard() {
               />
             )}
           </div>
-          {sent && <Note>AtlasOS is restarting. This page reconnects when it is back.</Note>}
           {(restart.error ?? stop.error) && <Note level="bad">{restart.error ?? stop.error}</Note>}
         </>
       )}

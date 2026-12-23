@@ -7,6 +7,7 @@ import type { Json, LimitGauge } from '@atlas/protocol';
 import { ActionError } from '../../kernel/actions.ts';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
+import { tokenPurpose } from '../../kernel/services.ts';
 import type { ChatResult, LocalModel, LocalModelInfo } from '../../kernel/services.ts';
 import { chatRequest, health, LocalModelError, normalizeBaseUrl, probe, shortModelName } from './client.ts';
 import type { ProbeResult, ServerKind } from './client.ts';
@@ -212,6 +213,9 @@ function create(ctx: ModuleContext) {
   }
 
   // ── chat ──
+  const used = (provider: string, model: string, purpose: string, u: ChatResult['usage']) =>
+    ctx.use('usage')?.add({ provider, model, purpose: tokenPurpose(purpose), read: u.promptTokens, cached: u.cachedTokens ?? 0, written: u.completionTokens });
+
   async function chat(req: Parameters<LocalModel['chat']>[0]): Promise<ChatResult> {
     if (!cfg().enabled) throw new LocalModelError('down', 'The local model is switched off (Settings → Models).');
     const purpose = req.purpose ?? 'other';
@@ -227,6 +231,7 @@ function create(ctx: ModuleContext) {
         st.tokensPerSec = st.tokensPerSec ? Math.round((st.tokensPerSec * 0.6 + res.tokensPerSec * 0.4) * 10) / 10 : res.tokensPerSec;
       }
       if (!st.up) void check();
+      used('local', shortModelName(req.model || modelName()), purpose, res.usage);
       return { ...res, model: req.model || modelName() || undefined };
     } catch (e) {
       if (e instanceof LocalModelError && (e.code === 'down' || e.code === 'timeout')) void check(true);
@@ -239,7 +244,7 @@ function create(ctx: ModuleContext) {
   }
 
   // ── Claude standing in ──
-  const claude = createClaudeChat({ config: ctx.config, log: ctx.log, cwd: () => ctx.dataDir() });
+  const claude = createClaudeChat({ config: ctx.config, log: ctx.log, cwd: () => ctx.dataDir(), used: (model, purpose, u) => used('claude', model, purpose, u) });
   const claudeRuns: number[] = [];
   const jobs = new Jobs(ctx.db, store);
   const asText = (messages: { content: string }[]) => messages.map((m) => m.content).join('\n\n');

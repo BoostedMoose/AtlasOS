@@ -204,14 +204,15 @@ function CheckRow({ c }: { c: Check }) {
 function ReviewBox({ p, r }: { p: Full; r: Review }) {
   const [confirm, setConfirm] = useState<'accept' | 'dismiss' | null>(null);
   const [result, setResult] = useState<string | null>(null);
-  const [restart, setRestart] = useState<'offer' | 'going' | null>(null);
+  const [restart, setRestart] = useState(false);
+  const going = useAtlas((s) => s.goingDown === 'restart');
   const added = r.files.reduce((s, f) => s + f.added, 0);
   const deleted = r.files.reduce((s, f) => s + f.deleted, 0);
   const failed = r.checks.filter((c) => c.level === 'fail');
   const accept = async () => {
     const res = await call<{ message: string; restart?: boolean }>('proposal.accept', { id: p.id, force: !r.passed }, 'Merged');
     setResult(res?.message ?? null);
-    if (res?.restart) setRestart('offer');
+    if (res?.restart) setRestart(true);
     setConfirm(null);
   };
   return (
@@ -250,8 +251,8 @@ function ReviewBox({ p, r }: { p: Full; r: Review }) {
           <div className="pp-note">{result}</div>
           {restart && (
             <div className="acts" style={{ marginTop: 8 }}>
-              <Btn kind="pri" onClick={() => { setRestart('going'); call('server.restart', {}, 'AtlasOS restarts').catch(() => setRestart('offer')); }}>
-                {restart === 'going' ? 'Restarting…' : 'Restart AtlasOS now'}
+              <Btn kind="pri" disabled={going} onClick={() => call('server.restart').catch(() => undefined)}>
+                {going ? 'Restarting…' : 'Restart AtlasOS now'}
               </Btn>
             </div>
           )}

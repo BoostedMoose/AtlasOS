@@ -35,6 +35,8 @@ const patch = (draft: string, key: string, p: Partial<DraftFile>) => change(draf
 
 export const useDraftFiles = (draft: string) => useFiles((s) => s.of[draft] ?? NONE);
 export const draftFiles = (draft: string) => useFiles.getState().of[draft] ?? NONE;
+/** files are attached somewhere that were not sent yet */
+export const anyDraftFiles = () => Object.values(useFiles.getState().of).some((l) => l.length > 0);
 /** Every file has arrived; one that failed has to be removed first, so nothing goes missing unnoticed. */
 export const filesReady = (files: DraftFile[]) => files.every((f) => f.file);
 export const attachmentUrl = (a: Attachment) => `/api/attachments/${encodeURIComponent(a.id)}`;

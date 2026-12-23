@@ -17,7 +17,7 @@ export function AgentsPage() {
         <Switch checked={follow} onChange={(v) => setPref('followNewAgents', v)} label="Follow new agents"
           help="Open the live view of an agent as soon as it starts." />
         <Switch checked={reasoning} onChange={(v) => setPref('reasoningOpen', v)} label="Show reasoning unfolded"
-          help="Show what a model thought before answering in full, not folded to one line." />
+          help="Off: what a model thought before answering is one line; a click on it shows the rest." />
         <Switch checked={enter} onChange={(v) => setPref('enterSends', v)} label="Enter sends"
           help={<>Off: Enter starts a new line and the arrow button sends. Ctrl+Enter always sends. {byDevice ? `Not set: ${touchOnly() ? 'off on a touch screen like this one' : 'on with a keyboard like this one'}.` : <Link onClick={() => setPref('enterSends', null)}>Decide by device</Link>}</>} />
         <p className="m-0 text-[12px] leading-snug text-muted">These apply at once. Your phone and your other browsers keep their own choice.</p>

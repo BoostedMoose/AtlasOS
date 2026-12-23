@@ -52,6 +52,7 @@ export const SERVICE_ACTIONS: Readonly<Record<string, ServiceRule>> = {
   'sheet.get': { needs: 'read' },
   'sheet.list': { needs: 'read' },
   'todo.list': { needs: 'read', scope: 'project' },
+  'usage.get': { needs: 'read', scope: 'free' },
 
   'web.read': { needs: 'read', scope: 'free' },
   'web.search': { needs: 'read', scope: 'free' },

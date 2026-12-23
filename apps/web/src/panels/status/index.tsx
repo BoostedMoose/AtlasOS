@@ -1,9 +1,11 @@
-// Gauges: subscription limits with the age of each value, the local model, machines and their drives.
+// Usage: subscription limits with the age of each value, tokens, the local model, machines and their drives.
 import { useMemo } from 'react';
 import type { LimitGauge, MachineStats, Thing } from '@atlas/protocol';
 import { definePanel } from '../../panels.ts';
 import { useAtlas } from '../../state.ts';
 import { attr, bareMachine, cx, Dot, Empty, fmtAgo, fmtGb, fmtIn, Gauge, go, Panel, statsFor, toneOf, useNow, useSlot } from '../../ui/index.tsx';
+import { Tokens } from './Tokens.tsx';
+import './status.css';
 
 const PROVIDER: Record<string, string> = { claude: 'Claude', codex: 'Codex', local: 'Local', gemini: 'Gemini' };
 const WINDOW: Record<string, string> = { '5h': '5-hour', week: 'weekly', weekly: 'weekly', day: 'daily' };
@@ -97,8 +99,14 @@ function Gauges({ drives }: { drives: boolean }) {
 
   return (
     <div className="pb">
+      <section className="usec" aria-label="Subscriptions">
+      <span className="cap">Subscriptions</span>
       {sorted.map((l) => <Limit key={`${l.provider}:${l.window}`} l={l} now={now} />)}
       {!sorted.length && <Empty>No limit values yet. Claude's arrive while a session runs; Codex's when its login answers.</Empty>}
+      </section>
+      <Tokens full={drives} />
+      <section className="usec" aria-label="Computers">
+      <span className="cap">{machines.length > 1 ? 'Computers' : 'This computer'}</span>
       {models.map((m) => <LocalModel key={m.id} model={m} stats={statsFor(stats, m.parent) ?? Object.values(stats).find((s) => s.gpu)} things={thingsMap} sessions={localAgents} note={localNote} />)}
       {machines.map((m) => {
         const s = statsFor(stats, m.id);
@@ -115,19 +123,20 @@ function Gauges({ drives }: { drives: boolean }) {
       {orphanStats.map((s) => (
         <div key={s.machine} className="mrow"><span className="n"><Dot />{bareMachine(s.machine)}</span><span className="v">{machineLine(s)}</span></div>
       ))}
+      </section>
     </div>
   );
 }
 
 function Status() {
   const slot = useSlot();
-  if (slot === 'rail') return <Panel title="Limits & machines" right="live"><Gauges drives={false} /></Panel>;
+  if (slot === 'rail') return <Panel title="Usage & machines" right="live"><Gauges drives={false} /></Panel>;
   return <Gauges drives />;
 }
 
 export default definePanel({
   id: 'status',
-  title: 'Limits',
+  title: 'Usage',
   slot: 'dock',
   order: 35,
   icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-6',

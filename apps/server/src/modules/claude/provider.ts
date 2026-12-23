@@ -17,6 +17,8 @@ import { toolFiles, toolKind, toolRequest } from './tools.ts';
 import type { Limits } from './limits.ts';
 import { claudeContent, claudeRefuses } from '../attachments/image.ts';
 import { LiveBlocks } from './stream.ts';
+import { since } from '../usage/ledger.ts';
+import type { Count } from '../usage/ledger.ts';
 
 /** a finished turn keeps the process for follow-ups this long; after that a follow-up resumes the session */
 const IDLE_MS = 15 * 60 * 1000;
@@ -156,6 +158,8 @@ export interface ProviderDeps {
   own: Set<string>;
   /** where pictures tools return are kept (may be missing) */
   attachments?: () => Attachments | undefined;
+  /** tokens a run has used since the last report */
+  used?: (model: string, count: Count) => void;
   /** a subagent in the background, by the item that started it, has ended or goes on; its call returned long before */
   subagent?: (session: string, item: string, state: 'running' | 'done' | 'failed') => void;
 }
@@ -264,13 +268,18 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     }
 
     function usageOf(m: { modelUsage?: Record<string, ModelUsage>; total_cost_usd?: number; num_turns?: number }) {
-      let inputTokens = 0, outputTokens = 0;
+      let inputTokens = 0, cachedTokens = 0, outputTokens = 0;
       for (const u of Object.values(m.modelUsage ?? {})) {
         inputTokens += (u.inputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0);
+        cachedTokens += u.cacheReadInputTokens ?? 0;
         outputTokens += u.outputTokens ?? 0;
       }
       turns += m.num_turns ?? 0;
-      return { inputTokens, outputTokens, costUsd: m.total_cost_usd ?? 0, turns: startTurns + turns };
+      // the totals run on through the session, also when it is resumed; a turn that broke off may report nothing at all
+      const old = run.session.usage ?? {};
+      if (!inputTokens && !outputTokens) ({ inputTokens = 0, cachedTokens = 0, outputTokens = 0 } = old);
+      else deps.used?.(run.session.model ?? run.model ?? '', since({ read: inputTokens, cached: cachedTokens, written: outputTokens }, { read: old.inputTokens, cached: old.cachedTokens, written: old.outputTokens }));
+      return { inputTokens, cachedTokens, outputTokens, costUsd: m.total_cost_usd ?? 0, turns: startTurns + turns };
     }
 
     function toolItem(b: Record<string, unknown>, parentItem?: string) {

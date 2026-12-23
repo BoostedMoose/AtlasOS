@@ -9,7 +9,7 @@ export interface Group { id: string; title: string; hint: string; areas: string[
 
 /** by the part of the action's name before the dot; what no group names falls into the last one */
 export const GROUPS: Group[] = [
-  { id: 'agents', title: 'Agents and chats', hint: 'Start, instruct and stop agents, ask other models', areas: ['agent', 'chat', 'claude', 'codex', 'mandate', 'limits', 'hooks', 'attention'] },
+  { id: 'agents', title: 'Agents and chats', hint: 'Start, instruct and stop agents, ask other models', areas: ['agent', 'chat', 'claude', 'codex', 'mandate', 'limits', 'usage', 'hooks', 'attention'] },
   { id: 'apps', title: 'Apps and this computer', hint: 'Start and stop apps, the local model, CPU and GPU', areas: ['app', 'machine', 'model'] },
   { id: 'projects', title: 'Projects and files', hint: 'Read and search files, write briefings and sheets', areas: ['project', 'file', 'briefing', 'sheet', 'task', 'documents', 'harness'] },
   { id: 'web', title: 'Web and knowledge', hint: 'Search the internet and the offline encyclopedia', areas: ['web', 'knowledge'] },
