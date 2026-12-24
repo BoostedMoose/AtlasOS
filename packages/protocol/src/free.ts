@@ -30,6 +30,12 @@ export const FREE_ACTIONS: readonly FreeAction[] = [
   { id: 'unknown', label: 'Run commands AtlasOS cannot judge', help: 'Unknown programs and commands put together at run time.', level: 'ask' },
 ];
 
+/** What no general rule opens: the owner allows it from a question, for the rest of that one run. */
+export const RUN_ACTIONS: readonly FreeAction[] = [
+  { id: 'readOutside', label: 'Read outside the project', help: 'Other projects and folders AtlasOS has no place for. Keys and places that are “on request” stay closed.', level: 'ask' },
+  { id: 'writeOutside', label: 'Write outside the project', help: 'The harness, settings, keys and the code that checks the rules stay yours.', level: 'ask' },
+];
+
 /** A rule for single commands. ask and never hold for everything that begins with `match`; allow for exactly this
  *  command, or for all that begins with it when it ends with *. */
 export interface FreeCommand { match: string; do: FreeLevel }

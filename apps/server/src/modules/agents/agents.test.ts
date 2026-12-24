@@ -369,7 +369,10 @@ test('a free hand from a question: this step goes on, one more kind can be allow
     const tag = await answering(w, run.permit(bash('git tag v1')), 'allow');
     assert.ok(tag.options.includes('free:tag'));
     const outside = await answering(w, run.permit(editOf(join(stray, 'a.ts'))), 'deny');
-    assert.deepEqual(outside.options, ['allow', 'deny'], 'outside the project nothing can be allowed for longer');
+    assert.deepEqual(outside.options, ['allow', 'free:writeOutside', 'deny'], 'outside the project the owner can allow it for the rest of the run');
+    const again = await answering(w, run.permit(editOf(join(stray, 'a.ts'))), 'free:writeOutside');
+    assert.equal(again.allow, true);
+    assert.equal((await run.permit(editOf(join(stray, 'b.ts')))).allow, true, 'allowed for the rest of this run');
 
     // a follow-up keeps it
     await w.runtime.stop(session);

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import type { AgentAnswer, AgentAsk, Attachment, Author, DispatchRequest, Item, Json, Mandate, RunExtras, Session, Thing } from '@atlas/protocol';
-import { agentAskOf, askData, FREE_ACTIONS, isFree, levelOf, rankAttention } from '@atlas/protocol';
+import { agentAskOf, askData, FREE_ACTIONS, isFree, levelOf, rankAttention, RUN_ACTIONS } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError, WEB_WHY } from '../../kernel/actions.ts';
@@ -445,7 +445,7 @@ function create(ctx: ModuleContext) {
       if (!offer.ok) throw new ActionError(offer.reason ?? 'An Autonomous Loop is not possible here.');
       if (offer.copy) throw new ActionError('In AtlasOS itself an Autonomous Loop works in a copy, and a run cannot move there. Start the task again as an Autonomous Loop, or let it work in the folder (Settings → Rules).');
     }
-    const label = action ? FREE_ACTIONS.find((a) => a.id === action)?.label : undefined;
+    const label = action ? [...FREE_ACTIONS, ...RUN_ACTIONS].find((a) => a.id === action)?.label : undefined;
     if (!on) delete s.free;
     else s.free = { since: s.free?.since ?? Date.now(), rules: { ...s.free?.rules, ...(action ? { [action]: 'allow' as const } : {}) } };
     const r = running.get(s.id);
@@ -474,7 +474,7 @@ function create(ctx: ModuleContext) {
     const forSession = scopes.length > 0;
     if (forSession && scopes.every((x) => r.allowed.has(x))) return { allow: true };
     // a run without a free hand can be given one from any of its questions; one that has it can be allowed one more kind of action
-    const kind = s.free && verdict.action ? FREE_ACTIONS.find((a) => a.id === verdict.action) : undefined;
+    const kind = s.free && verdict.action ? [...FREE_ACTIONS, ...RUN_ACTIONS].find((a) => a.id === verdict.action) : undefined;
     const offer = !s.free && !policy?.mandateOf(s.id) ? freeOffer(s) : undefined;
     // only where it answers this very question: beside "edit outside the project" it would promise too much
     const freeable = !!offer?.ok && !offer.copy

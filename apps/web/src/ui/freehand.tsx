@@ -1,6 +1,6 @@
 // Autonomous Loop ("free" in the code) for one agent run: what it covers, and giving or taking it back. The rules are under Settings → Rules.
 import { useEffect, useState } from 'react';
-import { FREE_ACTIONS, type Session } from '@atlas/protocol';
+import { FREE_ACTIONS, RUN_ACTIONS, type Session } from '@atlas/protocol';
 import { act, useAtlas } from '../state.ts';
 import { Btn, message } from './index.tsx';
 
@@ -54,7 +54,7 @@ export function FreeHandRow({ s }: { s: Session }) {
     setFailed(null);
     try { await act('agent.free', { session: s.id, on }); setOpen(false); } catch (e) { setFailed(message(e)); } finally { setBusy(false); }
   };
-  const more = Object.entries(s.free?.rules ?? {}).filter(([, v]) => v === 'allow').map(([id]) => FREE_ACTIONS.find((a) => a.id === id)?.label ?? id);
+  const more = Object.entries(s.free?.rules ?? {}).filter(([, v]) => v === 'allow').map(([id]) => [...FREE_ACTIONS, ...RUN_ACTIONS].find((a) => a.id === id)?.label ?? id);
   return (
     <div className="freerow">
       <div className="fr">

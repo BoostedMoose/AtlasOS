@@ -63,7 +63,7 @@ test('by default: what is hard to take back is asked, with the kind of action to
     assert.equal(no.decision, 'deny', c);
     assert.match(no.reason, /excluded/);
   }
-  assert.equal(judge({ kind: 'read', files: [join(other, 'a')] }).action, 'readOther');
+  assert.equal(judge({ kind: 'read', files: [join(other, 'a')] }).action, 'readOutside');
   assert.equal(judge({ kind: 'other', name: 'mcp__x__y' }).action, 'tools');
   assert.equal(sh('frobnicate --all').decision, 'ask');
   assert.equal(sh('frobnicate --all').action, undefined, 'nobody can say yes once for everything that is unknown');
@@ -105,6 +105,52 @@ test('allowing everything still leaves the owner what lies beyond the project', 
   assert.equal(sh('git push --force', { push: 'allow' }).action, 'discard', 'a force push is more than a push');
   assert.equal(sh('git push origin :main', { push: 'allow' }).decision, 'ask');
   assert.equal(sh('git push --force', { push: 'allow', discard: 'allow' }).decision, 'allow');
+});
+
+test('reading and writing outside the project: asked with a leave for the rest of the run, which no setting gives', () => {
+  const outside = join(base, 'elsewhere');
+  const run = (tool: Partial<ToolRequest> & { kind: ToolRequest['kind'] }, mine: Record<string, FreeLevel> = {}, rules: Record<string, FreeLevel> = {}) => {
+    const policy: PolicyFile = { ...DEFAULT_POLICY, freeHand: { ...DEFAULT_POLICY.freeHand, rules } };
+    return evaluate(env(policy), {
+      session, cwd: proj, projectRoot: proj, task: 'x', free: freeRulesFor(policy, undefined, mine),
+      tool: { name: tool.kind === 'shell' ? 'Bash' : tool.kind === 'read' ? 'Read' : 'Edit', input: {}, ...tool },
+    });
+  };
+  const reads: Parameters<typeof run>[0][] = [
+    { kind: 'read', files: [join(other, 'a.ts')] }, { kind: 'read', files: [join(outside, 'a.txt')] },
+    { kind: 'shell', command: `cat "${join(other, 'a.ts').replace(/\\/g, '/')}"` }, { kind: 'shell', command: `cat "${join(outside, 'a.txt').replace(/\\/g, '/')}"` },
+  ];
+  const writes: Parameters<typeof run>[0][] = [
+    { kind: 'edit', files: [join(other, 'a.ts')] }, { kind: 'edit', files: [join(outside, 'a.txt')] },
+    { kind: 'shell', command: `echo x > "${join(other, 'a.txt').replace(/\\/g, '/')}"` },
+  ];
+  for (const t of reads) {
+    const d = run(t);
+    assert.equal(d.decision, 'ask', JSON.stringify(t));
+    assert.equal(d.action, 'readOutside', d.reason);
+    assert.equal(run(t, { readOutside: 'allow' }).decision, 'allow', JSON.stringify(t));
+    assert.equal(run(t, { writeOutside: 'allow' }).decision, 'ask');
+  }
+  for (const t of writes) {
+    const d = run(t);
+    assert.equal(d.decision, 'ask', JSON.stringify(t));
+    assert.equal(d.action, 'writeOutside', d.reason);
+    assert.equal(run(t, { writeOutside: 'allow' }).decision, 'allow', JSON.stringify(t));
+    assert.equal(run(t, { readOutside: 'allow' }).decision, 'ask');
+    // the settings cannot give it, however much they allow
+    assert.equal(run(t, {}, { ...all, writeOutside: 'allow' }).decision, 'ask');
+  }
+  // the setting for other projects still counts on its own, and does not reach beyond the registered places
+  assert.equal(run(reads[0], {}, { readOther: 'allow' }).decision, 'allow');
+  assert.equal(run(reads[1], {}, { readOther: 'allow' }).decision, 'ask');
+  assert.equal(run(reads[0], {}, { readOther: 'never' }).decision, 'deny');
+  // what stays the owner's with both leaves: the harness, the code of the rules, places on request, and deleting
+  const both: Record<string, FreeLevel> = { readOutside: 'allow', writeOutside: 'allow' };
+  assert.equal(run({ kind: 'edit', files: [join(harness, 'policy.json')] }, both).decision, 'ask');
+  assert.equal(run({ kind: 'read', files: [join(taxes, 'a.pdf')] }, both).decision, 'deny');
+  assert.equal(run({ kind: 'edit', files: [join(taxes, 'a.pdf')] }, both).decision, 'deny');
+  assert.equal(run({ kind: 'shell', command: `rm "${join(other, 'a.ts').replace(/\\/g, '/')}"` }, both).decision, 'ask');
+  assert.equal(run({ kind: 'shell', command: 'rm -rf "$X"' }, both).decision, 'ask');
 });
 
 test('the code that checks the rules is changed only with the owner, whatever is allowed', () => {

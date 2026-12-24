@@ -3,7 +3,7 @@
 // mandate may lift an "ask". Parking (inside a mandate) is done by the caller.
 import { basename, join } from 'node:path';
 import type { FreeCommand, FreeLevel, FreeRules, Mandate, Session } from '@atlas/protocol';
-import { FREE_ACTIONS } from '@atlas/protocol';
+import { FREE_ACTIONS, RUN_ACTIONS } from '@atlas/protocol';
 import type { Zone } from '../../kernel/config.ts';
 import type { ToolRequest } from '../../kernel/services.ts';
 import { fold, isInside, norm, realLoose, realRoot, within } from './paths.ts';
@@ -168,6 +168,8 @@ export function freeRulesFor(policy: PolicyFile, entry?: ProjectEntry, run?: Rec
   const d = policy.defaults;
   const anyway: Record<string, AskOrAllow> = { edit: d.editInProject, run: d.workCommands, network: d.network, readOther: d.readOtherProjects };
   for (const a of FREE_ACTIONS) rules[a.id] = run?.[a.id] ?? entry?.freeHand?.rules?.[a.id] ?? policy.freeHand.rules[a.id] ?? (anyway[a.id] === 'allow' ? 'allow' : a.level);
+  // only the run's own word opens these, whatever the settings say
+  for (const a of RUN_ACTIONS) rules[a.id] = run?.[a.id] === 'allow' ? 'allow' : a.level;
   // the first of two rules for the same command counts: the project's
   const commands = [...(entry?.freeHand?.commands ?? [])];
   const same = (s: string) => s.replace(/\s*\*$/, '').trim().toLowerCase();
@@ -344,12 +346,12 @@ export function evaluate(env: Env, input: DecideInput): Decision {
     const src = zoneSourceOf(p, env.zones);
     // a place the owner registered keeps its own rule, wherever it lies
     if (!src && (inScratch(p) || ownStore.some((x) => within(x, p)) || env.readable?.some((x) => within(x, p)))) return { d: 'allow', why: '' };
-    if (!src) return { d: 'ask', why: `reads ${p}, which lies outside every registered place`, scope: 'read-outside' };
+    if (!src) return { d: 'ask', why: `reads ${p}, which lies outside every registered place`, action: 'readOutside', scope: 'read-outside' };
     if (src.zone === 'request') {
       return namedInTask(task, src) ? { d: 'allow', why: '' } : { d: 'deny', why: `${src.name} is "on request" and the owner did not name it in this task` };
     }
     if (src.zone === 'read') return { d: 'allow', why: '' };
-    return P.defaults.readOtherProjects === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'ask', why: `reads ${p}, outside its own project`, action: 'readOther', scope: 'read-outside' };
+    return P.defaults.readOtherProjects === 'allow' && !free ? { d: 'allow', why: '' } : { d: 'ask', why: `reads ${p}, outside its own project`, action: free && free.rules.readOther === 'ask' ? 'readOutside' : 'readOther', scope: 'read-outside' };
   };
 
   const writeStep = (raw: string): Step => {
@@ -369,7 +371,7 @@ export function evaluate(env: Env, input: DecideInput): Decision {
     const src = zoneSourceOf(p, env.zones);
     if (src?.zone === 'request' && !namedInTask(task, src)) return { d: 'deny', why: `${src.name} is "on request" and the owner did not name it in this task` };
     if (!src && inScratch(p)) return { d: 'allow', why: '' };
-    return { d: 'ask', why: `writes ${p}, outside its project` };
+    return { d: 'ask', why: `writes ${p}, outside its project`, action: 'writeOutside' };
   };
 
   const steps: Step[] = [];
@@ -459,7 +461,7 @@ function withFreeHand(steps: Step[], rules: Record<string, FreeLevel>): Decision
   const first = open.find((s) => !s.action || !rules[s.action]) ?? open[0];
   return {
     decision: 'ask', liftable: false, session: false,
-    reason: `${cap(first.why)}. ${only ? `The Autonomous Loop leaves this to you (${FREE_ACTIONS.find((a) => a.id === only)?.label ?? only}).` : first.action === 'listed-ask' ? 'You want to be asked for it.' : 'No Autonomous Loop covers this.'}`,
+    reason: `${cap(first.why)}. ${only ? `The Autonomous Loop leaves this to you (${[...FREE_ACTIONS, ...RUN_ACTIONS].find((a) => a.id === only)?.label ?? only}).` : first.action === 'listed-ask' ? 'You want to be asked for it.' : 'No Autonomous Loop covers this.'}`,
     // what nobody can judge beforehand is asked each time
     ...(only && only !== 'unknown' ? { action: only } : {}),
   };
