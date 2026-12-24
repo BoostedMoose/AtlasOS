@@ -9,6 +9,7 @@
 // The worst command decides. When in doubt the classifier says "ask"; it never guesses "read".
 // It also collects the paths read and written where it can work them out, so the policy can check zones.
 // This is a static reading of text: it cannot see what a program does once it runs.
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import type { FreeCommand } from '@atlas/protocol';
 import { fold, isInside, resolveFrom } from './paths.ts';
@@ -240,6 +241,13 @@ class Vars {
       if (sets.length && sets.every((w) => w.sets) && !seg.some((t) => t.k !== 'w')) {
         for (const w of sets) {
           const v = w.v.slice(w.sets!.length + 1);
+          // S=$(mktemp -d): its name is made at run time, but it lies in the temporary folder
+          if (w.dyn && w.whole && v === DYN && this.set.get(w.sets!) === 1 && w.subs.length === 1 && /^\s*mktemp(\s+-d)?\s*$/.test(w.subs[0])) {
+            this.now.set(w.sets!, `${process.env.TMPDIR || '/tmp'}/${DYN}`);
+            this.inList.push(w.sets!);
+            if (this.before === '&&') this.maybe.push(w.sets!);
+            continue;
+          }
           if (w.dyn || !w.whole || this.set.get(w.sets!) !== 1 || !this.plain(v)) continue;
           this.now.set(w.sets!, v);
           this.inList.push(w.sets!);
@@ -369,7 +377,8 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
   const variable = (w: Word, name: string, quoted: boolean) => {
     const n = name.toLowerCase();
     const known = vars?.get(name, quoted);
-    if (known !== undefined) w.v += known;
+    // a value with a part made at run time (mktemp) holds only while nothing moved the temporary folder
+    if (known !== undefined && !(known.includes(DYN) && x.noTemp)) { w.v += known; if (known.includes(DYN)) w.dyn = true; }
     else if (vars?.isSet(name)) { w.v += DYN; w.dyn = true; }
     else if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
@@ -1394,7 +1403,9 @@ function remove(run: Run, a: Args, line: string, name: string) {
   }
   run.acc.raise('owner', `${line} deletes files`, false, 'delete');
   // with the owner's leave to delete, these are still theirs: a path nobody can see beforehand, and the project as a whole
-  if (!ok || targets.some((w) => w.dyn)) run.acc.raise('ask', `${line} deletes a path only known at run time`, true, 'fixed');
+  // a name made at run time below the temporary folder is still one of the run's own files there
+  const ownTemp = (w: Word) => { const p = run.o.noTemp ? null : resolvePath(run, w); return !!p && isInside(tmpdir(), p) && !(run.o.root && isInside(run.o.root, p)); };
+  if (!ok || targets.some((w) => w.dyn && !ownTemp(w))) run.acc.raise('ask', `${line} deletes a path only known at run time`, true, 'fixed');
   const root = run.o.root;
   if (root && targets.some((w) => { const p = resolvePath(run, w); return !!p && isInside(p, root); })) run.acc.raise('ask', `${line} deletes everything in the project folder`, false, 'fixed');
 }
@@ -2301,7 +2312,8 @@ function cmdlet(run: Run, name: string, a: Args, line: string) {
   const pathWords = [a.value('-path', '-literalpath', '-filepath', '-destination'), ...a.pos].filter((w): w is Word => !!w);
   const registry = a.all.some((w) => /^(hklm|hkcu|hkcr|hku|hkcc|registry)::?/i.test(w.v));
   if (registry && verb !== 'get' && verb !== 'test') { run.acc.raise('owner', `${line} changes the Windows registry`, false, 'fixed'); return; }
-  if (noun && NET_NOUN.test(noun)) {
+  // Get-NetTCPConnection lists this computer's own connections
+  if (noun && NET_NOUN.test(noun) && !(verb === 'get' && /^nettcp\w*$/.test(noun) && !a.all.some((w) => /^-(cimsession|computername)/i.test(w.v)))) {
     run.acc.network = true;
     run.acc.raise('ask', `${line} contacts the network (a host name or address can carry data out)`, false, 'send');
     return;
@@ -2503,10 +2515,32 @@ const HANDLERS: Record<string, (c: Call) => void> = {
   'get-childitem': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...args(c.rest, ['-filter', '-include', '-exclude', '-depth', '-attributes']).pos].filter((w): w is Word => !!w), c.line),
   'get-content': (c) => readArgs(c.run, [c.a.value('-path', '-literalpath'), ...args(c.rest, ['-totalcount', '-head', '-first', '-tail', '-last', '-readcount', '-encoding', '-delimiter', '-filter', '-include', '-exclude', '-stream']).pos].filter((w): w is Word => !!w), c.line),
   echo: () => {}, 'write-output': () => {}, 'write-host': () => {}, printf: () => {},
+  // turns the spelling of a path into another; it opens nothing
+  cygpath: () => {},
+  // a test only says whether something is there: what it names at run time is not read
+  test: (c) => { addPaths(c.run, c.a.pos.filter((w) => !w.dyn), 'reads'); },
+  // a new file or folder with a name of its own, in the temporary folder unless the line names another place
+  mktemp: (c) => {
+    const named = c.rest.filter((w) => !/^(-d|-q|-u|--directory|--quiet|--dry-run)$/.test(w.v));
+    if (named.length ? !addPaths(c.run, named.filter((w) => !/^-/.test(w.v)), 'writes') : !!c.run.o.noTemp) c.run.acc.raise('ask', `${c.line} creates a file at a path only known at run time`, true);
+    else if (!named.length) c.run.acc.writes.add(tmpdir());
+    c.run.acc.raise('work', `${c.line} creates a temporary file or folder`, false, 'edit');
+  },
+  // showing the settings of the network changes nothing; stored keys in clear text stay the owner's
+  netsh: (c) => {
+    const w = c.a.all.map((x) => x.v.toLowerCase());
+    if (!c.a.all.some((x) => x.dyn) && w.some((x) => x === 'show' || x === 'dump') && !w.some((x) => /^(add|set|delete|reset|import|export|exec|install|start|stop|-[a-z]|key=.*)$/.test(x))) return;
+    c.run.acc.raise('owner', `${c.line} changes the system (netsh)`, false, 'fixed');
+  },
   export: (c) => { for (const w of c.rest) programVar(c.run, w, c.words); }, set: (c) => { for (const w of c.rest) if (w.v.includes('=')) programVar(c.run, w, c.words); },
 };
 HANDLERS.gci = HANDLERS.ls = HANDLERS.dir = (c) => readArgs(c.run, c.a.pos.filter((w) => !(c.name === 'dir' && WIN_SWITCH.dir.test(w.v))), c.line);
 HANDLERS.gc = HANDLERS.cat = HANDLERS.type = (c) => readArgs(c.run, c.a.pos, c.line);
+HANDLERS['['] = HANDLERS['[['] = HANDLERS.test;
+// in PowerShell these take the names of properties and blocks of code, not files: Select-Object Id, @{ n = 'GB'; e = { … } }
+for (const n of ['select-object', 'select', 'where-object', 'where', '?', 'sort-object', 'group-object', 'measure-object', 'measure', 'format-table', 'ft', 'format-list', 'fl', 'format-wide', 'out-string']) {
+  HANDLERS[n] = (c) => { if (c.run.flavor !== 'powershell') readArgs(c.run, WIN_SWITCH[c.name] ? c.a.pos.filter((w) => !WIN_SWITCH[c.name].test(w.v)) : c.a.pos, c.line); };
+}
 
 // ───────────────────────── entry ─────────────────────────
 

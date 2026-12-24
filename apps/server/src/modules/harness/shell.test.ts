@@ -226,7 +226,7 @@ test('network cmdlets and tools are not read-only and offline (DNS can carry dat
     ['Test-Connection example.com', 'powershell'],
     ['Test-NetConnection example.com -Port 443', 'powershell'],
     ['tnc example.com', 'powershell'],
-    ['Get-NetTCPConnection', 'powershell'],
+    ['Get-NetTCPConnection -CimSession host', 'powershell'],
     ['Test-WSMan host', 'powershell'],
     ['nslookup example.com', 'auto'],
     ['ping example.com', 'auto'],
@@ -624,6 +624,55 @@ test('the temporary folder is known by its variable, where the environment sets 
     assert.deepEqual(classify('TEMP=$(pwd); rm -rf "$TEMP/src"', opts('posix')).writes, []);
     assert.deepEqual(classify('$env:TEMP = (Get-Location).Path; Remove-Item -Recurse "$env:TEMP\\src"', opts('powershell')).writes, []);
     assert.deepEqual(classify('Set-Item env:TEMP C:\\; Remove-Item -Recurse "$env:TEMP\\src"', opts('powershell')).writes, []);
+  } finally {
+    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
+
+test('ordinary helpers of a run are not asked for: tests, cygpath, names of properties, showing network settings', () => {
+  const cases: [string, Flavor][] = [
+    ['W=$(cygpath -m "$PWD"); echo $W', 'posix'],
+    ['P=$(netstat -ano | grep 5199); [ -n "$P" ] && echo yes', 'posix'],
+    ['n=$(ls | wc -l); [ $n -eq 0 ] && echo empty', 'posix'],
+    ['D=$(ls -d a b | head -1); test ! -e $D', 'posix'],
+    ["Get-Process node | Select-Object Id, @{n='GB';e={[math]::Round($_.WorkingSet64/1GB,1)}}, StartTime | Format-List", 'powershell'],
+    ['netsh advfirewall firewall show rule name=all dir=in verbose', 'powershell'],
+    ['Get-NetTCPConnection -State Listen -LocalPort 4780 | Select-Object -First 1', 'powershell'],
+  ];
+  for (const [cmd, flavor] of cases) assert.equal(classify(cmd, opts(flavor)).level, 'read', cmd);
+  // what they could hide stays as it was
+  assert.equal(classify('Get-Process | Where-Object { Remove-Item C:\\x -Recurse }', opts('powershell')).level, 'owner');
+  assert.equal(classify('netsh wlan show profile name=x key=clear', opts('powershell')).level, 'owner');
+  assert.equal(classify('netsh advfirewall set allprofiles state off', opts('powershell')).level, 'owner');
+  assert.equal(classify('[ -n "$(rm -rf src)" ]', opts('posix')).level, 'owner');
+  assert.equal(classify('cat $(ls | head -1)', opts('posix')).level, 'ask');
+});
+
+test('mktemp: what it makes lies in the temporary folder, and only there is a name made at run time deleted without the owner', () => {
+  const before = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  const tmp = join(home, 'tmp');
+  process.env.TEMP = tmp;
+  process.env.TMP = tmp;
+  process.env.TMPDIR = tmp;
+  const fixed = (cmd: string) => classify(cmd, opts('posix')).needs.some((n) => n.action === 'fixed' || n.action === undefined && n.level !== 'work');
+  try {
+    for (const cmd of ['L=$(mktemp -d); echo hi > "$L/a.log"; cat "$L/a.log"; rm -rf "$L"', 'T=$(mktemp); echo x > $T; rm $T', `rm -rf "$TMPDIR/shots/$name"`]) {
+      const v = classify(cmd, opts('posix'));
+      assert.equal(fixed(cmd), false, cmd);
+      assert.ok(v.writes.length > 0 && v.writes.every((w) => w.startsWith(tmp)), cmd);
+    }
+    assert.equal(classify('mktemp -d', opts('posix')).level, 'work');
+    for (const cmd of [
+      'L=$(mktemp -d); L=/x/Documents; rm -rf "$L"',
+      'L=$(mktemp -d) || L=/x; rm -rf "$L"',
+      'L=$(mktemp -d -p /x/Documents); rm -rf "$L"',
+      'L=$(mktemp -d); rm -rf "$L/../../Documents"',
+      'TMPDIR=/x/Documents; L=$(mktemp -d); rm -rf "$L"',
+      'export TMPDIR=/x; L=$(mktemp -d); rm -rf "$L"',
+      'L=$(mktemp -d; echo /x); rm -rf "$L"',
+      'rm -rf "$X"',
+      'rm -rf src/$X',
+    ]) assert.equal(fixed(cmd), true, cmd);
   } finally {
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
