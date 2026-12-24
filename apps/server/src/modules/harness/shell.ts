@@ -325,6 +325,12 @@ function closeOf(src: string, i: number, flavor: 'posix' | 'powershell'): number
 }
 
 const VAR_HOME = new Set(['home', 'userprofile']);
+/** The folder for temporary files, where the server's own environment names it: agents are started with the same one.
+ *  A variable the environment does not set stays unknown ($TMPDIR/x would be /x). */
+const VAR_TEMP = new Set(['TEMP', 'TMP', 'TMPDIR']);
+const tempOf = (name: string): string | undefined => (VAR_TEMP.has(name) && process.env[name]) || undefined;
+/** a PowerShell line that sets one of them itself, in a way that is not followed */
+const SETS_TEMP = /env:[\\/]?(temp|tmp|tmpdir)\b\s*[-+]?=(?!=)|(?<!\$)env:[\\/]?(temp|tmp|tmpdir)\b|SetEnvironmentVariable/i;
 
 function lexPosix(src: string, x: LexCtx): Tok[] {
   const toks: Tok[] = [];
@@ -346,6 +352,7 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     else if (vars?.isSet(name)) { w.v += DYN; w.dyn = true; }
     else if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
+    else if (tempOf(name)) w.v += tempOf(name);
     else { if (!w.v && !quoted) w.unset = true; w.v += DYN; w.dyn = true; }
   };
 
@@ -536,6 +543,7 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
     const n = m[0].toLowerCase().replace(/^env:/, '');
     if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
+    else if (/^env:/i.test(m[0]) && tempOf(n.toUpperCase()) && !SETS_TEMP.test(src)) w.v += tempOf(n.toUpperCase());
     else if (n === 'null' || n === 'true' || n === 'false') w.v += `$${n}`;
     else { if (!w.v && /^env:/i.test(m[0])) w.env = m[0].slice(4); w.v += DYN; w.dyn = true; }
     i += 1 + m[0].length;
@@ -1189,7 +1197,8 @@ function plainCommand(run: Run, input: Word[], heredocs: string[], callOp: boole
   // reserved words, and leading assignments: FOO=1 cmd
   const reserved = run.flavor === 'posix' ? RESERVED_POSIX : RESERVED_PS;
   for (;;) {
-    if (words.length && !words[0].quoted && (reserved.has(words[0].v.toLowerCase()) || (run.flavor === 'posix' && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v)))) { programVar(run, words[0], input); words = words.slice(1); }
+    // FOO="a b" cmd is an assignment too; "FOO=1" cmd, quoted from its first letter, is the name of a program
+    if (words.length && ((!words[0].quoted && reserved.has(words[0].v.toLowerCase())) || (run.flavor === 'posix' && (words[0].quoted ? !!words[0].sets : /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].v))))) { programVar(run, words[0], input); words = words.slice(1); }
     else break;
   }
   if (!words.length) return;

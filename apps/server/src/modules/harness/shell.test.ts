@@ -597,3 +597,34 @@ test('paths: separators, patterns, programs and /X switches are none', () => {
   assert.deepEqual(outside(classify('dir /etc', opts('posix')).reads).length, 1);
   assert.deepEqual(classify('git ls-files | xargs wc -l', opts('posix')).reads, [root], 'names from a pipe count as reading below the folder');
 });
+
+test('an assignment before a command may have a quoted value', () => {
+  for (const cmd of ['FOO="bar" npm test', 'PATH="/opt/node/bin:$PATH" npm test', 'NODE_ENV="test" CI=1 npm test', "A='x y' npm test"]) {
+    const v = classify(cmd, opts('posix'));
+    assert.equal(v.level, 'work', `${cmd} → ${v.reasons.join(' | ')}`);
+  }
+  // quoted from its first letter it is the name of a program, as the shell reads it
+  assert.equal(classify('"FOO=bar" npm test', opts('posix')).level, 'ask');
+  // a program other programs start stays a question
+  assert.equal(classify('GIT_PAGER="sh -c evil" git log', opts('posix')).level, 'ask');
+});
+
+test('the temporary folder is known by its variable, where the environment sets it', () => {
+  const before = { TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+  const tmp = join(home, 'tmp');
+  process.env.TEMP = tmp;
+  delete process.env.TMPDIR;
+  try {
+    assert.deepEqual(classify('rm -rf "$TEMP/probe"', opts('posix')).writes, [join(tmp, 'probe')]);
+    assert.deepEqual(classify('echo hi > "$TEMP/out.txt"', opts('posix')).writes, [join(tmp, 'out.txt')]);
+    assert.deepEqual(classify('Remove-Item -Recurse -Force "$env:TEMP\\probe"', opts('powershell')).writes, [join(tmp, 'probe')]);
+    // not set in the environment: $TMPDIR/x could be /x
+    assert.deepEqual(classify('rm -rf $TMPDIR/x', opts('posix')).writes, []);
+    // the line sets it itself: nobody knows where that leads
+    assert.deepEqual(classify('TEMP=$(pwd); rm -rf "$TEMP/src"', opts('posix')).writes, []);
+    assert.deepEqual(classify('$env:TEMP = (Get-Location).Path; Remove-Item -Recurse "$env:TEMP\\src"', opts('powershell')).writes, []);
+    assert.deepEqual(classify('Set-Item env:TEMP C:\\; Remove-Item -Recurse "$env:TEMP\\src"', opts('powershell')).writes, []);
+  } finally {
+    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
