@@ -274,12 +274,40 @@
       },
       "additionalProperties": false
     },
+    "terminal": {
+      "type": "object",
+      "description": "The terminal in the web app, for the owner on signed-in devices only. It runs commands as the user AtlasOS runs as.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true, "description": "Off: no terminal can be opened, and open ones end." }
+      },
+      "additionalProperties": false
+    },
     "storage": {
       "type": "object",
       "description": "How long the steps and pictures of a run are kept, in days after it last did something. 0: for ever. The entry of the run and its task report stay.",
       "properties": {
         "observedDays": { "type": "integer", "minimum": 0, "maximum": 3650, "default": 30, "description": "Runs started outside AtlasOS (VS Code, terminal)." },
         "ownDays": { "type": "integer", "minimum": 0, "maximum": 3650, "default": 90, "description": "Runs started by AtlasOS, the conversation with Atlas, and settled questions." }
+      },
+      "additionalProperties": false
+    },
+    "agents": {
+      "type": "object",
+      "description": "Runs started by AtlasOS.",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "description": "A run without a mandate pauses and asks you when it reaches one of these, counted from your last message to it. 0: no limit. A single run can be given others when it is started.",
+          "properties": {
+            "steps": { "type": "number", "minimum": 0, "default": 1000, "description": "Tool calls, those of its subagents too." },
+            "minutes": { "type": "number", "minimum": 0, "default": 240, "description": "Working time; waiting for you does not count." },
+            "costUsd": { "type": "number", "minimum": 0, "default": 50, "description": "Claude: what the run would cost at API prices, in US dollars. A subscription is not charged for it." },
+            "tokens": { "type": "number", "minimum": 0, "default": 100000000, "description": "Codex and the local model, which name no cost: tokens read and written." }
+          },
+          "additionalProperties": false
+        },
+        "continueAfterReset": { "type": "boolean", "default": false, "description": "A run stopped by the subscription limit goes on by itself once the limit has reset." },
+        "withoutHooks": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Projects (ids like project:name) whose Claude Code runs start without hooks and without the MCP servers of the project's .mcp.json." }
       },
       "additionalProperties": false
     },

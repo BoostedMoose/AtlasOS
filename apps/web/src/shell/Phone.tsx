@@ -243,8 +243,8 @@ export function Phone() {
   useEffect(() => { if (!place) setStop({ key: null, snap: 'closed' }); }, [place]);
   const rests: Snap = !key ? 'closed' : stop.key === place ? stop.snap : first;
   const snap: Snap = typing && rests === 'half' ? 'full' : rests;
-  // a run has a text field of its own: a second one invites writing into the wrong one
-  const own = (key === 'chats' && !!talk && talk.kind !== 'core') || (isThing && thing?.kind === 'agent' && (snap === 'half' || snap === 'full'));
+  // a run and the terminal have a text field of their own: a second one invites writing into the wrong one
+  const own = key === 'terminal' || (key === 'chats' && !!talk && talk.kind !== 'core') || (isThing && thing?.kind === 'agent' && (snap === 'half' || snap === 'full'));
 
   const close = useCallback(() => {
     if (extra) setExtra(null);

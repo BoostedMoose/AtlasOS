@@ -18,6 +18,9 @@ export interface Note {
   tag?: string;
   /** seconds the push service keeps it for a device that is offline */
   ttl?: number;
+  /** An approval (its id is the tag) that can be answered from the message itself, where the device shows buttons.
+   *  allow: Allow and Deny. deny: only Deny, because the message does not show everything that would be allowed. */
+  answer?: 'allow' | 'deny';
 }
 
 const HOUR = 3600;
@@ -32,9 +35,16 @@ export const urlFor = (item?: string) => `/?attention=${item ? encodeURIComponen
 /** One item as a message: what it is, about what, and the first line of its detail (for an approval: the command). */
 export function noteFor(a: AttentionItem): Note {
   const text = typeof a.data?.command === 'string' ? a.data.command : a.detail;
-  const first = a.kind === 'reminder' ? '' : cut(text?.split('\n').find((l) => l.trim())?.trim() ?? '', 160);
+  const line = text?.split('\n').find((l) => l.trim())?.trim() ?? '';
+  // a plan begins with a heading
+  const first = a.kind === 'reminder' ? '' : cut(a.kind === 'question' ? line.replace(/^#+\s+/, '') : line, 160);
   const label = LABEL[a.kind];
+  const has = (id: string) => a.options?.some((o) => o.id === id);
+  // a step of an agent, shown to its last character; a file that is changed is named, its new text is not shown
+  const whole = typeof a.data?.command === 'string' && first === a.data.command.trim();
+  const answer = a.kind === 'permission' && a.session && has('allow') && has('deny') ? (whole ? 'allow' as const : 'deny' as const) : undefined;
   return {
+    ...(answer ? { answer } : {}),
     title: label ?? cut(a.title, 120),
     body: (label ? [cut(a.title, 120), first] : [first]).filter(Boolean).join('\n') || undefined,
     url: urlFor(a.id), tag: a.id, ttl: ttlOf(a),

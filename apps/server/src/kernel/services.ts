@@ -3,7 +3,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyRequest } from 'fastify';
-import type { Attachment, DispatchRequest, Item, ItemType, Json, Mandate, ModelChoice, Provider, Session, Thing, TokenPurpose, TokenUse } from '@atlas/protocol';
+import type { AgentAnswer, AgentAsk, Attachment, DispatchRequest, Item, ItemType, Json, Mandate, ModelChoice, Provider, RunExtras, Session, Thing, TokenPurpose, TokenUse } from '@atlas/protocol';
 import type { Caller } from './actions.ts';
 import type { Zone } from './config.ts';
 
@@ -98,6 +98,10 @@ export interface RunContext {
   patch(fields: Partial<Session>): void;
   /** policy first, then the owner if needed. Await it before a tool runs. */
   permit(tool: ToolRequest): Promise<{ allow: boolean; reason?: string }>;
+  /** Put a plan or questions to the owner and wait for the answer. Under a mandate nobody answers: `refused` says so. */
+  consult?(ask: AgentAsk): Promise<AgentAnswer>;
+  /** the commands, skills and MCP servers this run has, whenever they change */
+  extras?(extras: RunExtras): void;
   signal: AbortSignal;
 }
 
@@ -108,6 +112,12 @@ export interface RunHandle {
   interrupt(): Promise<void>;
   /** use another model from the next step or turn on; without it the runtime's change of RunContext.model is enough */
   setModel?(model: string): Promise<void>;
+  /** the same for the effort; undefined: the model's default */
+  setEffort?(effort: string | undefined): Promise<void>;
+  /** work on a plan (true), or no longer; the runtime refuses changes while it does */
+  setPlan?(on: boolean): Promise<void>;
+  /** ask the run for its commands, skills and MCP servers as they are now */
+  extras?(): Promise<RunExtras>;
   /** end the session */
   stop(): Promise<void>;
   /** resolves when the session has ended for good */
@@ -119,7 +129,7 @@ export interface AgentProvider {
   name: string;
   available(): Promise<{ ok: boolean; reason?: string }>;
   /** what a dispatch may choose beside the model; a dispatch that asks for anything else is refused */
-  options?: { effort?: string[]; think?: boolean };
+  options?: { effort?: string[]; think?: boolean; /** can work on a plan first */ plan?: boolean; /** "/compact" shortens its context */ compact?: boolean };
   /** why this model cannot be used, in plain words; undefined = it can, or only the provider will tell */
   refuseModel?(model: string): string | undefined;
   /** why these pictures cannot go to this model ('' = the default), in plain words; a provider without this takes none */
@@ -435,7 +445,16 @@ const PURPOSES: Record<string, TokenPurpose> = { core: 'atlas', chat: 'chat', ag
 /** the `purpose` of a chat request, as the token count names it */
 export const tokenPurpose = (purpose: string | undefined): TokenPurpose => PURPOSES[purpose ?? ''] ?? 'background';
 
+/** Keys a module of AtlasOS itself needs for an outside service, kept in the vault of the connections. They never go to
+ *  the browser, to Atlas or into a log; whoever asks sends them only to the service they belong to. */
+export interface Secrets {
+  get(name: 'github'): string | undefined;
+  /** undefined removes it */
+  set(name: 'github', secret: string | undefined): void;
+}
+
 export interface Services {
+  secrets: Secrets;
   usage: Usage;
   storage: Storage;
   access: Access;

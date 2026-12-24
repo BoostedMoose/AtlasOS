@@ -13,6 +13,8 @@ import { AppButtons, stateOf, ThingLog, where } from '../../ui/things.tsx';
 import { RunView } from '../agents/run.tsx';
 import { FileBody } from '../files/index.tsx';
 import { openSettings } from '../settings/nav.ts';
+import { openInProject } from '../terminal/store.ts';
+import { openGit } from '../git/store.ts';
 import { readable } from '../../shell/nav.ts';
 import { thingOf } from '../../shell/overlay.ts';
 import { NapButton, napText } from '../../ui/nap.tsx';
@@ -302,6 +304,7 @@ function Project({ t }: { t: Thing }) {
   const lastCommit = attr<number>(t, 'lastCommit');
   const lastActivity = attr<number>(t, 'lastActivity');
   const short = (ts?: number) => (ts ? fmtAgo(ts, now).replace(' ago', '') : '–');
+  const terminal = useAtlas((s) => s.actions.some((a) => a.name === 'terminal.open'));
   return (
     <>
       <Head cap="Project" right={[place?.name, machine?.name].filter(Boolean).join(' · ')} />
@@ -352,6 +355,8 @@ function Project({ t }: { t: Thing }) {
           {path && <Btn kind="ghost" onClick={() => fire('file.open', { path })}>Open in editor</Btn>}
           {path && <Btn kind="ghost" onClick={() => fire('file.reveal', { path })}>Reveal</Btn>}
           <Btn kind="ghost" onClick={() => browse(t)}>Browse files</Btn>
+          {path && terminal && <Btn kind="ghost" onClick={() => openInProject(t.id, path)}>Terminal</Btn>}
+          {path && attr<boolean>(t, 'git') !== false && <Btn kind="ghost" onClick={() => openGit(t.id)}>Git</Btn>}
           {apps.map((a) => <Btn key={a.id} kind="ghost" onClick={() => go(a.id)}>App: {a.name}</Btn>)}
         </div>
         <Sec label="Recent" />

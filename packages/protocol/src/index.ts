@@ -3,6 +3,7 @@
 // Types only (erasable syntax): the server runs this file directly with Node.
 import type { FreeHand } from './free.ts';
 import type { TextEdit } from './edits.ts';
+import type { ContextFill, RunLimits, RunPause, RunPortion } from './runs.ts';
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -118,6 +119,14 @@ export interface Session {
   /** chosen at dispatch; kept for follow-ups */
   effort?: string;
   think?: boolean;
+  /** limits of its own, set at dispatch; the settings hold for the others */
+  limits?: RunLimits;
+  portion?: RunPortion;
+  /** AtlasOS stopped it at a limit; it goes on where it stopped when the owner says so */
+  paused?: RunPause;
+  /** it works on a plan and changes nothing until the owner approves it */
+  plan?: boolean;
+  context?: ContextFill;
   startedAt: number;
   updatedAt: number;
   usage?: { inputTokens?: number; /** part of inputTokens */ cachedTokens?: number; outputTokens?: number; costUsd?: number; turns?: number };
@@ -131,7 +140,7 @@ const REUSE_MS = 7 * 86_400_000;
 /** Has nothing to do and can be given more: started from AtlasOS, its turn is over, not closed, not from a mandate's copy,
  *  and used within the last week. */
 export function isFree(s: Session, now = Date.now()): boolean {
-  return s.controllable && !s.closed && !s.mandate && !s.forgotten && (s.state === 'idle' || s.state === 'finished' || s.state === 'stopped') && now - s.updatedAt < REUSE_MS;
+  return s.controllable && !s.closed && !s.mandate && !s.forgotten && !s.paused && (s.state === 'idle' || s.state === 'finished' || s.state === 'stopped') && now - s.updatedAt < REUSE_MS;
 }
 
 export type ItemType = 'user' | 'assistant' | 'thinking' | 'tool' | 'permission' | 'system' | 'error' | 'result';
@@ -176,6 +185,10 @@ export interface DispatchRequest {
   /** local: reason before each step (true) or not (false); omitted = the model server's default */
   think?: boolean;
   mandate?: MandateGrant;
+  /** limits of this run where they differ from the settings; 0: none */
+  limits?: RunLimits;
+  /** claude: work out a plan first; nothing is changed until the owner approves it */
+  plan?: boolean;
   /** resume an earlier session instead of starting fresh */
   resume?: string;
 }
@@ -237,6 +250,9 @@ export * from './attention.ts';
 export * from './edits.ts';
 export * from './events.ts';
 export * from './free.ts';
+export * from './runs.ts';
+export * from './terminal.ts';
+export * from './git.ts';
 
 // ───────────────────────── actions ─────────────────────────
 
@@ -255,6 +271,10 @@ export const HANDOVER_WARN: Record<string, string> = {
   'proposal.accept': 'Atlas can then accept module proposals itself, which installs new code in AtlasOS.',
   'file.delete': 'Atlas can then delete files without asking you.',
   'hooks.install': 'Atlas can then install hooks, which run commands on your computer.',
+  'git.push': 'Atlas can then send commits to a remote such as GitHub, where others may see them.',
+  'git.discard': 'Atlas can then throw away changes that are not committed; most cannot be brought back.',
+  'git.run.revert': 'Atlas can then take back what an agent changed, also what is not committed.',
+  'github.pull.merge': 'Atlas can then merge pull requests on GitHub without you.',
 };
 
 export interface ActionInfo {

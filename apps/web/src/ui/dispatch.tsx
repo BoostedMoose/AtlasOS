@@ -11,11 +11,12 @@ import { ModelField } from './models.tsx';
 import { lastAsked, openRun, startingHere, useTalk } from './talk.ts';
 import { AttachButton, DraftFiles, DropZone, filesReady, pasteFiles, takeFiles, useDraftFiles } from './attachments.tsx';
 import { notify } from '../shell/Toasts.tsx';
+import './ask.css';
 
-interface Provider { id: string; name: string; ok: boolean; reason?: string; options?: { effort?: string[]; think?: boolean } }
+interface Provider { id: string; name: string; ok: boolean; reason?: string; options?: { effort?: string[]; think?: boolean; plan?: boolean; compact?: boolean } }
 
 let providersCache: Promise<Provider[]> | null = null;
-function useProviders() {
+export function useProviders() {
   const [list, setList] = useState<Provider[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -65,6 +66,9 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   const [minutes, setMinutes] = useState(60);
   const [budget, setBudget] = useState<MandateGrant['budget']['kind']>('turns');
   const [amount, setAmount] = useState(40);
+  const [plan, setPlan] = useState(false);
+  /** limits of this run alone, as typed; empty: the settings hold. null: not shown */
+  const [limits, setLimits] = useState<Record<string, string> | null>(null);
   const { list, error } = useProviders();
   const files = useDraftFiles(draft);
 
@@ -87,15 +91,20 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
   }
   const ready = !!target && (!!task.trim() || files.length > 0) && filesReady(files) && (!!old || how !== 'free' || !!offer?.ok);
   const options = list?.find((p) => p.id === provider)?.options;
+  /** who works out the plan: the chosen provider, or with Auto the one that can */
+  const planner = old ? list?.find((p) => p.id === old.provider && p.options?.plan) : mandate ? undefined : list?.find((p) => p.ok && p.options?.plan && (provider === 'auto' || provider === p.id));
+  const planning = plan && !!planner;
+  const own = Object.fromEntries(Object.entries(limits ?? {}).filter(([, v]) => v.trim() !== '' && Number(v) >= 0).map(([k, v]) => [k, Number(v)]));
   const pick = (id: string) => { setProvider(id); setModel(''); setEffort(''); setThink(null); };
   const submit = async () => {
     if (!ready) return;
     if (old) {
       const files = takeFiles(draft);
-      await call('agent.send', { session: old.id, text: task.trim(), ...(files.ids.length ? { attachments: files.ids } : {}) }, `${old.title} goes on`).catch((e) => { files.keep(); throw e; });
+      await call('agent.send', { session: old.id, text: task.trim(), ...(files.ids.length ? { attachments: files.ids } : {}), ...(planning ? { plan: true } : {}) }, `${old.title} goes on`).catch((e) => { files.keep(); throw e; });
       files.drop();
       if (useTalk.getState().drafts[draft] === task) setTask('');
       setWho('');
+      setPlan(false);
       if (compact) setOpen(false);
       onDone?.();
       if (usePrefs.getState().followNewAgents) openRun(old.id);
@@ -106,7 +115,7 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
       : undefined;
     const taken = takeFiles(draft);
     const params = {
-      project: target, provider, task: task.trim(), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}),
+      project: target, provider: planning ? planner!.id : provider, task: task.trim(), ...(planning ? { plan: true } : {}), ...(!mandate && Object.keys(own).length ? { limits: own } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}),
       ...(think !== null ? { think } : {}), ...(grant ? { mandate: grant } : {}), ...(how === 'free' ? { free: true } : {}),
       ...(taken.ids.length ? { attachments: taken.ids } : {}),
     };
@@ -117,6 +126,8 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
     // the form may be gone by now, or the next task begun in it
     if (useTalk.getState().drafts[draft] === task) setTask('');
     setHow('free');
+    setPlan(false);
+    setLimits(null);
     if (compact) setOpen(false);
     onDone?.();
     if (r?.session) {
@@ -196,6 +207,25 @@ export function DispatchForm({ project, compact, context, onDone }: { project?: 
         {how === 'free' && (target ? <FreeOfferText offer={offer} error={offerError} /> : <span className="why">Choose a project first.</span>)}
         {how === 'mandate' && <span className="why">It works without asking in a copy on its own branch, for a limited time.</span>}
       </div>}
+      {planner && (
+        <label className="dcheck">
+          <input type="checkbox" checked={plan} onChange={(e) => setPlan(e.target.checked)} />
+          <span><b>First a plan</b><span className="why">{plan ? `${planner.name} reads and thinks, changes nothing, and shows you its plan. It starts when you approve it.` : 'It shows you what it means to do before it changes anything.'}</span></span>
+        </label>
+      )}
+      {!old && !mandate && (limits === null
+        ? <button type="button" className="lnk" onClick={() => setLimits({})}>Limits for this run…</button>
+        : (
+          <div className="field">
+            <span className="cap">Limits for this run</span>
+            <div className="row2">
+              {([['steps', 'Steps'], ['minutes', 'Minutes'], ...(provider === 'codex' || provider === 'local' ? [] : [['costUsd', 'Cost in $']]), ...(provider === 'claude' ? [] : [['tokens', 'Tokens']])] as [string, string][]).map(([k, name]) => (
+                <label key={k} className="field"><span className="cap">{name}</span><input className="inp" type="number" min={0} value={limits[k] ?? ''} onChange={(e) => setLimits({ ...limits, [k]: e.target.value })} placeholder="as set" /></label>
+              ))}
+            </div>
+            <span className="why">There the run pauses and asks you whether it goes on. Empty: as under Settings → Agents & chats. 0: no limit.</span>
+          </div>
+        ))}
       {!old && mandate && (
         <>
           <div className="row2">

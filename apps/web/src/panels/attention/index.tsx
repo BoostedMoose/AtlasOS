@@ -2,11 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AttentionItem } from '@atlas/protocol';
-import { isShown, levelOf, needsYou, rankAttention } from '@atlas/protocol';
+import { agentAskOf, isShown, levelOf, needsYou, rankAttention } from '@atlas/protocol';
 import { definePanel } from '../../panels.ts';
 import { useAtlas } from '../../state.ts';
 import { Badge, Btn, CodeText, cx, Empty, fire, fmtDur, go, Kind, Panel, sessionName, useNow, useSlot } from '../../ui/index.tsx';
 import { ApprovalCard } from '../../ui/approval.tsx';
+import { AskBody } from '../../ui/ask.tsx';
 import { KIND_LABEL, useLinked } from '../../ui/attention.ts';
 import { openRun } from '../../ui/talk.ts';
 
@@ -26,6 +27,7 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
   // in the narrow rail a many-option decision shows its recommendation; the rest are one click away
   const compact = slot === 'rail' && item.options.length > 2 && !!(item.session || item.thing);
   const watch = () => { if (item.session) openRun(item.session); };
+  const ask = agentAskOf(item);
   return (
     <div ref={box} className={cx('att', `k-${item.kind}`, fresh && 'new', linkedAt > 0 && 'linked')}>
       <div className="h">
@@ -36,8 +38,13 @@ function Item({ item, now, fresh }: { item: AttentionItem; now: number; fresh: b
         </span>
       </div>
       <div className="t"><CodeText text={item.title} /></div>
-      {item.detail && <div className="m"><CodeText text={item.detail} /></div>}
-      {compact ? (
+      {item.detail && !ask && <div className="m"><CodeText text={item.detail} /></div>}
+      {ask ? (
+        <>
+          <AskBody item={item} ask={ask} />
+          <div className="acts"><Btn kind="ghost" onClick={watch}>Open run</Btn></div>
+        </>
+      ) : compact ? (
         <div className="acts">
           <Btn kind="pri" onClick={() => (item.thing && item.thing !== agentThing ? go(item.thing) : watch())}>Open {(KIND_LABEL[item.kind] ?? item.kind).toLowerCase()}</Btn>
           <Btn kind="plain" onClick={() => fire('attention.resolve', { id: item.id, option: recommended.id })}>{recommended.label}</Btn>

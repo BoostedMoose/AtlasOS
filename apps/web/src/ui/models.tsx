@@ -64,6 +64,8 @@ export interface PickerProps {
   think?: { on: boolean; set: (on: boolean) => void };
   /** the switch for searching the web, where this conversation has one */
   web?: { on: boolean; set: (on: boolean) => void };
+  /** how hard it works, where the provider lets one choose; empty: its default */
+  effort?: { value?: string; levels: string[]; set: (effort: string) => void };
   /** a picture is attached: say which models cannot see it */
   needsImages?: boolean;
   /** opens on this button instead of one that names the model */
@@ -71,7 +73,7 @@ export interface PickerProps {
   label?: string;
 }
 
-export function ModelPicker({ value, onPick, providers, stayWith, blocked, loadedOnly, think, web, needsImages, children, label = 'Model' }: PickerProps) {
+export function ModelPicker({ value, onPick, providers, stayWith, blocked, loadedOnly, think, web, effort, needsImages, children, label = 'Model' }: PickerProps) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const { list } = useModels();
@@ -81,18 +83,18 @@ export function ModelPicker({ value, onPick, providers, stayWith, blocked, loade
     <>
       <button ref={button} type="button" className={children ? 'mact' : 'mpick'} aria-haspopup="dialog" aria-expanded={open} title={label} aria-label={children ? label : undefined}
         onClick={() => { if (!open) void load(); setOpen(!open); }}>
-        {children ?? <><ProviderMark provider={value.provider} /><span className="mn">{modelLabel(list, value)}</span>{(reasoning || online) && <span className="mt2">{reasoning && <span>reasoning</span>}{online && <span>web</span>}</span>}<Chevron /></>}
+        {children ?? <><ProviderMark provider={value.provider} /><span className="mn">{modelLabel(list, value)}</span>{(reasoning || online || effort?.value) && <span className="mt2">{reasoning && <span>reasoning</span>}{online && <span>web</span>}{effort?.value && <span>{effort.value}</span>}</span>}<Chevron /></>}
       </button>
       {open && button.current && createPortal(
-        <Menu anchor={button.current} value={value} providers={providers} stayWith={stayWith} blocked={blocked} loadedOnly={loadedOnly} think={think} web={web} needsImages={needsImages} label={label} close={close} onPick={(c) => { close(); onPick(c); }} />,
+        <Menu anchor={button.current} value={value} providers={providers} stayWith={stayWith} blocked={blocked} loadedOnly={loadedOnly} think={think} web={web} effort={effort} needsImages={needsImages} label={label} close={close} onPick={(c) => { close(); onPick(c); }} />,
         button.current.closest('.atlas-root') ?? document.body,
       )}
     </>
   );
 }
 
-function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly, think, web, needsImages, label, close }: PickerProps & { anchor: HTMLElement; close: (refocus?: boolean) => void }) {
-  const { list, error } = useStore();
+/** A menu at a button: beside it where there is more room, on the phone a sheet from the bottom. `fit`: its content changed. */
+export function Popover({ anchor, label, close, fit, children }: { anchor: HTMLElement; label: string; close: (refocus?: boolean) => void; fit?: unknown; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<React.CSSProperties>({ visibility: 'hidden' });
   useLayoutEffect(() => {
@@ -106,12 +108,9 @@ function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly,
       left: Math.max(8, Math.min(a.left, innerWidth - el.offsetWidth - 8)), maxHeight: Math.min(520, up ? above : below),
       ...(up ? { bottom: innerHeight - a.top + 6 } : { top: a.bottom + 6 }),
     });
-  }, [anchor, list]);
+  }, [anchor, fit]);
   const shown = at.visibility !== 'hidden';
   useEffect(() => { if (shown) (box.current?.querySelector<HTMLElement>('.mi.on') ?? box.current)?.focus(); }, [shown]);
-  const current = modelOf(list, value);
-  const noWeb = webOff(list, value);
-  const groups = (list ?? []).filter((p) => !providers || providers.includes(p.provider)).sort((a, b) => Number(b.provider === stayWith) - Number(a.provider === stayWith));
   const keys = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -123,7 +122,18 @@ function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly,
   return (
     <>
       <div className="mscrim" onClick={() => close(false)} />
-      <div ref={box} className="mmenu" role="dialog" aria-label={label} style={at} tabIndex={-1} onKeyDown={keys}>
+      <div ref={box} className="mmenu" role="dialog" aria-label={label} style={at} tabIndex={-1} onKeyDown={keys}>{children}</div>
+    </>
+  );
+}
+
+function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly, think, web, effort, needsImages, label = 'Model', close }: PickerProps & { anchor: HTMLElement; close: (refocus?: boolean) => void }) {
+  const { list, error } = useStore();
+  const current = modelOf(list, value);
+  const noWeb = webOff(list, value);
+  const groups = (list ?? []).filter((p) => !providers || providers.includes(p.provider)).sort((a, b) => Number(b.provider === stayWith) - Number(a.provider === stayWith));
+  return (
+      <Popover anchor={anchor} label={label} close={close} fit={list}>
         {!list && <div className="mg">{error ?? 'Asking the providers…'}</div>}
         {groups.map((p, i) => {
           const other = !!stayWith && p.provider !== stayWith;
@@ -145,6 +155,14 @@ function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly,
                   </button>
                 );
               })}
+              {effort && i === 0 && (
+                <div className="meffort">
+                  <span className="n">Effort</span><span className="d">How hard it works. It applies from the next step or turn.</span>
+                  <div className="seg" role="radiogroup" aria-label="Effort">
+                    {['', ...effort.levels].map((e) => <button type="button" key={e} role="radio" aria-checked={(effort.value ?? '') === e} className={cx((effort.value ?? '') === e && 'on')} onClick={() => effort.set(e)}>{e || 'default'}</button>)}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
@@ -160,8 +178,7 @@ function Menu({ anchor, value, onPick, providers, stayWith, blocked, loadedOnly,
             <i className={cx('sw', web.on && !noWeb && 'on')} />
           </button>
         )}
-      </div>
-    </>
+      </Popover>
   );
 }
 

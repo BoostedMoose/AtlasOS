@@ -33,7 +33,7 @@ export const GROUPS: { title?: string; pages: PageDef[] }[] = [
     pages: [
       { id: 'core', title: 'Atlas', hint: 'Where it runs, language, what it may do', component: CorePage },
       { id: 'models', title: 'Models', hint: 'Claude, Codex and the local model', component: ModelsPage },
-      { id: 'agents', title: 'Agents & chats', hint: 'What opens and unfolds on its own', component: AgentsPage },
+      { id: 'agents', title: 'Agents & chats', hint: 'What opens on its own, and where a run pauses', component: AgentsPage },
       { id: 'connections', title: 'Connections', hint: 'Services that use Atlas, and services Atlas uses', component: ConnectionsPage },
       { id: 'rules', title: 'Rules', hint: 'What agents may and may not do', component: RulesPage },
     ],

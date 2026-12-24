@@ -144,6 +144,8 @@ test('origin: missing Origin is allowed only without browser signals', () => {
   assert.ok(originProblem({ host, secFetchSite: 'same-site' }), 'another port on the same machine is same-site');
   assert.equal(originProblem({ host, secFetchSite: 'same-origin' }), null);
   assert.ok(originProblem({ host, origin: 'http://evil.com', secFetchSite: 'same-origin' }), 'Origin wins');
+  // the buttons of a notification: the service worker sends what a page of AtlasOS would
+  assert.equal(originProblem({ host, origin: 'http://localhost:4780', secFetchSite: 'same-origin' }), null);
 });
 
 test('headers: CSP allows self, inline styles, blob/data images and the own socket only', () => {

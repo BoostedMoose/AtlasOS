@@ -34,6 +34,8 @@ export const SETTINGS: Setting[] = [
 
   s('Follow new agents', 'agents', 'agents.device', 'live view open automatically chat behaviour agenten'),
   s('Show reasoning unfolded', 'agents', 'agents.device', 'thinking collapsed chat agents denken'),
+  s('Limits for each run', 'agents', 'agents.limits', 'maximum steps turns minutes time cost dollars tokens budget pause loop stop grenze kosten laufzeit schritte'),
+  s('Go on by itself after the subscription limit', 'agents', 'agents.reset', 'continue resume reset usage claude codex waiting automatisch weitermachen abo'),
 
   s('Let other services use Atlas', 'connections', 'connections.access', 'api openai compatible gateway llm network connect verbinden dienste home assistant open webui n8n'),
   s('Keys for services', 'connections', 'connections.keys', 'api key token create revoke expire rate limit rights plain local model claude codex schlüssel dienst lokales modell'),
@@ -71,6 +73,7 @@ export const SETTINGS: Setting[] = [
   s('Port', 'access', 'access.connection', 'address https port server'),
   s('Reachable from other devices', 'access', 'access.connection', 'network lan phone vpn localhost host bind'),
   s('Further names for this server', 'access', 'access.connection', 'allowed hosts hostname domain tailscale vpn'),
+  s('Terminal', 'access', 'access.terminal', 'shell console command line powershell bash run commands konsole befehle eingabeaufforderung'),
 
   s('Notifications (push)', 'notifications', 'notifications.device', 'push iphone phone alert reminder benachrichtigungen'),
   s('Quiet hours', 'notifications', 'notifications.quiet', 'night sleep do not disturb silent hold back push ruhezeit nacht'),

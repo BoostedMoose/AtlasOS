@@ -114,6 +114,22 @@ test('a message leads to its item, replaces only itself, and names the command',
   assert.equal(summarize([]), undefined);
 });
 
+test('an approval can be answered from the message: allowed only where all of it can be read there', async () => {
+  const options = [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }];
+  const p: AttentionItem = { id: 'att-1', kind: 'permission', title: 'fix tests: Bash', session: 's1', options, state: 'open', createdAt: 0, data: { command: 'npm test' } };
+  assert.equal(noteFor(p).answer, 'allow');
+  for (const command of ['npm test\nrm -r dist', `echo ${'x'.repeat(300)}`]) assert.equal(noteFor({ ...p, data: { command } }).answer, 'deny', command);
+  assert.equal(noteFor({ ...p, data: undefined, detail: 'src/a.ts' }).answer, 'deny', 'a changed file: its new text is not in the message');
+  assert.equal(noteFor({ ...p, session: undefined }).answer, undefined, 'a request of Atlas');
+  assert.equal(noteFor({ ...p, kind: 'question' }).answer, undefined);
+  assert.equal(noteFor({ ...p, options: [options[1]] }).answer, undefined);
+  const got: string[] = [];
+  const pusher = new Pusher(newDb(), async (_s, payload) => { got.push(payload); });
+  pusher.subscribe(sub(1));
+  await pusher.send(noteFor(p));
+  assert.deepEqual(JSON.parse(got[0]), { title: 'Approval needed', body: 'fix tests: Bash\nnpm test', url: '/?attention=att-1', tag: 'att-1', answer: 'allow' });
+});
+
 test('quiet hours: across midnight, within a day, off', () => {
   const night = { enabled: true, from: '23:00', to: '07:00' };
   assert.equal(quietUntil(at(22, 59), night), null);

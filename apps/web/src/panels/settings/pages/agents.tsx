@@ -1,7 +1,40 @@
 // Agents & chats: how the live views behave in this browser.
 import { touchOnly, usePrefs } from '../../../prefs.ts';
+import { useSectionDraft } from '../model.ts';
+import type { FieldState } from '../model.ts';
 import { useNav } from '../nav.ts';
-import { Card, Link, Page, Switch, Tag } from '../ui.tsx';
+import { Card, Field, Link, NumberInput, Page, SaveBar, Switch, Tag } from '../ui.tsx';
+
+/** Where every run pauses: settings of the server. */
+function Limits() {
+  const n = useSectionDraft('agents', ['withoutHooks']);
+  const limit = (key: string) => n.field<number>(['limits', key]);
+  const after = n.field<boolean>(['continueAfterReset']);
+  const field = (key: string, label: string, help: string) => {
+    const f = limit(key);
+    return <Field label={label} field={f as FieldState<unknown>} help={help}><NumberInput value={f.value} onChange={f.change} min={0} /></Field>;
+  };
+  return (
+    <>
+      <Card title="Limits for each run · all devices" anchor="agents.limits">
+        <p className="m-0 text-[12.5px] leading-snug text-text-2">A run that reaches one of these pauses, and you are asked whether it goes on. They count from your last message to it, and 0 means no limit. They are far above normal work and meant for a run that goes in circles while nobody looks. A run under a mandate has the budget of the mandate instead.</p>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {field('steps', 'Steps', 'Each use of a tool, those of subagents too.')}
+          {field('minutes', 'Working time in minutes', 'Waiting for you does not count.')}
+          {field('costUsd', 'Cost in US dollars', 'Claude: what the work would cost at API prices. A subscription is not charged for it.')}
+          {field('tokens', 'Tokens', 'Codex and the local model, which name no cost.')}
+        </div>
+      </Card>
+      <Card title="Subscription limit · all devices" anchor="agents.reset">
+        <Field label="After the reset" field={after as FieldState<unknown>}>
+          <Switch checked={after.value === true} onChange={after.change} label="Go on by itself after the reset"
+            help="A run that the limit of your Claude or Codex subscription stopped goes on as soon as that limit has reset. Off: you are told then and decide." />
+        </Field>
+      </Card>
+      <SaveBar dirty={n.dirty} saving={n.saving} onSave={() => void n.save()} onDiscard={n.discard} />
+    </>
+  );
+}
 
 export function AgentsPage() {
   const follow = usePrefs((s) => s.followNewAgents);
@@ -12,7 +45,7 @@ export function AgentsPage() {
   const setPref = usePrefs((s) => s.setPref);
   const go = useNav((s) => s.go);
   return (
-    <Page title="Agents & chats" intro="How agents and chats show up while they work.">
+    <Page title="Agents & chats" intro="How agents and chats show up while they work, and where a run pauses.">
       <Card title="On this device" anchor="agents.device" right={<Tag>this browser only</Tag>}>
         <Switch checked={follow} onChange={(v) => setPref('followNewAgents', v)} label="Follow new agents"
           help="Open the live view of an agent as soon as it starts." />
@@ -22,6 +55,8 @@ export function AgentsPage() {
           help={<>Off: Enter starts a new line and the arrow button sends. Ctrl+Enter always sends. {byDevice ? `Not set: ${touchOnly() ? 'off on a touch screen like this one' : 'on with a keyboard like this one'}.` : <Link onClick={() => setPref('enterSends', null)}>Decide by device</Link>}</>} />
         <p className="m-0 text-[12px] leading-snug text-muted">These apply at once. Your phone and your other browsers keep their own choice.</p>
       </Card>
+
+      <Limits />
 
       <Card title="Set elsewhere">
         <Elsewhere to="Models" onClick={() => go('models')}>Which model an agent uses when the task names none.</Elsewhere>

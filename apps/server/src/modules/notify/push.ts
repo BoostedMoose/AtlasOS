@@ -84,7 +84,7 @@ export class Pusher {
     const subs = this.list();
     const out = { sent: 0, removed: 0, failed: 0 };
     if (!subs.length) return out;
-    const payload = JSON.stringify({ title: n.title, body: n.body ?? '', url: n.url ?? '/', tag: n.tag ?? 'atlas' });
+    const payload = JSON.stringify({ title: n.title, body: n.body ?? '', url: n.url ?? '/', tag: n.tag ?? 'atlas', ...(n.answer ? { answer: n.answer } : {}) });
     await Promise.all(subs.map(async (sub) => {
       try {
         await this.sendOne(sub, payload, n.ttl ?? 3600);

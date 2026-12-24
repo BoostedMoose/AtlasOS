@@ -2,10 +2,10 @@
 // Every key is optional. What the file does not say is detected or defaulted, so AtlasOS starts
 // without any configuration. The Settings panel edits the same file through `config.get` / `config.set`,
 // and edits made by hand are picked up while the server runs.
-import { existsSync, readFileSync, writeFileSync, watch } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
-import type { Json } from '@atlas/protocol';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import type { Json, RunLimits } from '@atlas/protocol';
 
 export type Zone = 'read' | 'work' | 'request';
 
@@ -164,16 +164,42 @@ export interface Config {
   map: { pins?: PinConfig[] };
   /** days until the steps and pictures of a run are removed; 0: never. observed: runs started outside AtlasOS */
   storage: { observedDays: number; ownDays: number };
+  agents: {
+    /** where a run without a mandate pauses and asks the owner, counted from the owner's last message; 0: no limit */
+    limits: Required<RunLimits>;
+    /** a run stopped by the provider's subscription limit goes on by itself once that has reset */
+    continueAfterReset: boolean;
+    /** projects (thing ids) whose Claude Code runs start without hooks and without the MCP servers of the project's .mcp.json */
+    withoutHooks: string[];
+  };
+  /** the owner's terminal in the web app; anything but true switches it off */
+  terminal: { enabled: boolean };
   /** git executable, for branch, changes and last commit of projects */
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
 }
 
-export const ROOT = resolve(import.meta.dirname, '../../../..');
+/** the folder this code lies in: the installation, or the copy of the last good version (see keeper.ts) */
+export const CODE = resolve(import.meta.dirname, '../../../..');
+/** what the keeper says about this run; nothing of it is passed on to the programs AtlasOS starts */
+const said = (name: string) => { const v = process.env[name]; delete process.env[name]; return v || undefined; };
+/** the installation: settings, data, memory, tools and packages */
+export const ROOT = resolve(said('ATLAS_ROOT') ?? CODE);
+export const WEB_DIST = said('ATLAS_WEB') ?? join(ROOT, 'apps', 'web', 'dist');
+export const KEEPER = {
+  /** the keeper started this server, so it is started again when it ends */
+  here: !!said('ATLAS_KEEPER'),
+  /** there is a last good version to fall back to: rather end than run without the parts the owner needs to get in */
+  strict: !!said('ATLAS_STRICT'),
+  /** this is the last good version (its commit), because the current one did not start */
+  fallback: said('ATLAS_FALLBACK'),
+};
 export const DATA_DIR = process.env.ATLAS_DATA ?? join(ROOT, 'data');
 /** where AtlasOS keeps what it downloads for itself: models/ and knowledge/ (see resources/README.md) */
 export const RESOURCES_DIR = resolve(process.env.ATLAS_RESOURCES ?? join(ROOT, 'resources'));
 export const CONFIG_FILE = process.env.ATLAS_CONFIG ?? join(ROOT, 'atlas.config.json');
+/** the settings before the last change */
+const BACKUP_FILE = `${CONFIG_FILE}.bak`;
 
 const first = (...paths: string[]) => paths.find((p) => p && existsSync(p)) ?? '';
 
@@ -220,6 +246,9 @@ export function detect(): Config {
     notifications: { quietHours: { enabled: true, from: '23:00', to: '07:00' }, agentFinished: { enabled: true, minMinutes: 5 } },
     map: {},
     storage: { observedDays: 30, ownDays: 90 },
+    // far above a normal task: they end a loop or a run nobody looks at, not long work
+    agents: { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] },
+    terminal: { enabled: true },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
 }
@@ -239,6 +268,37 @@ export function written(content: Record<string, unknown>, before: string): strin
   const indent = /^\uFEFF?\s*\{\r?\n([ \t]+)"/.exec(before)?.[1] ?? '  ';
   const text = JSON.stringify(content, null, indent) + '\n';
   return before.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
+}
+
+const wait = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** Write a file in one go: after a crash or a power cut it holds the old text or the new one, never half of it. */
+export function writeWhole(file: string, text: string) {
+  // a settings file that is a link stays one
+  let target = file;
+  try { target = realpathSync(file); } catch { /* it does not exist yet */ }
+  const tmp = `${target}.${process.pid}.tmp`;
+  try {
+    const f = openSync(tmp, 'w');
+    try { writeFileSync(f, text); fsyncSync(f); } finally { closeSync(f); }
+    // on Windows an editor or a virus scanner can hold the file for a moment
+    for (let i = 0; ; i++) {
+      try { renameSync(tmp, target); return; } catch (e) {
+        if (i === 5 || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+        wait(20 * 2 ** i);
+      }
+    }
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** The settings in a text; throws when they are not one JSON object. */
+function parse(text: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
+  if (!isObj(parsed)) throw new Error('the file must contain one JSON object');
+  return parsed;
 }
 
 /** A problem in the settings. `key` names the matter for the notice about it (store.notice). */
@@ -280,6 +340,25 @@ export function checkStorage(s: unknown, defaults: Config['storage']): { value: 
     else wrong.push(`${k} must be a whole number of days from 0 (never) to 3650, not ${JSON.stringify(v)}`);
   }
   return { value, issues: wrong.length ? [{ key: 'settings:storage', title: 'Storage settings are not valid', text: `Storage: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
+}
+
+/** A limit nobody can mean is replaced by the default, so that a typing error never lets a run go on without one. */
+export function checkAgents(a: unknown, defaults: Config['agents']): { value: Config['agents']; issues: ConfigIssue[] } {
+  const value = structuredClone(defaults);
+  const wrong: string[] = [];
+  const given = isObj(a) ? a : {};
+  const limits = isObj(given.limits) ? given.limits : {};
+  for (const k of Object.keys(value.limits) as (keyof RunLimits)[]) {
+    const v = limits[k];
+    if (v === undefined) continue;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) value.limits[k] = v;
+    else wrong.push(`limits.${k} must be a number from 0 (no limit), not ${JSON.stringify(v)}`);
+  }
+  if (typeof given.continueAfterReset === 'boolean') value.continueAfterReset = given.continueAfterReset;
+  else if (given.continueAfterReset !== undefined) wrong.push(`continueAfterReset must be true or false, not ${JSON.stringify(given.continueAfterReset)}`);
+  if (Array.isArray(given.withoutHooks)) value.withoutHooks = given.withoutHooks.filter((x): x is string => typeof x === 'string');
+  else if (given.withoutHooks !== undefined) wrong.push('withoutHooks must be a list of projects');
+  return { value, issues: wrong.length ? [{ key: 'settings:agents', title: 'Agent settings are not valid', text: `Agents: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
 }
 
 /** An entry that is no folder path is left out and named; the others stay. */
@@ -325,11 +404,15 @@ export class ConfigStore {
   value: Config;
   /** what the file says, verbatim */
   file: Record<string, unknown> = {};
+  /** `file` holds settings that were read from the disk */
+  private known = false;
   /** what is wrong with the settings right now */
   issues: ConfigIssue[] = [];
   private issueListeners: ((issues: ConfigIssue[]) => void)[] = [];
   private listeners: Listener[] = [];
   private lastText = '';
+  /** the start found no settings it could read: saving one section would lose all others */
+  private lost = false;
   private ask?: Ask;
   /** what is known about the folders of places, by path; a path without an entry has not answered yet */
   private missing = new Map<string, boolean>();
@@ -340,10 +423,12 @@ export class ConfigStore {
   constructor() {
     this.value = detect();
     this.read();
-    if (!existsSync(CONFIG_FILE)) this.writeFile(this.firstRunFile());
+    if (!existsSync(CONFIG_FILE) && !existsSync(BACKUP_FILE)) this.writeFile(this.firstRunFile());
     try {
       let timer: NodeJS.Timeout | undefined;
-      watch(CONFIG_FILE, { persistent: false }, () => {
+      // the folder, not the file: each save puts a new file in its place
+      watch(dirname(CONFIG_FILE), { persistent: false }, (_event, name) => {
+        if (name !== null && name !== basename(CONFIG_FILE)) return;
         clearTimeout(timer);
         timer = setTimeout(() => this.reload(), 200);
       });
@@ -436,18 +521,29 @@ export class ConfigStore {
 
   private readFile() {
     this.issues = [];
-    if (existsSync(CONFIG_FILE)) {
+    if (existsSync(CONFIG_FILE) || (!this.known && existsSync(BACKUP_FILE))) {
       try {
+        if (!existsSync(CONFIG_FILE)) throw new Error('it is missing');
         this.lastText = readFileSync(CONFIG_FILE, 'utf8');
-        const parsed = JSON.parse(this.lastText.replace(/^\uFEFF/, ''));
-        if (!isObj(parsed)) throw new Error('the file must contain one JSON object');
-        this.file = parsed;
+        this.file = parse(this.lastText);
+        this.known = true;
+        this.lost = false;
       } catch (e) {
-        this.issues.push({
-          key: 'settings:file', title: 'The settings file cannot be read', level: 1,
-          text: `atlas.config.json could not be read (${(e as Error).message}); the last valid settings stay in use.`,
-        });
-        return;
+        const why = (e as Error).message;
+        const issue = (text: string) => this.issues.push({ key: 'settings:file', title: 'The settings file cannot be read', level: 1, text });
+        if (this.known) {
+          issue(`atlas.config.json could not be read (${why}); the last valid settings stay in use.`);
+          return;
+        }
+        // the start: without the settings from before, everything the owner set up would seem gone
+        try {
+          this.file = parse(readFileSync(BACKUP_FILE, 'utf8'));
+          this.known = true;
+          issue(`atlas.config.json could not be read (${why}). The version before the last change, atlas.config.json.bak, is in use. Check the settings; the next change you save writes the file anew.`);
+        } catch {
+          this.lost = true;
+          issue(`atlas.config.json could not be read (${why}), and there is no earlier version next to it. AtlasOS runs with what it detects and saves no settings until the file is repaired; a copy may be in the backups (data/backup-…).`);
+        }
       }
     }
     const next = merge(detect(), this.file);
@@ -459,6 +555,9 @@ export class ConfigStore {
     const kept = checkStorage(next.storage, detect().storage);
     next.storage = kept.value;
     this.issues.push(...kept.issues);
+    const agents = checkAgents(next.agents, detect().agents);
+    next.agents = agents.value;
+    this.issues.push(...agents.issues);
     const map = checkMap(next.map);
     next.map = map.value;
     this.issues.push(...map.issues);
@@ -478,13 +577,25 @@ export class ConfigStore {
   }
 
   private writeFile(content: Record<string, unknown>) {
+    const text = written(content, this.lastText);
+    this.keepBefore();
+    writeWhole(CONFIG_FILE, text);
     this.file = content;
-    this.lastText = written(content, this.lastText);
-    writeFileSync(CONFIG_FILE, this.lastText);
+    this.lastText = text;
+  }
+
+  /** The version before a change stays as .bak. One that cannot be read never replaces a good one: it goes to .broken. */
+  private keepBefore() {
+    let before: string;
+    try { before = readFileSync(CONFIG_FILE, 'utf8'); } catch { return; }
+    let good = true;
+    try { parse(before); } catch { good = false; }
+    try { writeWhole(good ? BACKUP_FILE : `${CONFIG_FILE}.broken`, before); } catch (e) { console.error('[config] the version before could not be kept:', (e as Error).message); }
   }
 
   /** Change one top-level section (e.g. "places", "apps", "providers") and save. */
   set(section: string, value: Json) {
+    if (this.lost) throw new Error('The settings file cannot be read, so nothing is saved: all other settings would be lost. Repair atlas.config.json or put a backup in its place first.');
     const before = this.value;
     this.writeFile({ ...this.file, [section]: value });
     this.read();

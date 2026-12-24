@@ -3,9 +3,10 @@
 // The whole list is the panel "Needs you".
 import { useEffect, useState } from 'react';
 import type { AttentionItem } from '@atlas/protocol';
-import { rankAttention } from '@atlas/protocol';
+import { agentAskOf, rankAttention } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
 import { useUncovered } from '../ui/approval.tsx';
+import { AskBody } from '../ui/ask.tsx';
 import { KIND_LABEL, openAttention } from '../ui/attention.ts';
 import { Btn, CloseIcon, CodeText, cx, fire, fmtDur, go, useNow } from '../ui/index.tsx';
 import { openRun } from '../ui/talk.ts';
@@ -27,15 +28,21 @@ function Need({ item, now }: { item: AttentionItem; now: number }) {
   // more than two answers want to be read: the recommended one here, all of them where the matter is
   const many = item.options.length > 2, options = many ? [first] : item.options;
   const open = () => (item.session ? openRun(item.session) : item.thing ? go(item.thing) : openAttention(item.id));
+  const ask = agentAskOf(item);
+  /** a plan and several questions need more room than there is here */
+  const long = !!ask && (ask.type === 'plan' || ask.questions.length > 1);
   return (
     <div className={cx('need', `k-${item.kind}`)}>
       <button type="button" className="nh" onClick={() => openAttention(item.id)} title="Show it in full"><span>{KIND_LABEL[item.kind] ?? item.kind}{where ? ` · ${where}` : ''}</span><i>{fmtDur(now - item.createdAt)}</i></button>
       <div className="nt"><CodeText text={item.title} /></div>
-      {item.detail && <div className="nd">{item.detail.replace(/`/g, '')}</div>}
+      {ask && !long ? <AskBody item={item} ask={ask} /> : <>
+      {item.detail && ask?.type !== 'plan' && <div className="nd">{item.detail.replace(/`/g, '')}</div>}
       <div className="acts">
-        {options.map((o) => <Btn key={o.id} sm kind={o === first && item.options.length > 1 ? 'pri' : o.style === 'danger' ? 'danger' : 'plain'} onClick={() => fire('attention.resolve', { id: item.id, option: o.id })}>{o.label}</Btn>)}
-        {(item.session || item.thing || many) && <Btn sm kind="ghost" onClick={open}>Open</Btn>}
+        {long ? <Btn sm kind="pri" onClick={open}>{ask.type === 'plan' ? 'Read the plan' : 'Answer'}</Btn>
+          : options.map((o) => <Btn key={o.id} sm kind={o === first && item.options.length > 1 ? 'pri' : o.style === 'danger' ? 'danger' : 'plain'} onClick={() => fire('attention.resolve', { id: item.id, option: o.id })}>{o.label}</Btn>)}
+        {!long && (item.session || item.thing || many) && <Btn sm kind="ghost" onClick={open}>Open</Btn>}
       </div>
+      </>}
     </div>
   );
 }

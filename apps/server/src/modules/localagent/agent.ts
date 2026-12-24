@@ -394,7 +394,10 @@ export class LocalSession {
     this.inputTokens += result.usage.promptTokens;
     this.outputTokens += result.usage.completionTokens;
     this.counter.calibrate(chars, result.usage.promptTokens);
-    this.run.patch({ usage: { inputTokens: this.inputTokens, outputTokens: this.outputTokens, turns: this.steps } });
+    this.run.patch({
+      usage: { inputTokens: this.inputTokens, outputTokens: this.outputTokens, turns: this.steps },
+      context: { tokens: result.usage.promptTokens + result.usage.completionTokens, window: this.deps.contextTokens },
+    });
     return result;
   }
 

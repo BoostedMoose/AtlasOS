@@ -416,7 +416,8 @@ function create(ctx: ModuleContext) {
           const old = this.ctx.session.usage ?? {};
           const total = { read: t.inputTokens ?? 0, cached: t.cachedInputTokens ?? 0, written: t.outputTokens ?? 0 };
           ctx.use('usage')?.add({ provider: 'codex', model: this.ctx.session.model ?? '', purpose: 'agent', ...since(total, { read: old.inputTokens, cached: old.cachedTokens, written: old.outputTokens }) });
-          this.ctx.patch({ usage: { ...old, inputTokens: total.read, cachedTokens: total.cached, outputTokens: total.written } });
+          const now = p.tokenUsage.last?.totalTokens, window = p.tokenUsage.modelContextWindow;
+          this.ctx.patch({ usage: { ...old, inputTokens: total.read, cachedTokens: total.cached, outputTokens: total.written }, ...(now && window ? { context: { tokens: now, window } } : {}) });
           return;
         }
         case 'error': {
@@ -444,7 +445,11 @@ function create(ctx: ModuleContext) {
       this.turnDone = undefined;
       if (this.stopping) return;
       const failed = turnErrorText(turn);
-      if (failed) {
+      if (failed && turn.error?.codexErrorInfo === 'usageLimitExceeded') {
+        const until = gaugesFromRateLimits(lastLimits ?? {}).filter((g) => (g.usedPct ?? 0) >= 100 && (g.resetsAt ?? 0) > Date.now()).map((g) => g.resetsAt!).sort((a, b) => b - a)[0];
+        this.ctx.patch({ state: 'idle', step: 'the subscription limit is reached', paused: { why: 'subscription', at: Date.now(), ...(until ? { until } : {}) } });
+        this.end();
+      } else if (failed) {
         this.end(new Error(failed));
       } else if (turn.status === 'interrupted') {
         this.ctx.patch({ state: 'idle', step: 'interrupted' });

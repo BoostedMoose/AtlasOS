@@ -27,6 +27,8 @@ AtlasOS puts this in one place, under rules that you set.
 - **It has an assistant, Atlas.** You talk to it in plain language: "what needs me?", "start the image app", "have an agent fix the failing tests in this project". Atlas looks things up, starts agents and apps once you agree, and tells you how it went.
 - **It runs a local model.** AtlasOS downloads, starts and supervises a model on your own graphics card. Atlas, chats and smaller agent tasks can use it without a subscription.
 - **It gathers the rest.** Files, self-hosted apps, chats, offline Wikipedia, machine load and usage limits are in the same interface.
+- **It lets you review and ship from the phone.** Read what a run or a project changed as a diff, take a run back, commit, merge and push after seeing exactly what goes out, and open and merge GitHub pull requests with their checks.
+- **It has a terminal for you.** Run a project's tests or any command from the phone, with failures and compiler errors as a readable list; only you can use it, never Atlas or an agent, and Settings → Access switches it off.
 
 ## Who is who
 
@@ -45,15 +47,17 @@ The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or
 
 ## Start
 
-- Windows: run `start.cmd`. Linux: run `./start.sh`.
+- Windows: run `start.cmd`. Linux: run `./start.sh`. Both keep AtlasOS running: after a crash it is started again, and when a changed version does not start, the last one that ran well takes its place and AtlasOS tells you why.
 - It needs Node 24 or newer (a copy in `.tools/node` is used when present) and `npm install` once.
 - The web app is built on the first start. After changing web code, run `npm run build`; the running server serves the new build without a restart.
 - Open `http://localhost:4780`.
 - To start it with the computer: Settings → Advanced → Start with the computer (Windows: when you sign in, without a window; Linux: a systemd user service).
-- To start it on Windows before anyone signs in, e.g. after an update at night: run `powershell -ExecutionPolicy Bypass -File .\boot-start.ps1` once. It needs administrator rights and your Windows password. When you sign in, AtlasOS moves to your desktop as soon as no agent is at work. `-Remove` takes it away again.
+- To start it on Windows before anyone signs in, e.g. after an update at night: run `powershell -ExecutionPolicy Bypass -File .\boot-start.ps1` once. It needs administrator rights and your Windows password. When you sign in, AtlasOS moves to your desktop as soon as no agent is at work, and back when you sign out. `-Remove` takes it away again.
 - On Windows an icon next to the clock (hidden icons) opens AtlasOS in the browser and can restart or stop it.
 
-To stop it: Settings → Advanced, the icon next to the clock, or Ctrl+C in its window. Agents it runs are ended and everything is saved first.
+To stop it: Settings → Advanced, the icon next to the clock, or Ctrl+C in its window. Agents it runs are ended and everything is saved first. It then stays off until someone starts it at the computer; from another device use Restart instead.
+
+Once a day AtlasOS backs up its database, settings and rules into `data/backup-…`. How to put one back: [docs/BUILD.md](docs/BUILD.md#starting-keeper-fallback-backups).
 
 ## First sign-in
 

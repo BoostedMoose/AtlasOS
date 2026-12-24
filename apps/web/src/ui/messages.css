@@ -111,6 +111,9 @@
 .mi[disabled], .mthink[disabled] { opacity: .45; cursor: default; }
 .mthink { border-top: 1px solid var(--l1); border-radius: 0 0 9px 9px; margin-top: 6px; padding-top: 9px; }
 .mthink + .mthink { border-top: 0; border-radius: 9px; margin-top: 0; padding-top: 5px; }
+.meffort { border-top: 1px solid var(--l1); margin-top: 6px; padding: 9px 8px 4px; }
+.meffort .n { display: block; font-size: 13px; font-weight: 600; }
+.meffort .d { display: block; font-size: 12px; color: var(--mu); margin-bottom: 6px; }
 @media (max-width: 760px) {
   .mscrim { background: var(--veil); }
   .mmenu { left: 0; right: 0; bottom: 0; width: auto; max-height: 75dvh; border-radius: 18px 18px 0 0; padding: 10px 10px calc(14px + env(safe-area-inset-bottom)); }

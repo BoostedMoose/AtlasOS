@@ -14,6 +14,8 @@ import type { Log } from '../../kernel/module.ts';
 import type { Attachments, ImagePart, AgentProvider, RunContext, RunHandle } from '../../kernel/services.ts';
 import { imagesIn, showImages } from '../attachments/seen.ts';
 import { toolFiles, toolKind, toolRequest } from './tools.ts';
+import { compactText, extrasFrom, projectServers, questionsOf } from './extras.ts';
+import { toMs } from './limits.ts';
 import type { Limits } from './limits.ts';
 import { claudeContent, claudeRefuses } from '../attachments/image.ts';
 import { LiveBlocks } from './stream.ts';
@@ -24,6 +26,8 @@ import type { Count } from '../usage/ledger.ts';
 const IDLE_MS = 15 * 60 * 1000;
 const OUTPUT_MAX = 4000;
 const USAGE_EVERY_MS = 2 * 60 * 1000;
+/** how often a working session is asked how full its context is */
+const CONTEXT_EVERY_MS = 30 * 1000;
 
 /** variables that would move billing away from the subscription login */
 const BILLING_VARS = [
@@ -205,6 +209,12 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     let interrupting = false;
     let stderr = '';
     let idle: NodeJS.Timeout | undefined;
+    let lastCost = 0, lastContext = 0;
+    let skills = new Set<string>();
+    /** the subscription limit stopped this turn; until: when it resets */
+    let limited: { until?: number; hit?: boolean } | undefined;
+    /** a plan or a question of its own goes to the owner where the owner is asked at all */
+    const attended = () => !!run.session.plan || (!run.session.free && !run.session.mandate);
 
     const state = (next: Session['state'], step?: string) => {
       if (run.session.state !== next || (step !== undefined && run.session.step !== step)) run.patch(step !== undefined ? { state: next, step } : { state: next });
@@ -212,7 +222,23 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
 
     const canUseTool: CanUseTool = async (name, toolInput, opts) => {
       const req = toolRequest(name, toolInput, run.cwd);
-      const verdict = await run.permit(req);
+      let verdict = await run.permit(req);
+      if (verdict.allow && name === 'AskUserQuestion') {
+        const questions = questionsOf(toolInput);
+        const said = questions && await run.consult?.({ type: 'questions', questions });
+        if (said?.answers) return { behavior: 'allow', updatedInput: { ...toolInput, answers: said.answers }, toolUseID: opts.toolUseID };
+        verdict = { allow: false, reason: said?.refused ?? 'This question cannot be put to the owner.' };
+      }
+      if (verdict.allow && name === 'ExitPlanMode' && attended() && run.consult) {
+        const said = await run.consult({ type: 'plan', plan: String(toolInput.plan ?? '').trim() || 'The agent handed over no text for its plan.' });
+        if (!said.approved) {
+          // what a refused tool says is no word of the owner to Claude: what they want changed goes in as their own message
+          if (said.text) input.push(said.text);
+          verdict = { allow: false, reason: said.refused ?? `The owner has read the plan and does not approve it yet. Keep planning.${said.text ? ' What they want changed is in their next message.' : ' Stop here and wait for their next message.'}` };
+        }
+      }
+      // planning it began by itself is held to the same rules as planning the owner asked for
+      if (verdict.allow && name === 'EnterPlanMode' && attended()) run.patch({ plan: true });
       if (verdict.allow) return { behavior: 'allow', updatedInput: toolInput, toolUseID: opts.toolUseID };
       denied.add(opts.toolUseID);
       const item = tools.get(opts.toolUseID);
@@ -228,6 +254,11 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'AtlasOS decides every tool call.' } };
     };
 
+    // No settingSources: Claude Code loads the user's and the project's own settings, with their skills, commands, hooks and
+    // MCP servers. Hooks and servers are programs that start without a question; the owner can switch them off per project.
+    // The hook above belongs to AtlasOS and still runs then.
+    const without = !!run.session.project && !!config.value.agents?.withoutHooks.includes(run.session.project);
+
     const q: Query = query({
       prompt: input,
       options: {
@@ -238,14 +269,15 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
         resume: run.resume,
         sessionId: run.resume ? undefined : nativeId,
         systemPrompt: { type: 'preset', preset: 'claude_code' },
-        permissionMode: 'default',
+        // while planning, too, every call comes to canUseTool; what may not happen then is refused there (agents/plan.ts)
+        permissionMode: run.session.plan ? 'plan' : 'default',
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
         thinking: readableThinking(run.model || cfg.model),
         ...(run.effort ? { effort: run.effort as EffortLevel } : {}),
         includePartialMessages: true,
         forwardSubagentText: true,
-        disallowedTools: ['AskUserQuestion'],
+        ...(without ? { settings: { disableAllHooks: true, disabledMcpjsonServers: projectServers(run.cwd) }, settingsDelivery: 'argv' as const } : {}),
         mcpServersDelivery: 'argv',
         abortController: abort,
         stderr: (d) => { stderr = (stderr + d).slice(-4000); },
@@ -253,15 +285,36 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     });
 
     async function refreshLimits() {
-      if (Date.now() - lastUsage < USAGE_EVERY_MS) return;
-      lastUsage = Date.now();
+      if (Date.now() - lastUsage < USAGE_EVERY_MS && Date.now() - lastCost < USAGE_EVERY_MS) return;
+      lastUsage = lastCost = Date.now();
       try {
         const u = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
         if (u?.rate_limits_available) limits.fromUsage(u.rate_limits as Record<string, unknown> | null);
+        // a turn can go on for hours; without this its cost would be known, and its limit seen, only at the end
+        const cost = u?.session?.total_cost_usd;
+        if (typeof cost === 'number' && cost > (run.session.usage?.costUsd ?? 0)) run.patch({ usage: { ...run.session.usage, costUsd: cost } });
       } catch (e) {
         log.info('usage request not answered:', (e as Error).message);
       }
     }
+
+    /** How full the context is, from the last answer's count and the window Claude Code works with (which can be smaller
+     *  than the model's). */
+    async function lookAtContext(force = false) {
+      if (!force && Date.now() - lastContext < CONTEXT_EVERY_MS) return;
+      lastContext = Date.now();
+      try {
+        const c = await q.getContextUsage({ detail: 'summary' });
+        if (c?.maxTokens > 0) run.patch({ context: { tokens: c.totalTokens, window: c.maxTokens, ...(c.isAutoCompactEnabled && c.autoCompactThreshold ? { autoAt: c.autoCompactThreshold } : {}) } });
+      } catch (e) {
+        log.info('context use not answered:', (e as Error).message);
+      }
+    }
+
+    const extras = async () => extrasFrom(await q.supportedCommands(), skills, await q.mcpServerStatus());
+
+    /** The subscription limit ended the turn: when it resets, from the refusal itself or from the window that is full. */
+    const resetAt = () => limited?.until ?? limits.list().filter((g) => (g.usedPct ?? 0) >= 100 && (g.resetsAt ?? 0) > Date.now()).map((g) => g.resetsAt!).sort((a, b) => b - a)[0];
 
     function armIdle() {
       clearTimeout(idle);
@@ -320,6 +373,8 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
             if (m.apiKeySource && m.apiKeySource !== 'none') {
               run.emit({ type: 'system', text: `Claude Code uses an API key (${m.apiKeySource}) instead of the subscription login.` });
             }
+            skills = new Set(m.skills ?? []);
+            void extras().then((x) => run.extras?.(x), (e) => log.info('commands not answered:', (e as Error).message));
             void refreshLimits();
           } else if (m.subtype === 'task_started' || m.subtype === 'task_notification') {
             const item = tasks.get(m.task_id) ?? (m.tool_use_id ? itemIds.get(m.tool_use_id) : undefined);
@@ -328,7 +383,8 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
             else if (tasks.has(m.task_id)) deps.subagent?.(run.session.id, item, 'running');
             else if (m.task_type === 'local_agent') tasks.set(m.task_id, item);
           } else if (m.subtype === 'compact_boundary') {
-            run.emit({ type: 'system', text: 'Context compacted' });
+            run.emit({ type: 'system', text: compactText(m.compact_metadata) });
+            void lookAtContext(true);
           } else if (m.subtype === 'api_retry') {
             run.patch({ step: `retrying (${m.attempt}/${m.max_retries})` });
           }
@@ -336,6 +392,7 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
         }
         case 'rate_limit_event': {
           limits.fromRateLimit(m.rate_limit_info as unknown as Record<string, unknown>);
+          if (m.rate_limit_info?.status === 'rejected') limited = { ...limited, until: toMs(m.rate_limit_info.resetsAt) ?? limited?.until };
           return;
         }
         case 'assistant': {
@@ -346,6 +403,9 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           }
           if (run.session.state !== 'running' && run.session.state !== 'waiting') state('running');
           if (m.error) run.emit({ type: 'error', text: ERRORS[m.error] ?? `Claude reported an error (${m.error}).` });
+          if (m.error === 'rate_limit') limited = { ...limited, hit: true };
+          void lookAtContext();
+          void refreshLimits();
           const blocks = (m.message?.content ?? []) as unknown as Record<string, unknown>[];
           for (const b of blocks) {
             if (b.type === 'text' && typeof b.text === 'string') live.settle('assistant', b.text);
@@ -373,7 +433,14 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           live.close();
           run.patch({ usage: usageOf(m) });
           const secs = Math.round(m.duration_ms / 1000);
-          if (m.subtype === 'success' && !m.is_error) {
+          const ended = m.subtype !== 'success' || m.is_error;
+          const waits = !interrupting && !!limited && (ended || !!limited.hit);
+          const until = waits ? resetAt() : undefined;
+          limited = undefined;
+          if (waits) {
+            const why = m.subtype === 'success' ? m.result : (m.errors ?? []).join('\n');
+            if (why) run.emit({ type: 'system', text: why });
+          } else if (m.subtype === 'success' && !m.is_error) {
             run.emit({ type: 'result', text: `Task finished: ${m.num_turns} steps, ${secs}s.` });
           } else if (interrupting) {
             run.emit({ type: 'system', text: 'Interrupted.' });
@@ -384,10 +451,13 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
           const more = (m as { queued_turn_count?: number }).queued_turn_count ?? 0;
           if (more > 0) return;
           if (interrupting) state('idle', 'interrupted');
+          // no failure: it goes on where it stopped once the limit has reset
+          else if (waits) run.patch({ state: 'idle', step: 'the subscription limit is reached', paused: { why: 'subscription', at: Date.now(), ...(until ? { until } : {}) } });
           else if (m.subtype === 'success' && !m.is_error) state('finished', 'done; waiting for a follow-up');
           else state('failed', m.subtype === 'error_max_turns' ? 'stopped: too many turns' : m.subtype === 'error_max_budget_usd' ? 'stopped: budget used up' : 'ended with an error');
           interrupting = false;
           armIdle();
+          void lookAtContext(true);
           void refreshLimits();
           return;
         }
@@ -425,6 +495,14 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
       async setModel(model) {
         await q.setModel(model || undefined);
       },
+      async setEffort(effort) {
+        await q.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null });
+      },
+      async setPlan(on) {
+        const r = await q.setPermissionMode(on ? 'plan' : 'default');
+        if (r && r.mode !== (on ? 'plan' : 'default')) throw new Error(`Claude Code stays in the mode "${r.mode}".`);
+      },
+      extras,
       async stop() {
         stopping = true;
         clearTimeout(idle);
@@ -438,7 +516,7 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
   return {
     id: 'claude',
     name: 'Claude',
-    options: { effort: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    options: { effort: ['low', 'medium', 'high', 'xhigh', 'max'], plan: true, compact: true },
     refuseImages: async (images) => claudeRefuses(images),
     async available() {
       if (!config.value.providers.claude.enabled) return { ok: false, reason: 'Claude is switched off (Settings → Models)' };

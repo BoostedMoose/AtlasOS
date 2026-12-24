@@ -6,6 +6,9 @@
 import type { ActionInfo, AtlasEvent, Attachment, AttentionItem, Chat, ChatEntry, CoreMessage, Item, Json, Relation, ServerMessage, Session, Thing } from '@atlas/protocol';
 import * as D from './fixture-data.ts';
 import { base, inside, norm } from '../map/paths.ts';
+import { terminalAction } from './fixture-terminal.ts';
+import { gitAction } from './fixture-git.ts';
+import { RUN_ACTIONS, RUN_EXTRA, runAction, runAttention } from './fixture-runs.ts';
 
 const query = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
 export const FIXTURE = query.has('fixture');
@@ -40,7 +43,7 @@ async function load(): Promise<World> {
     });
     agents = [...agents, ...more].slice(0, crew);
   }
-  const sessions = new Map(D.fixtureSessions.map((x) => [x.id, x]));
+  const sessions = new Map(D.fixtureSessions.map((x): [string, Session] => [x.id, { ...x, ...RUN_EXTRA[x.id] }]));
   const sessionOf = (name: string) => (sessions.has(name) ? name : `s-${name}`);
   const things = [...rest, ...agents].map((t) => (t.kind === 'agent' ? { ...t, attrs: { ...t.attrs, session: sessionOf(t.id.slice(6)) } }
     : t.kind === 'subagent' ? { ...t, attrs: { ...t.attrs, session: sessionOf(String(t.parent).slice(6)) } } : t));
@@ -48,7 +51,7 @@ async function load(): Promise<World> {
   // a run whose agent is not on the map has ended (short-route starts later, see demoLife)
   for (const s of sessions.values()) if (!known.has(`agent:${s.id}`)) sessions.set(s.id, { ...s, state: 'finished', step: 'done' });
   for (const t of things) if (t.kind === 'agent') { const s = sessionFor(t, sessions.get(String(t.attrs.session))); sessions.set(s.id, s); }
-  const attention = query.has('quiet') ? [] : D.fixtureAttention;
+  const attention = query.has('quiet') ? [] : [...D.fixtureAttention, ...runAttention];
   return {
     things: new Map(things.map((x) => [x.id, x])),
     relations: new Map(demo.demoEstate.relations.filter((r) => known.has(r.from) && known.has(r.to)).map((x) => [x.id, x])),
@@ -239,6 +242,12 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
     return a as unknown as Json;
   }
   if (name.startsWith('chat.')) return chatAction(name, p);
+  if (name.startsWith('terminal.')) return terminalAction(name, p, w.things, (text) => new Refusal(text));
+  if (name.startsWith('git.') || name.startsWith('github.')) return gitAction(name, p, w.things, (text) => new Refusal(text), (project) => emit(w, 'git.changed', project));
+  if (RUN_ACTIONS.includes(name)) {
+    return runAction(name, p, (id) => w.sessions.get(id), (s) => putSession(w, s), (id, option) => { if (w.attention.has(id)) void action('attention.resolve', { id, option }); },
+      (id, text) => putItem(w, { id: `u${Date.now()}`, session: id, turn: 2, ts: Date.now(), type: 'user', from: 'owner', text })) ?? null;
+  }
   const thing = (id: unknown) => {
     const x = w.things.get(String(id)) ?? [...w.things.values()].find((t) => t.name === id || t.id.endsWith(`:${id}`));
     if (!x) throw new Refusal(`Nothing called "${id}" here.`);
@@ -274,6 +283,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
       w.attention.delete(item.id);
       broadcast({ t: 'attention', item: { ...item, state: 'resolved', resolution: String(p.option) } });
       emit(w, 'attention.resolved', item.thing, `${item.title}: ${p.option}`);
+      if (item.id === 'at-pause' && p.option === 'go') void action('agent.goOn', { session: item.session! });
       if (item.id.startsWith('wants-')) {
         const s = w.sessions.get(item.session!);
         if (s) putSession(w, { ...s, state: 'running', step: 'Bash npm test', updatedAt: Date.now() });
@@ -289,7 +299,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
     case 'attention.list':
       return [...w.attention.values()].map((a) => ({ id: a.id, kind: a.kind, title: a.title }));
     case 'agent.providers':
-      return [{ id: 'claude', name: 'Claude', ok: true, options: { effort: ['low', 'medium', 'high'] } }, { id: 'codex', name: 'Codex', ok: true }, { id: 'local', name: 'Local model', ok: false, reason: 'The GPU is busy with Image Studio.' }];
+      return [{ id: 'claude', name: 'Claude', ok: true, options: { effort: ['low', 'medium', 'high', 'xhigh', 'max'], plan: true, compact: true } }, { id: 'codex', name: 'Codex', ok: true }, { id: 'local', name: 'Local model', ok: false, reason: 'The GPU is busy with Image Studio.' }];
     case 'agent.dispatch': {
       const project = thing(p.project);
       const s = startAgent(w, project, String(p.task), 'owner', { ...(p.provider && p.provider !== 'auto' ? { provider: String(p.provider) } : {}), ...(p.model ? { model: String(p.model) } : {}) });
@@ -300,7 +310,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
       if (!s) throw new Refusal('No such session.');
       if (!s.controllable) throw new Refusal('This session was started outside AtlasOS and is view-only.');
       putItem(w, { id: `u${Date.now()}`, session: s.id, turn: 2, ts: Date.now(), type: 'user', from: 'owner', text: String(p.text) });
-      putSession(w, { ...s, state: 'running', updatedAt: Date.now() });
+      putSession(w, { ...s, state: 'running', paused: undefined, ...(typeof p.plan === 'boolean' ? { plan: p.plan || undefined } : {}), updatedAt: Date.now() });
       return null;
     }
     case 'agent.interrupt':
@@ -323,7 +333,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
       return null;
     case 'agent.model': {
       const s = w.sessions.get(String(p.session))!;
-      putSession(w, { ...s, model: String(p.model) || undefined, ...(typeof p.think === 'boolean' ? { think: p.think } : {}), updatedAt: Date.now() });
+      putSession(w, { ...s, ...(p.model !== undefined ? { model: String(p.model) || undefined } : {}), ...(typeof p.think === 'boolean' ? { think: p.think } : {}), ...(typeof p.effort === 'string' ? { effort: p.effort || undefined } : {}), updatedAt: Date.now() });
       return null;
     }
     case 'agent.continue': {
@@ -334,7 +344,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
     case 'job.list':
       return D.fixtureJobs as unknown as Json;
     case 'config.get':
-      return { value: { core: { think: core.think, provider: core.provider, fallbackModel: core.model || 'claude-haiku-5-5' }, providers: { local: { model: 'demo-7b' } }, places: [], machines: [], apps: [] }, file: {}, problems: [] };
+      return { value: { core: { think: core.think, provider: core.provider, fallbackModel: core.model || 'claude-haiku-5-5' }, providers: { local: { model: 'demo-7b' } }, agents: { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] }, places: [], machines: [], apps: [] }, file: {}, problems: [] };
     case 'core.think':
       core.think = !!p.on;
       return null;
@@ -447,7 +457,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
 const RealWebSocket = typeof WebSocket !== 'undefined' ? WebSocket : (undefined as never);
 
 /** the ones the interface looks for before it offers them */
-const ACTIONS: ActionInfo[] = ['fs.list', 'map.pin', 'map.unpin', 'file.open', 'file.reveal', 'agent.stop', 'usage.get'].map((name) => ({ name, description: '', params: { type: 'object', properties: {} }, audience: 'owner', module: 'fixture' }));
+const ACTIONS: ActionInfo[] = ['fs.list', 'map.pin', 'map.unpin', 'file.open', 'file.reveal', 'agent.stop', 'usage.get', 'terminal.open', 'terminal.list', 'git.run.changes', ...RUN_ACTIONS].map((name) => ({ name, description: '', params: { type: 'object', properties: {} }, audience: 'owner', module: 'fixture' }));
 
 class FakeSocket {
   static CONNECTING = 0;

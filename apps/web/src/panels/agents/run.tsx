@@ -2,7 +2,7 @@
 // input, output and state), permissions, errors. Follow-up, interrupt and stop for sessions AtlasOS controls.
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Item, Json, Session } from '@atlas/protocol';
-import { levelOf } from '@atlas/protocol';
+import { agentAskOf, levelOf } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
 import { Btn, call, Chevron, cx, Dot, Empty, fire, fmtDur, fmtTok, Icon, Kind, Md, sessionName, useNow } from '../../ui/index.tsx';
 import { Composer, CopyAction, JumpToEnd, Reasoning, StartedBy, Typing } from '../../ui/messages.tsx';
@@ -12,8 +12,13 @@ import { useStickToEnd } from '../../ui/scroll.ts';
 import { authorName, isLive, lastAsked, onLeaveTranscript, openRun, promptsOf, shortModel, startingHere, useTalk } from '../../ui/talk.ts';
 import { Attachments, draftFiles, filesReady, takeFiles } from '../../ui/attachments.tsx';
 import { ApprovalPop } from '../../ui/approval.tsx';
+import { AskBody } from '../../ui/ask.tsx';
+import { useProviders } from '../../ui/dispatch.tsx';
 import { FreeHandRow } from '../../ui/freehand.tsx';
+import { EditDiff } from '../../ui/diff.tsx';
+import { showRunChanges } from '../git/store.ts';
 import { readFileOf, showFile, ToolFileCard } from './toolfile.tsx';
+import { ContextRow, PauseBar, PlanChip, SlashButton } from './runtools.tsx';
 import { Where } from './where.tsx';
 import { inOrder, splitRun, SUB_STATES } from './subagents.ts';
 import type { Sub } from './subagents.ts';
@@ -207,6 +212,7 @@ const Step = memo(function Step({ item, n, subs, live = false, inner = false }: 
             {(t.input != null || t.output) && <button className="tog" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'hide' : 'input · output'}</button>}
             {sub && <button type="button" className="tog tscript" onClick={() => show(sub.id)} aria-label={`Transcript of the subagent ${sub.name}, ${SUB_STATES[sub.state].word}`}>Transcript</button>}
           </div>
+          <EditDiff input={t.input} />
           {seenFile && <ToolFileCard path={seenFile} />}
           <Attachments list={t.images} />
           {open && (
@@ -291,6 +297,11 @@ function Links({ s }: { s: Session }) {
 
 /** `reading`: a subagent's transcript is open; nobody can write to it, but what waits for the owner still shows. */
 function Steer({ s, bare, away, jump, reading }: { s: Session; bare: boolean; away: boolean; jump: () => void; reading?: () => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const options = useProviders().list?.find((p) => p.id === s.provider)?.options;
+  /** what the owner chose for the next message; undefined: as the run is */
+  const [wants, setWants] = useState<boolean>();
+  useEffect(() => setWants(undefined), [s.id, s.plan]);
   if (reading) {
     return (
       <div className="runbar">
@@ -306,15 +317,28 @@ function Steer({ s, bare, away, jump, reading }: { s: Session; bare: boolean; aw
   const live = isLive(s);
   const think = s.provider === 'local' ? { on: !!s.think, set: (on: boolean) => fire('agent.model', { session: s.id, model: s.model ?? '', think: on }) } : undefined;
   const name = bare ? 'the agent' : sessionName(s);
+  const draft = `run:${s.id}`;
+  const effort = options?.effort?.length ? { value: s.effort, levels: options.effort, set: (e: string) => fire('agent.model', { session: s.id, effort: e }) } : undefined;
+  const planning = wants ?? !!s.plan;
+  const plan = options?.plan && !s.mandate ? { on: planning, set: setWants } : undefined;
+  const send = async (text: string, attachments: string[]) => {
+    jump();
+    await call('agent.send', { session: s.id, text, ...(attachments.length ? { attachments } : {}), ...(plan && planning !== !!s.plan ? { plan: planning } : {}) });
+    setWants(undefined);
+  };
   return (
     <div className="runbar">
       <ApprovalPop session={s.id} />
       {away && <JumpToEnd onClick={jump} writing={live} />}
-      <Composer draft={`run:${s.id}`} label="Message to the agent" placeholder={live ? `Steer ${name}…` : `Write to ${name}; it resumes where it stopped…`}
-        onSend={(text, attachments) => { jump(); return call('agent.send', { session: s.id, text, ...(attachments.length ? { attachments } : {}) }); }}
+      <PauseBar s={s} />
+      <Composer draft={draft} field={field} label="Message to the agent" placeholder={plan?.on ? `What should ${name} plan?` : live ? `Steer ${name}…` : `Write to ${name}; it resumes where it stopped…`}
+        onSend={send} lead={plan?.on && <PlanChip off={() => setWants(false)} />}
         onStop={live ? () => fire('agent.interrupt', { session: s.id }, 'Interrupted. The agent waits for you') : undefined} stopLabel="Interrupt"
-        picker={{ value: { provider: s.provider, model: s.model }, stayWith: s.provider, blocked: live ? 'Interrupt or end this run first.' : undefined, think, onPick: (c) => void changeModel(s, c).catch(() => undefined) }}
-        tools={live && <Btn sm kind="ghost" onClick={() => call('agent.stop', { session: s.id }, 'Run ended')} title="End the run. Writing to it resumes it">End run</Btn>} />
+        picker={{ value: { provider: s.provider, model: s.model }, stayWith: s.provider, blocked: live ? 'Interrupt or end this run first.' : undefined, think, effort, onPick: (c) => void changeModel(s, c).catch(() => undefined) }}
+        tools={<>
+          {s.provider === 'claude' && <SlashButton s={s} draft={draft} field={field} plan={plan} />}
+          {live && <Btn sm kind="ghost" onClick={() => call('agent.stop', { session: s.id }, 'Run ended')} title="End the run. Writing to it resumes it">End run</Btn>}
+        </>} />
     </div>
   );
 }
@@ -328,7 +352,9 @@ export function RunView({ session, bare = false, at = null }: { session: string;
   const watching = useAtlas((st) => st.watching);
   const items = useAtlas((st) => (st.watching === session ? st.items : null));
   const attention = useAtlas((st) => st.attention);
+  const canCompare = useAtlas((st) => st.actions.some((a) => a.name === 'git.run.changes'));
   const project = useAtlas((st) => (s?.project ? st.things[s.project] : undefined));
+  const canCompact = !!useProviders().list?.find((p) => p.id === s?.provider)?.options?.compact;
   const now = useNow(1000);
   const [shown, setShown] = useState(WINDOW);
   const live = !!s && isLive(s);
@@ -410,10 +436,13 @@ export function RunView({ session, bare = false, at = null }: { session: string;
           {tokens > 0 && <span>tokens <b>{fmtTok(tokens)}</b></span>}
           {s.usage?.costUsd ? <span>cost <b>${s.usage.costUsd.toFixed(2)}</b></span> : null}
           {s.effort && <span>effort <b>{s.effort}</b></span>}
+          {s.plan && <span>mode <b>planning, changes nothing</b></span>}
           <span>elapsed <b>{fmtDur(elapsed)}</b></span>
           {live && s.step && <span>now <b>{s.step}</b></span>}
         </div>
+        <ContextRow s={s} compact={canCompact} />
         <FreeHandRow s={s} />
+        {s.project && canCompare && <div className="acts" style={{ marginTop: 8 }}><Btn sm onClick={() => showRunChanges(s.id)} title="What this run changed, with a way to take it back">Changes</Btn></div>}
       </div>}
       {!opened && <div className="sec"><span className="cap">Steps</span><span className="r">time</span></div>}
       <ShowSub.Provider value={show}>
@@ -426,19 +455,21 @@ export function RunView({ session, bare = false, at = null }: { session: string;
         {list.slice(from).map((it, i) => (
           <Step key={it.id} item={it} n={from + i + 1} live={live && from + i === list.length - 1} subs={subs.has(it.id) || it.type === 'result' ? subs : undefined} />
         ))}
-        {open.map((a) => (
+        {open.map((a) => { const ask = agentAskOf(a); return (
           <div key={a.id} className="step s-wait" style={{ '--lane': 'var(--color-warn)' } as React.CSSProperties}>
             <span className="no">·</span>
             <div style={{ minWidth: 0 }}>
               <div className="ti">{a.title.replace(/`/g, '')} {levelOf(a) <= 2 && <span className="st wait">NEEDS YOU</span>}</div>
+              {ask ? <AskBody item={a} ask={ask} /> : <>
               {a.detail && <div className="tl">{a.detail}</div>}
               <div className="acts" style={{ marginTop: 6 }}>
                 {a.options.map((o, i) => <Btn key={o.id} sm kind={o.style === 'primary' || (!o.style && i === 0 && a.options.length > 1) ? 'pri' : o.style === 'danger' ? 'danger' : 'plain'} onClick={() => fire('attention.resolve', { id: a.id, option: o.id })}>{o.label}</Btn>)}
               </div>
+              </>}
             </div>
             <span className="rt" />
           </div>
-        ))}
+        ); })}
         {quiet && <Typing key={`${last.id}${last.tool?.status ?? ''}`} label="The agent is working" since={last.type === 'tool' ? undefined : last.ts} thinking={reasons} />}
         {noReasoning && <div className="noreason">The model gave no reasoning in this run.</div>}
         </>}

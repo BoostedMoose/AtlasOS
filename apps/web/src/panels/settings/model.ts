@@ -44,6 +44,10 @@ export interface Cfg {
   desktop?: { trayIcon: boolean };
   /** newer servers */
   storage?: { observedDays: number; ownDays: number };
+  /** newer servers */
+  terminal?: { enabled: boolean };
+  /** newer servers */
+  agents?: { limits: { steps: number; minutes: number; costUsd: number; tokens: number }; continueAfterReset: boolean; withoutHooks: string[] };
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
   notifications: { quietHours: { enabled: boolean; from: string; to: string }; agentFinished: { enabled: boolean; minMinutes: number } };

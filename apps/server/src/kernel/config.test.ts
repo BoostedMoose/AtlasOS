@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { checkMap, checkNotifications, detect, pinsOf, written } from './config.ts';
+import { checkAgents, checkMap,checkNotifications, detect, pinsOf, written } from './config.ts';
 import type { PlaceConfig } from './config.ts';
 
 const defaults = detect().notifications;
@@ -22,6 +22,16 @@ test('unusable notification settings fall back one by one and are named', () => 
   assert.equal(issues.length, 1);
   assert.match(issues[0].text, /quietHours\.from.*agentFinished\.enabled.*agentFinished\.minMinutes/);
   assert.deepEqual(checkNotifications('off', defaults).value, defaults);
+});
+
+test('agent settings: limits far above normal work, 0 for none, a broken entry falls back and is named', () => {
+  const own = detect().agents;
+  assert.deepEqual(own, { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] });
+  assert.deepEqual(checkAgents(undefined, own), { value: own, issues: [] });
+  const { value, issues } = checkAgents({ limits: { steps: 0, minutes: -5, costUsd: '9' }, continueAfterReset: true, withoutHooks: ['project:a', 3] }, own);
+  assert.deepEqual(value, { limits: { ...own.limits, steps: 0 }, continueAfterReset: true, withoutHooks: ['project:a'] });
+  assert.equal(issues.length, 1);
+  assert.match(issues[0].text, /limits\.minutes.*limits\.costUsd/);
 });
 
 test('pins: unset means every place with projects, an empty list means none, broken entries are named', () => {

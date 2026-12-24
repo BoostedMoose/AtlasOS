@@ -3,8 +3,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import type { Attachment, Author, DispatchRequest, Item, Json, Mandate, Session, Thing } from '@atlas/protocol';
-import { FREE_ACTIONS, isFree, levelOf, rankAttention } from '@atlas/protocol';
+import type { AgentAnswer, AgentAsk, Attachment, Author, DispatchRequest, Item, Json, Mandate, RunExtras, Session, Thing } from '@atlas/protocol';
+import { agentAskOf, askData, FREE_ACTIONS, isFree, levelOf, rankAttention } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError, WEB_WHY } from '../../kernel/actions.ts';
@@ -17,6 +17,8 @@ import { voiceOf } from './voice.ts';
 import { condense } from './condense.ts';
 import { agentName } from './names.ts';
 import { turnEnd } from './turn.ts';
+import { clock, GRACE_MS, limitsOf, newPortion, pauseStep, pauseText, reached, readLimits, resetDue } from './pause.ts';
+import { planned, planNeeds, planRefuses, questionText } from './plan.ts';
 import type { AgentProvider, AgentRuntime, FreeOffer, RunContext, RunHandle, ToolRequest } from '../../kernel/services.ts';
 
 /** text of attached files for an agent with a large context; it can ask for the rest */
@@ -72,7 +74,18 @@ interface Running {
   since: number;
   /** the start failed: whoever asked for it got the reason */
   refused?: boolean;
+  /** tools that run now, by item */
+  busy: Set<string>;
+  /** a limit is reached since then, but a tool still runs */
+  due?: number;
+  /** up to when its working time is counted */
+  counted: number;
 }
+
+/** how often limits and resets are looked at */
+const WATCH_MS = 5000;
+/** a paused run that does not stop by itself is ended after this long */
+const PAUSE_WAIT_MS = 60_000;
 
 function create(ctx: ModuleContext) {
   const { store } = ctx;
@@ -155,13 +168,14 @@ function create(ctx: ModuleContext) {
   /** The agent stopped working: tell the owner when it failed, asks something or cannot go on; a long run that is done is a push only. */
   function turnOver(s: Session, r: Running) {
     if (r.refused) return;
-    const end = turnEnd(s, store.items(s.id).filter((i) => i.turn === r.turn));
+    const end = s.paused ? { outcome: 'stuck' as const, reason: pauseText(s.paused, runLimits(s)) } : turnEnd(s, store.items(s.id).filter((i) => i.turn === r.turn));
     if (!end) return;
     const ms = Date.now() - r.since;
     const said = { done: 'finished', failed: 'failed', stuck: 'cannot go on', question: 'asks you something' }[end.outcome];
     store.emit('agent.turn', { thing: thingId(s), to: s.project, text: `${s.title}: ${said}`, data: { session: s.id, outcome: end.outcome, ms, turn: r.turn, ...(end.outcome === 'done' ? {} : { note: end.outcome === 'question' ? end.text : end.reason }) } });
     // whoever granted a quiet mandate presents the result
     if (ctx.use('policy')?.mandateOf(s.id)?.quiet) return;
+    if (s.paused) return offerGoOn(s);
     if (end.outcome === 'done') {
       ctx.use('notifier')?.finished?.({ session: s.id, title: s.title, ms, project: s.project ? store.things.get(s.project)?.name : undefined });
       return;
@@ -171,6 +185,178 @@ function create(ctx: ModuleContext) {
       title: `${s.title}: ${said}`, detail: (end.outcome === 'question' ? end.text : end.reason).slice(0, 1500),
       options: [{ id: 'ok', label: end.outcome === 'question' ? 'No answer needed' : 'OK' }],
     });
+  }
+
+  // ── limits: a run pauses instead of going on for ever, and the owner lets it go on ──
+
+  const settings = () => ctx.config.value.agents;
+  const runLimits = (s: Session) => limitsOf(s, settings()?.limits);
+  const pauseKey = (session: string) => `run-pause:${session}`;
+  /** a mandate has a budget and a time of its own */
+  const atLimit = (s: Session) => (ctx.use('policy')?.mandateOf(s.id) ? undefined : reached(s, settings()?.limits));
+
+  /** Stop the turn where nothing is cut off: tools that run may end, new ones are refused meanwhile (see permit). */
+  function watchLimit(s: Session, r: Running) {
+    if (s.paused || !LIVE.has(s.state)) return;
+    const why = atLimit(s);
+    if (!why) return;
+    r.due ??= Date.now();
+    if (!r.handle || (r.busy.size > 0 && Date.now() - r.due < GRACE_MS)) return;
+    delete r.due;
+    s.paused = { why, at: Date.now() };
+    store.saveItem({ id: newId('i'), session: s.id, turn: r.turn, ts: Date.now(), type: 'system', text: `Paused. ${pauseText(s.paused, runLimits(s))}` });
+    save(s);
+    void runtime.interrupt(s.id).catch((e) => ctx.log.warn(`pausing ${s.id} failed:`, (e as Error).message));
+  }
+
+  /** Tell the owner why the run stands still, with one tap to let it go on. */
+  function offerGoOn(s: Session) {
+    const p = s.paused!;
+    const later = p.why === 'subscription' && !!p.until && !resetDue(p, Date.now()) && !p.told;
+    const self = later && (p.auto || goesOnItself(s));
+    const { answer } = store.ask({
+      kind: 'notice', key: pauseKey(s.id), level: later ? 2 : 1, session: s.id, thing: s.project,
+      title: `${s.title}: ${p.why !== 'subscription' ? 'paused at a limit' : later ? 'waits for the subscription limit' : 'can go on'}`,
+      detail: `${pauseText(p, runLimits(s))}${self ? ' It goes on by itself then.' : later ? ' You will be told.' : p.why === 'subscription' ? '' : ' "Continue" gives it the same again.'}`,
+      options: later
+        ? [...(self ? [] : [{ id: 'auto', label: 'Go on by itself then', style: 'primary' as const }]), { id: 'ok', label: 'OK' }]
+        : [{ id: 'go', label: 'Continue', style: 'primary' }, { id: 'ok', label: 'Leave it paused' }],
+    });
+    void answer.then((choice) => {
+      if (choice === 'auto' && s.paused) { s.paused.auto = true; save(s); }
+      if (choice === 'go') goOn(s.id).catch((e) => store.notice(`${s.title} could not go on`, (e as Error).message, s.project, { level: 1, key: pauseKey(s.id) }));
+    });
+  }
+
+  /** The owner's standing yes covers only what asks for each step or loops on: a mandate's time is over by then. */
+  const goesOnItself = (s: Session) => settings()?.continueAfterReset === true && !s.mandate;
+
+  /** Let a paused run go on where it stopped, with a new portion. by system: after the reset, as the owner chose. */
+  async function goOn(id: string, by: Author = 'owner') {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    if (!s.paused || LIVE.has(s.state)) throw new ActionError('This run is not paused.');
+    await send(id, s.paused.why === 'subscription' ? 'The subscription limit has reset. Go on where you stopped.' : 'Go on where you stopped.', by);
+  }
+
+  /** The subscription limit has reset: the run goes on, or the owner is asked. */
+  function afterReset(s: Session) {
+    s.paused!.told = true;
+    store.saveSession(s, s.updatedAt);
+    if (!s.paused!.auto && !goesOnItself(s)) return offerGoOn(s);
+    store.clear(pauseKey(s.id));
+    goOn(s.id, 'system').catch((e) => { ctx.log.warn(`${s.id} could not go on after the reset:`, (e as Error).message); if (s.paused) offerGoOn(s); });
+  }
+
+  const watch = setInterval(() => {
+    const now = Date.now();
+    for (const [id, r] of running) {
+      const s = store.sessions.get(id);
+      if (!s || !LIVE.has(s.state)) { r.counted = now; continue; }
+      if (s.state !== 'waiting' && s.portion) s.portion.ms += now - r.counted;
+      r.counted = now;
+      if (s.paused && now - s.paused.at > PAUSE_WAIT_MS) void runtime.stop(id);
+      else watchLimit(s, r);
+    }
+    for (const s of store.sessions.values()) if (!s.closed && !LIVE.has(s.state) && resetDue(s.paused, now)) afterReset(s);
+  }, WATCH_MS);
+
+  /** Nobody but the owner lets a run go on that reached its limit. */
+  function refusePaused(s: Session, by: Author) {
+    if (s.paused && s.paused.why !== 'subscription' && by !== 'owner') {
+      throw new ActionError(`"${s.title}" is paused: ${pauseText(s.paused, runLimits(s))} Only the owner lets it go on.`);
+    }
+  }
+
+  /** A message from the owner is a new portion. */
+  function renew(s: Session, by: Author) {
+    refusePaused(s, by);
+    if (by === 'owner' || !s.portion) s.portion = newPortion(s);
+    delete s.paused;
+    store.clear(pauseKey(s.id));
+  }
+
+  // ── what an agent asks its owner: a plan to approve, or questions ──
+
+  async function consult(s: Session, r: Running, ask: AgentAsk): Promise<AgentAnswer> {
+    const policy = ctx.use('policy');
+    if (policy?.mandateOf(s.id)) {
+      if (ask.type === 'questions') policy.park(s.id, questionText(ask.questions));
+      return { refused: `Nobody can be asked: this run works under a mandate, without the owner. ${ask.type === 'questions' ? 'The question is recorded for the review. ' : ''}Decide what you can yourself, say in your last message what you assumed, and go on with the work that does not depend on the answer.` };
+    }
+    const single = ask.type === 'questions' && ask.questions.length === 1 && !ask.questions[0].multiSelect ? ask.questions[0] : undefined;
+    const { item, answer } = store.ask({
+      kind: 'question', level: 1, session: s.id, thing: s.project,
+      title: `${s.title}: ${ask.type === 'plan' ? 'the plan is ready' : 'asks you something'}`,
+      detail: ask.type === 'plan' ? ask.plan : questionText(ask.questions),
+      options: ask.type === 'plan'
+        ? [{ id: 'approve', label: 'Approve', style: 'primary' }, { id: 'keep', label: 'Keep planning' }]
+        : [...(single?.options.map((o, i) => ({ id: `o${i}`, label: o.label })) ?? []), { id: 'none', label: 'Do not answer', style: 'plain' as const }],
+      data: askData(ask),
+    });
+    r.open.add(item.id);
+    const before = s.state, doing = s.step;
+    const step = ask.type === 'plan' ? 'waits for your word on its plan' : 'waits for your answer';
+    s.state = 'waiting';
+    s.step = step;
+    save(s);
+    const choice = await answer;
+    r.open.delete(item.id);
+    if (LIVE.has(s.state)) { s.state = before === 'waiting' ? 'running' : before; if (s.step === step) s.step = doing; save(s); }
+    if (choice === 'withdrawn') return { refused: 'The turn was interrupted before the owner answered.' };
+    if (ask.type === 'plan') {
+      const text = typeof item.data?.text === 'string' ? item.data.text.trim() : '';
+      if (choice === 'approve') { delete s.plan; save(s); }
+      else if (text) store.saveItem({ id: newId('i'), session: s.id, turn: r.turn, ts: Date.now(), type: 'user', text, from: 'owner' });
+      return choice === 'approve' ? { approved: true } : { approved: false, ...(text ? { text } : {}) };
+    }
+    const given = item.data?.answers as Record<string, string> | undefined;
+    const one = single?.options[/^o\d+$/.test(choice) ? Number(choice.slice(1)) : -1];
+    if (given || one) return { answers: given ?? { [single!.question]: one!.label } };
+    return { refused: 'The owner chose not to answer. Decide yourself, or go on with what does not depend on it.' };
+  }
+
+  /** The owner's answer in full: texts, several questions, or a word on the plan. */
+  function answerAsk(id: string, p: Record<string, Json>) {
+    const item = store.attention.get(id);
+    const ask = item && agentAskOf(item);
+    if (!item || !ask) throw new ActionError('This question is no longer open.');
+    const text = typeof p.text === 'string' ? p.text.trim().slice(0, 20_000) : '';
+    if (ask.type === 'plan') {
+      if (p.option !== 'approve' && p.option !== 'keep') throw new ActionError('Say whether the plan is approved: option "approve" or "keep".');
+      store.resolveAttention(id, p.option, text ? { text } : undefined);
+      return;
+    }
+    const given = p.answers && typeof p.answers === 'object' && !Array.isArray(p.answers) ? p.answers : {};
+    const answers: Record<string, Json> = {};
+    for (const q of ask.questions) {
+      const a = given[q.question];
+      if (typeof a !== 'string' || !a.trim()) throw new ActionError(`"${q.question}" has no answer yet.`);
+      answers[q.question] = a.trim().slice(0, 4000);
+    }
+    store.resolveAttention(id, 'answered', { answers });
+  }
+
+  /** what runs reported about their commands, skills and MCP servers since the server started */
+  const extras = new Map<string, RunExtras>();
+  async function extrasOf(id: string): Promise<RunExtras & { live: boolean }> {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    const handle = running.get(id)?.handle;
+    const now = await handle?.extras?.().catch(() => undefined);
+    if (now) extras.set(id, now);
+    // a run that has ended has what the last one in the same folder had
+    const near = extras.get(id) ?? [...store.sessions.values()].filter((x) => x.provider === s.provider && x.cwd === s.cwd && extras.has(x.id)).map((x) => extras.get(x.id)!).sort((a, b) => b.at - a.at)[0];
+    return { ...(near ?? { commands: [], servers: [], at: 0 }), live: !!now };
+  }
+
+  /** Shorten the context: the agent program's own command, between two turns. */
+  async function compact(id: string) {
+    const s = store.sessions.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    if (!s.controllable || !providers.get(s.provider)?.options?.compact) throw new ActionError(`The context of this run cannot be compacted from here${s.controllable ? `; ${providers.get(s.provider)?.name ?? s.provider} does it by itself` : ''}.`);
+    if (LIVE.has(s.state)) throw new ActionError('This run is still working. Compact its context when its turn is over, or interrupt it first.');
+    await send(id, '/compact', 'owner');
   }
 
   /** Only the owner may start an agent in any existing folder; everyone else picks a registered project
@@ -271,12 +457,17 @@ function create(ctx: ModuleContext) {
   }
 
   async function permit(s: Session, r: Running, tool: ToolRequest, cwd: string): Promise<{ allow: boolean; reason?: string }> {
+    // subagents in the background may still ask when the run is paused already
+    if (s.paused || atLimit(s)) return { allow: false, reason: 'Not run: AtlasOS pauses this run, a limit is reached. Stop here; the owner decides whether it goes on.' };
+    const no = s.plan ? planRefuses(tool, cwd) : undefined;
+    if (no) return { allow: false, reason: no };
     const policy = ctx.use('policy');
     const verdict = policy
-      ? policy.decide({ session: s, tool, cwd, mandate: policy.mandateOf(s.id) })
+      ? policy.decide({ session: planned(s, tool), tool, cwd, mandate: policy.mandateOf(s.id) })
       : { decision: tool.kind === 'read' ? ('allow' as const) : ('ask' as const), reason: 'no policy loaded' };
     if (verdict.decision === 'allow') return { allow: true };
     if (verdict.decision === 'deny') return { allow: false, reason: verdict.reason };
+    if (s.plan && planNeeds(tool)) return { allow: true };
     // "for this session" covers one kind of ordinary step (project edits, work commands, reads outside, one named tool);
     // a write outside the project, a protected file or the owner's own decisions are asked every time
     const scopes = ('scopes' in verdict && verdict.scopes) || [];
@@ -364,6 +555,7 @@ function create(ctx: ModuleContext) {
     const s = store.sessions.get(id);
     if (!s || caller.kind === 'owner' || caller.kind === 'system') return;
     refuseSteering(s, authorOf(caller.kind)); // before the owner is asked about something that is refused anyway
+    refusePaused(s, authorOf(caller.kind));
     const loop = s.free && !(standing(s) && caller.kind === 'core');
     // a new task of Atlas's for an agent that asks each step: the owner says once how freely it works on this one
     if (!s.free && caller.kind === 'core' && ctx.use('policy')?.asksHow?.()) {
@@ -412,27 +604,43 @@ function create(ctx: ModuleContext) {
     return ctx.use('attachments')!.render(files, { maxChars, images: true, model: provider.name });
   }
 
-  async function send(id: string, text: string, by: Author, files: Attachment[] = []) {
+  /** plan: work on a plan first (true), or no longer (false); left out: as it is */
+  async function send(id: string, text: string, by: Author, files: Attachment[] = [], plan?: boolean) {
     const s = store.sessions.get(id);
     if (!s) throw new ActionError(`Session ${id} does not exist.`);
     refuseSteering(s, by);
+    if (plan && !providers.get(s.provider)?.options?.plan) throw new ActionError(`${providers.get(s.provider)?.name ?? s.provider} cannot work on a plan first.`);
+    if (plan && ctx.use('policy')?.mandateOf(id)) throw new ActionError('This run works under a mandate, where nobody approves a plan.');
     const marked = markFrom(by, text);
     const r = running.get(id);
     if (!r?.handle) {
       // not live any more: continue it as a resumed session
       if (!s.controllable && !s.nativeId) throw new ActionError('This session was started elsewhere and can only be watched.');
-      await runtime.dispatch({ provider: s.provider, project: s.project ?? s.cwd, task: marked || 'See the attached files.', resume: id, said: text, files } as Dispatch, by);
+      await runtime.dispatch({ provider: s.provider, project: s.project ?? s.cwd, task: marked || 'See the attached files.', resume: id, said: text, files, ...(plan !== undefined ? { plan } : {}) } as Dispatch, by);
       return;
     }
+    if (s.paused && LIVE.has(s.state)) throw new ActionError('This run is just being paused. Try again in a moment.');
+    // what the owner writes while the agent waits for a word on its plan, or on one question, is that word
+    const asked = by === 'owner' && !files.length && text.trim() ? [...r.open].map((x) => store.attention.get(x)).find((a) => a && agentAskOf(a)) : undefined;
+    const ask = asked && agentAskOf(asked);
+    if (ask?.type === 'plan') return void store.resolveAttention(asked!.id, 'keep', { text: text.trim() });
+    if (ask?.type === 'questions' && ask.questions.length === 1) return void store.resolveAttention(asked!.id, 'answered', { answers: { [ask.questions[0].question]: text.trim() } });
     const provider = providers.get(s.provider);
     const pack1 = files.length && provider ? await pack(provider, s.model, files) : undefined;
+    renew(s, by);
+    if (plan !== undefined && plan !== !!s.plan) {
+      // refused before the program hears of it, and allowed only after
+      if (plan) s.plan = true;
+      try { await r.handle.setPlan?.(plan); } catch (e) { if (plan) delete s.plan; throw new ActionError(`${provider?.name ?? s.provider} did not change to planning: ${(e as Error).message}`); }
+      if (!plan) delete s.plan;
+    }
     store.clear(turnKey(id));
     if (pack1) ctx.use('attachments')!.use(files, `session:${id}`);
     r.turn += 1;
     r.since = Date.now();
     store.saveItem({ id: newId('i'), session: id, turn: r.turn, ts: Date.now(), type: 'user', text, from: by, ...(pack1 ? { attachments: pack1.attachments } : {}) });
     s.state = 'running';
-    if (by !== 'system') s.asked = brief(text) ?? s.asked;
+    if (by !== 'system' && text !== '/compact') s.asked = brief(text) ?? s.asked;
     save(s);
     await r.handle.send([marked, pack1?.text].filter(Boolean).join('\n\n'), pack1?.images);
   }
@@ -455,8 +663,10 @@ function create(ctx: ModuleContext) {
       throw new ActionError(provider.options?.effort ? `${provider.name} knows these effort levels: ${provider.options.effort.join(', ')}.` : `${provider.name} has no effort setting.`);
     }
     if (think !== undefined && !provider.options?.think) throw new ActionError(`${provider.name} has no switch for thinking${provider.options?.effort ? '; choose an effort instead' : ''}.`);
+    if (req.plan && !provider.options?.plan) throw new ActionError(`${provider.name} cannot work on a plan first.`);
+    if (req.plan && req.mandate) throw new ActionError('Choose one: a plan you approve, or a mandate, which works without asking.');
     // a follow-up stays on the session's model unless that one is gone
-    const model = req.model ?? (prev?.model && !provider.refuseModel?.(prev.model) ? prev.model : undefined) ?? (mine?.model && !provider.refuseModel?.(mine.model) ? mine.model : undefined);
+    const model =req.model ?? (prev?.model && !provider.refuseModel?.(prev.model) ? prev.model : undefined) ?? (mine?.model && !provider.refuseModel?.(mine.model) ? mine.model : undefined);
     return { prev, thing, cwd, provider, effort, think, model };
   }
 
@@ -469,6 +679,7 @@ function create(ctx: ModuleContext) {
   /** AtlasOS's own code: a copy on its own branch, checked by the server and merged only when the owner accepts it. */
   async function asProposal(plan: Awaited<ReturnType<typeof settle>>, req: Dispatch, by: Author) {
     if (req.files?.length) throw new ActionError('Attached files cannot go along into a copy of AtlasOS yet. Start the task without them, or let it ask before each step.');
+    if (req.plan) throw new ActionError('In a copy of AtlasOS the agent works without asking, so nobody approves a plan. Start it with "Ask each step".');
     const line = req.task.split('\n').map((l) => l.replace(/^[#*\s-]+/, '').trim()).find((l) => l.length > 7) ?? req.task;
     const title = line.length > 90 ? `${line.slice(0, 89)}…` : line;
     const caller: Caller = { kind: by === 'core' ? 'core' : 'owner' };
@@ -517,7 +728,7 @@ function create(ctx: ModuleContext) {
     // the answer can take a while: by now it may be at work, closed or gone
     const s = store.sessions.get(idle.id);
     if (!s || !isFree(s) || activity.working(s.id)) return undefined;
-    await send(s.id, req.task, by, req.files ?? []);
+    await send(s.id, req.task, by, req.files ?? [], req.plan);
     return store.sessions.get(s.id) ?? s;
   }
 
@@ -602,7 +813,7 @@ function create(ctx: ModuleContext) {
         if (!s || !isFree(s)) throw new ActionError(`"${idle.title}" is not free any more. Ask the owner again whether to start a new agent.`);
         // the owner's choice for this task: a loop it had from an earlier task stays, "ask each step" is said only where it was offered
         if (choice.startsWith('usefree:') && !s.free) setFree(s, true);
-        await send(s.id, req.task, by, files);
+        await send(s.id, req.task, by, files, req.plan);
         return { session: store.sessions.get(s.id) ?? s, reused: true };
       }
       if (choice === 'always') ctx.actions.always('agent.dispatch');
@@ -626,6 +837,7 @@ function create(ctx: ModuleContext) {
       const { prev, thing, cwd, provider, effort, think, model } = await settle(req, by);
       const files = req.files?.length ? await pack(provider, model, req.files) : undefined;
       const now = Date.now();
+      if (prev) renew(prev, by);
       const s: Session = prev
         ? { ...prev, closed: undefined, kept: undefined, ...(by !== 'system' ? { asked: brief(req.said ?? req.task) ?? prev.asked } : {}), state: 'starting', controllable: true, ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}), updatedAt: now }
         : {
@@ -633,11 +845,13 @@ function create(ctx: ModuleContext) {
             ...(effort ? { effort } : {}), ...(think !== undefined ? { think } : {}),
             ...(req.takeover ? { continues: req.takeover.from.id } : {}),
             title: agentName(store.sessions.values()), task: (req.takeover ? req.takeover.from.task ?? req.takeover.from.title : req.task.split('\n')[0]).slice(0, 70) || basename(cwd), model, startedAt: now, updatedAt: now,
-            ...(req.free ? { free: { since: now } } : {}),
+            ...(req.free ? { free: { since: now } } : {}), ...(req.limits ? { limits: req.limits } : {}), portion: newPortion({}),
           };
+      if (req.plan) s.plan = true;
+      else if (req.plan === false) delete s.plan;
       if (files) ctx.use('attachments')!.use(req.files!, `session:${s.id}`);
       if (prev) store.clear(turnKey(prev.id));
-      const r: Running = { abort: new AbortController(), allowed: granted.get(s.id) ?? granted.set(s.id, new Set()).get(s.id)!, open: new Set(), again: new Map(), turn: 0, since: now };
+      const r: Running = { abort: new AbortController(), allowed: granted.get(s.id) ?? granted.set(s.id, new Set()).get(s.id)!, open: new Set(), again: new Map(), turn: 0, since: now, busy: new Set(), counted: now };
       running.set(s.id, r);
       if (req.parent && !prev) sender.set(s.id, `agent:${req.parent}`);
       save(s);
@@ -656,6 +870,8 @@ function create(ctx: ModuleContext) {
           store.saveItem(item);
           say(item);
           if (item.tool) {
+            if (item.tool.status === 'running') r.busy.add(item.id);
+            if (s.portion) s.portion.steps += 1;
             const act = activity.call(s.id, { id: item.id, parentItem: item.parentItem, ...item.tool, cwd: run.cwd });
             // a subagent's tools show on the map, but the session's step stays with its own work
             if (act && !item.parentItem) { s.step = act.text; showOnMap(s); }
@@ -666,15 +882,24 @@ function create(ctx: ModuleContext) {
           if (erased.has(s.id)) return;
           store.saveItem(item);
           say(item);
-          if (item.tool) activity.result(s.id, item.id, item.tool.status, item.tool.output);
+          if (item.tool) {
+            activity.result(s.id, item.id, item.tool.status, item.tool.output);
+            if (item.tool.status !== 'running') { r.busy.delete(item.id); watchLimit(s, r); }
+          }
         },
         patch: (fields) => {
           const worked = LIVE.has(s.state);
           Object.assign(s, fields);
+          // what a mandate cannot go on with ends as a failure: its time does not wait
+          if (fields.paused && ctx.use('policy')?.mandateOf(s.id)) { delete s.paused; s.state = 'failed'; }
+          if (s.paused && !LIVE.has(s.state) && worked) { s.state = 'idle'; s.step = pauseStep(s.paused, runLimits(s)); }
           save(s);
           if (worked && !LIVE.has(s.state)) turnOver(s, r);
+          else if (fields.usage) watchLimit(s, r);
         },
         permit: (tool) => permit(s, r, tool, run.cwd),
+        consult: (ask) => consult(s, r, ask),
+        extras: (x) => { extras.set(s.id, x); },
       };
 
       r.run = run;
@@ -766,7 +991,9 @@ function create(ctx: ModuleContext) {
       await runtime.stop(id); // one that waits for a follow-up
       s.closed = Date.now();
       delete s.kept;
+      delete s.paused;
       store.clear(turnKey(id));
+      store.clear(pauseKey(id));
       offMap(id);
     } else { delete s.closed; s.kept = Date.now(); }
     store.saveSession(s, at);
@@ -774,14 +1001,16 @@ function create(ctx: ModuleContext) {
   }
 
   /** Another model for a session of the same provider: from its next step where the provider can, else from the next turn. */
-  async function setModel(id: string, want: string, think?: boolean) {
+  async function setModel(id: string, want: string, think?: boolean, effort?: string) {
     const s = store.sessions.get(id);
     if (!s) throw new ActionError(`Session ${id} does not exist.`);
     if (!s.controllable) throw new ActionError('This session was started elsewhere; change its model there.');
     const provider = providers.get(s.provider);
     if (!provider) throw new ActionError(`Provider "${s.provider}" is not available.`);
     // only the switch for thinking: the model stays. Otherwise no name means the provider's default.
-    const change = want !== (s.model ?? '') && !(think !== undefined && !want);
+    const change = want !== (s.model ?? '') && !((think !== undefined || effort !== undefined) && !want);
+    const harder = effort !== undefined && effort !== (s.effort ?? '');
+    if (harder && effort && !provider.options?.effort?.includes(effort)) throw new ActionError(provider.options?.effort ? `${provider.name} knows these effort levels: ${provider.options.effort.join(', ')}.` : `${provider.name} has no effort setting.`);
     const no = change ? provider.refuseModel?.(want) : undefined;
     if (no) throw new ActionError(no);
     if (think !== undefined && !provider.options?.think) throw new ActionError(`${provider.name} has no switch for thinking.`);
@@ -791,7 +1020,14 @@ function create(ctx: ModuleContext) {
     }
     if (change) { s.model = want || undefined; if (r?.run) r.run.model = s.model; }
     if (think !== undefined) { s.think = think; if (r?.run) r.run.think = think; }
-    const said = [change ? `Model changed to ${want || 'the default'}.` : '', think === undefined ? '' : `Thinking switched ${think ? 'on' : 'off'}.`].filter(Boolean).join(' ');
+    if (harder) {
+      if (r?.handle?.setEffort) {
+        try { await r.handle.setEffort(effort || undefined); } catch (e) { throw new ActionError(`${provider.name} did not accept the effort: ${(e as Error).message}`); }
+      }
+      s.effort = effort || undefined;
+      if (r?.run) r.run.effort = s.effort;
+    }
+    const said = [change ? `Model changed to ${want || 'the default'}.` : '', harder ? `Effort changed to ${effort || 'the default'}.` : '', think === undefined ? '' : `Thinking switched ${think ? 'on' : 'off'}.`].filter(Boolean).join(' ');
     if (!said) return s;
     const turn = r?.turn ?? store.items(id).reduce((m, i) => Math.max(m, i.turn), 0);
     store.saveItem({ id: newId('i'), session: id, turn, ts: Date.now(), type: 'system', text: said });
@@ -826,6 +1062,7 @@ function create(ctx: ModuleContext) {
   }, 60_000);
   ctx.onStop(async () => {
     clearInterval(sweep);
+    clearInterval(watch);
     await Promise.all([...running.keys()].map((id) => runtime.stop(id)));
     calm.stop();
     activity.stop();
@@ -835,7 +1072,10 @@ function create(ctx: ModuleContext) {
   store.on('project.', showAll);
   store.on('mandate.', showAll);
 
-  return { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, settled: (id: string) => store.clear(turnKey(id)) };
+  /** After a restart nobody listens to the buttons of the questions about paused runs any more: they are asked again. */
+  const pausedAgain = () => { for (const s of store.sessions.values()) if (s.paused && !s.closed && [...store.attention.values()].some((a) => a.key === pauseKey(s.id))) offerGoOn(s); };
+
+  return { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, goOn, answerAsk, extrasOf, compact, pausedAgain, settled: (id: string) => { store.clear(turnKey(id)); store.clear(pauseKey(id)); const s = store.sessions.get(id); if (s?.paused) { delete s.paused; save(s); } } };
 }
 
 const refresh = new WeakMap<ModuleContext, () => void>();
@@ -846,9 +1086,10 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, settled } = create(ctx);
+    const { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, goOn, answerAsk, extrasOf, compact, pausedAgain, settled } = create(ctx);
     ctx.provide('agents', runtime);
     refresh.set(ctx, showAll);
+    pausedAgain();
     const { store } = ctx;
     const attachments = { type: 'array' as const, items: { type: 'string' as const }, description: 'files to hand on. Atlas: names of files the owner attached in this conversation, exactly as shown there' };
     const taken = (p: Record<string, Json>, caller: Caller) => {
@@ -856,6 +1097,7 @@ export default defineModule({
       if (!service && Array.isArray(p.attachments) && p.attachments.length) throw new ActionError('The attachments module is not loaded.');
       return service?.take(p.attachments, caller) ?? [];
     };
+    const limitsFrom = (raw: Json | undefined) => { try { return readLimits(raw); } catch (e) { throw new ActionError((e as Error).message); } };
     const sessionParam = { session: { type: 'string' as const, description: 'session id from agent.list' } };
     /** where a run works, so whoever started it can say so: project, folder, and branch (a mandate's worktree) */
     const started = (s: Session) => {
@@ -886,6 +1128,8 @@ export default defineModule({
           think: { type: 'boolean', description: 'local only: reason before each step' },
           free: { type: 'boolean', description: 'owner only: Autonomous Loop, the agent works in the project without asking for each step' },
           mandate: { type: 'object', description: 'optional mandate (owner only): { scope: { project, branch? }, minutes, budget: { kind, amount? } }' },
+          plan: { type: 'boolean', description: 'claude only: the agent works out a plan first and changes nothing until the owner approves it' },
+          limits: { type: 'object', description: 'owner only: where the run pauses, instead of the settings: { steps?, minutes?, costUsd?, tokens? }; 0: no limit' },
         },
         required: ['project'],
       },
@@ -896,6 +1140,7 @@ export default defineModule({
         const { req, note: other } = await fitted({
           project: String(p.project), provider: String(p.provider ?? 'auto'), task: task || `See the attached files: ${files.map((f) => f.name).join(', ')}`, ...(task ? {} : { said: '' }), files, ...(caller.kind === 'agent' && caller.session ? { parent: caller.session } : {}),
           model: p.model ? String(p.model) : undefined, effort: p.effort ? String(p.effort) : undefined, think: typeof p.think === 'boolean' ? p.think : undefined, mandate: caller.kind === 'owner' ? (p.mandate as never) : undefined,
+          ...(p.plan === true ? { plan: true } : {}), ...(caller.kind === 'owner' ? { limits: limitsFrom(p.limits) } : {}),
         } as Dispatch, authorOf(caller.kind));
         const { session: s, proposal, reused, steps } = await begin(req, authorOf(caller.kind), { ask: caller.ask, free: caller.kind === 'owner' && p.free === true, atlas: caller.kind === 'core' });
         store.ui({ c: 'focus', thing: `agent:${s.id}` });
@@ -938,25 +1183,80 @@ export default defineModule({
       asks: true,
       asksItself: true,
       description: 'Send a follow-up instruction to an agent session (resumes it if it has ended). Atlas cannot instruct a session that works under a mandate or in an "on request" place.',
-      params: { type: 'object', properties: { ...sessionParam, text: { type: 'string', description: 'the instruction' }, attachments }, required: ['session'] },
+      params: { type: 'object', properties: { ...sessionParam, text: { type: 'string', description: 'the instruction' }, attachments, plan: { type: 'boolean', description: 'claude only: true: work out a plan first, changing nothing until the owner approves it. false: no longer (owner only). Left out: as it is' } }, required: ['session'] },
       handler: async (p, caller) => {
         const files = taken(p, caller);
         const text = String(p.text ?? '');
         if (!text.trim() && !files.length) throw new ActionError('"agent.send" needs "text".');
         await steerFree(String(p.session), text, caller, files);
-        return sendAs(String(p.session), text, authorOf(caller.kind), files);
+        // only the owner takes back that a plan needs their approval
+        return sendAs(String(p.session), text, authorOf(caller.kind), files, p.plan === true || (p.plan === false && caller.kind === 'owner') ? p.plan : undefined);
+      },
+    });
+    ctx.action({
+      name: 'agent.goOn',
+      description: 'Let a run go on that paused at one of its limits or at the subscription limit. It gets another portion of the same size.',
+      audience: 'owner',
+      handover: false,
+      params: { type: 'object', properties: sessionParam, required: ['session'] },
+      handler: (p) => goOn(String(p.session)),
+    });
+    ctx.action({
+      name: 'agent.answer',
+      description: 'Answer what an agent asks: its questions, or whether its plan is approved.',
+      audience: 'owner',
+      handover: false,
+      params: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'attention item id' }, option: { type: 'string', description: 'plan: approve or keep (keep planning)' },
+          text: { type: 'string', description: 'plan: what to change' }, answers: { type: 'object', description: 'questions: the answer by the text of the question; several choices separated by commas' },
+        },
+        required: ['id'],
+      },
+      handler: (p) => answerAsk(String(p.id), p),
+    });
+    ctx.action({
+      name: 'agent.compact',
+      description: 'Shorten the context of an agent session: the agent sums up what happened so far and goes on with that. Between two turns.',
+      audience: 'owner',
+      params: { type: 'object', properties: sessionParam, required: ['session'] },
+      handler: (p) => compact(String(p.session)),
+    });
+    ctx.action({
+      name: 'agent.extras',
+      description: 'The commands, skills and MCP servers an agent session has, as the agent program reports them.',
+      audience: 'owner',
+      params: { type: 'object', properties: sessionParam, required: ['session'] },
+      handler: async (p) => {
+        const s = store.sessions.get(String(p.session));
+        return { ...(await extrasOf(String(p.session))), ...(s?.provider === 'claude' && s.project ? { hooks: !ctx.config.value.agents?.withoutHooks.includes(s.project) } : {}) } as unknown as Json;
+      },
+    });
+    ctx.action({
+      name: 'agent.hooks',
+      description: 'Whether Claude Code runs in a project start with hooks and with the MCP servers of the project\'s .mcp.json. It applies from the next start of a run.',
+      audience: 'owner',
+      handover: false,
+      params: { type: 'object', properties: { project: { type: 'string', description: 'project id' }, on: { type: 'boolean', description: 'false: without them' } }, required: ['project', 'on'] },
+      handler: (p) => {
+        const id = String(p.project);
+        if (store.things.get(id)?.kind !== 'project') throw new ActionError(`Project "${id}" was not found.`);
+        const without = (ctx.config.value.agents?.withoutHooks ?? []).filter((x) => x !== id);
+        const own = ctx.config.file.agents;
+        ctx.config.set('agents', { ...(own && typeof own === 'object' && !Array.isArray(own) ? (own as Record<string, Json>) : {}), withoutHooks: p.on === false ? [...without, id] : without });
       },
     });
     ctx.action({
       name: 'agent.model',
-      description: 'Change the model of an agent session (same provider); it applies from the next step or turn.',
+      description: 'Change the model or the effort of an agent session (same provider); it applies from the next step or turn.',
       audience: 'owner',
-      params: { type: 'object', properties: { ...sessionParam, model: { type: 'string', description: 'model name; empty: the default' }, think: { type: 'boolean', description: 'local only: reason before each step' } }, required: ['session'] },
+      params: { type: 'object', properties: { ...sessionParam, model: { type: 'string', description: 'model name; empty: the default, or with think or effort: as it is' }, think: { type: 'boolean', description: 'local only: reason before each step' }, effort: { type: 'string', description: 'claude, codex: how hard it works (low, medium, high, xhigh, max); empty: the default' } }, required: ['session'] },
       handler: async (p, caller) => {
         const at = store.sessions.get(String(p.session))?.provider;
         const want = String(p.model ?? '');
         const model = want && at && caller.via === 'core' ? (await fitModel(ctx.use, at, want)).model ?? '' : want;
-        return (await setModel(String(p.session), model, typeof p.think === 'boolean' ? p.think : undefined)) as unknown as Json;
+        return (await setModel(String(p.session), model, typeof p.think === 'boolean' ? p.think : undefined, typeof p.effort === 'string' ? p.effort : undefined)) as unknown as Json;
       },
     });
     ctx.action({

@@ -1,0 +1,33 @@
+/* A plan or questions of an agent (ask.tsx), and what a run offers beside its text field (panels/agents/runtools.tsx). */
+.ask { margin-top: 6px; min-width: 0; }
+.askplan { max-height: min(60vh, 560px); overflow-y: auto; padding: 8px 12px; border: 1px solid var(--l1); border-radius: 10px; background: var(--page); font-size: 13px; scrollbar-width: thin; scrollbar-color: var(--l2) transparent; }
+.need .askplan { max-height: 180px; }
+.ask .inp { margin-top: 8px; }
+.ask .acts { margin-top: 8px; }
+.askwhy { margin-top: 6px; font-size: 12px; color: var(--mu); }
+.askq { min-width: 0; margin: 0 0 10px; padding: 0; border: 0; }
+.askq legend { padding: 0; font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.askq legend small { margin-left: 8px; font-size: 11.5px; font-weight: 400; color: var(--mu); }
+.askopt { display: block; width: 100%; margin-top: 6px; padding: 7px 11px; text-align: left; border: 1px solid var(--l2); border-radius: 10px; background: var(--c2); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.askopt:hover { border-color: var(--tealL); background: var(--c3); }
+.askopt.on { border-color: var(--tealL); background: var(--tealS); }
+.askopt b { display: block; font-weight: 600; color: var(--tx); }
+.askopt span { display: block; font-size: 12px; color: var(--mu); }
+
+.pausebar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; padding: 7px 8px 7px 12px; border: 1px solid var(--warnL); border-radius: 10px; background: color-mix(in srgb, var(--color-warn) 6%, transparent); font-size: 12.5px; color: var(--tx2); }
+.pausebar span { flex: 1; min-width: 180px; }
+.ctxrow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 12px; color: var(--tx2); }
+.ctxbar { position: relative; width: 90px; height: 5px; border-radius: 3px; background: var(--c3); overflow: hidden; }
+.ctxbar i { position: absolute; inset: 0 auto 0 0; background: var(--tealT); }
+.ctxbar.warn i { background: var(--warn); }
+.planchip { display: inline-flex; flex: none; margin-right: 6px; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 9px; background: var(--tealS); color: var(--tealT); font-size: 12px; white-space: nowrap; }
+.mfind { position: sticky; top: -6px; z-index: 1; padding: 6px 2px 4px; background: var(--c1); }
+.mi .st { grid-column: 2; font-size: 11.5px; color: var(--mu); white-space: nowrap; }
+.mi .st.ok { color: var(--ok); } .mi .st.warn { color: var(--warn); } .mi .st.bad { color: var(--bad); }
+.phone .askopt { min-height: 48px; }
+.phone .planchip { height: 36px; }
+.dcheck { display: flex; align-items: flex-start; gap: 9px; margin-top: 10px; font-size: 12.5px; cursor: pointer; }
+.dcheck input { width: 16px; height: 16px; margin-top: 1px; flex: none; accent-color: var(--color-teal); }
+.dcheck b { display: block; font-weight: 600; }
+.phone .dcheck { min-height: 44px; }
+.mmenu > .mthink:first-child { border-top: 0; margin-top: 0; padding-top: 5px; }
