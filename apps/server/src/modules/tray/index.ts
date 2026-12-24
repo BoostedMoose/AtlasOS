@@ -39,7 +39,9 @@ export default defineModule({
       c.stdin.on('error', () => {});
       createInterface({ input: c.stdout }).on('line', (line) => {
         const word = line.trim();
-        if (word === 'restart' || word === 'stop') void ctx.call(`server.${word}`).catch((e) => ctx.log.warn(e));
+        if (word === 'restart') void ctx.call('server.restart').catch((e) => ctx.store.notice('AtlasOS was not restarted', (e as Error).message, undefined, { level: 2, key: 'tray:restart' }));
+        // the menu has asked already; whoever clicks there sits at the computer
+        if (word === 'stop') void ctx.call('server.stop', { confirm: true }).catch((e) => ctx.log.warn(e));
       });
       c.on('error', (e) => { ctx.log.warn('the taskbar icon could not be started:', e.message); });
       c.on('close', (code) => {

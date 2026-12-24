@@ -25,7 +25,7 @@ function pick(): Autostart {
   return none('Starting with the computer is only built for Windows and Linux.');
 }
 
-/** Started with the computer by boot.ts, this server ends when the owner signs in, so that AtlasOS can start on the
+/** Started with the computer (boot.ts), this server ends when the owner signs in, so that AtlasOS can start on the
  *  desktop. An agent at work, or one that waits for an answer, is not cut off: it ends its turn first. */
 function stepAside(ctx: ModuleContext) {
   if (!process.send) return;
@@ -34,15 +34,13 @@ function stepAside(ctx: ModuleContext) {
   const look = () => {
     if (busy()) return;
     clearInterval(timer);
-    void ctx.call('server.stop').catch((e) => ctx.log.warn(e));
+    void ctx.call('server.stop', { confirm: true }).catch((e) => ctx.log.warn(e));
   };
   process.on('message', (m) => {
     if (m !== STEP_ASIDE || timer) return;
     ctx.log.info(`the owner signed in${busy() ? '; waiting for the agents to finish' : ''}`);
     timer = setInterval(look, 2000);
   });
-  // boot.ts is gone, e.g. the task was ended: without it nobody would start this server again or let it step aside
-  process.on('disconnect', () => void ctx.call('server.stop').catch(() => {}));
   ctx.onStop(() => clearInterval(timer));
 }
 

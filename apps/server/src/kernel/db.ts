@@ -6,6 +6,9 @@ import { DATA_DIR } from './config.ts';
 
 export type Row = Record<string, unknown>;
 
+/** SQLite says that the file is damaged (SQLITE_CORRUPT) or no database at all (SQLITE_NOTADB). */
+export const damaged = (e: unknown) => [11, 26].includes(Number((e as { errcode?: number })?.errcode) & 0xff);
+
 export class Db {
   raw: DatabaseSync;
 
@@ -21,8 +24,11 @@ export class Db {
     const done = new Set(this.all<{ step: number }>('SELECT step FROM _migrations WHERE module = ?', module).map((r) => r.step));
     steps.forEach((sql, step) => {
       if (done.has(step)) return;
-      this.raw.exec(sql);
-      this.run('INSERT INTO _migrations (module, step) VALUES (?, ?)', module, step);
+      // the step and its mark together: a crash in between would run it a second time, on tables that exist
+      this.tx(() => {
+        this.raw.exec(sql);
+        this.run('INSERT INTO _migrations (module, step) VALUES (?, ?)', module, step);
+      });
     });
   }
 

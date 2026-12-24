@@ -58,7 +58,7 @@ export default defineModule({
       usage: async () => ({ bytes: (await folderSize(join(DATA_DIR, 'harness', 'worktrees'))).bytes }),
     });
     part({
-      id: 'backups', name: 'Backups before updates', about: 'Folders named backup-… in the data folder. AtlasOS does not remove them by itself.',
+      id: 'backups', name: 'Backups', about: 'Folders named backup-… in the data folder. Of its own daily ones AtlasOS keeps the last 7 and one for each of 4 weeks; others stay until you remove them.',
       usage: async () => {
         const names = existsSync(DATA_DIR) ? readdirSync(DATA_DIR).filter((n) => n.startsWith('backup-')) : [];
         const sizes = await Promise.all(names.map((n) => folderSize(join(DATA_DIR, n))));

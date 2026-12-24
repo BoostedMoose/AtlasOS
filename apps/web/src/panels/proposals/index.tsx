@@ -205,6 +205,8 @@ function ReviewBox({ p, r }: { p: Full; r: Review }) {
   const [confirm, setConfirm] = useState<'accept' | 'dismiss' | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [restart, setRestart] = useState(false);
+  /** the server refused because agents are working */
+  const [refused, setRefused] = useState(false);
   const going = useAtlas((s) => s.goingDown === 'restart');
   const added = r.files.reduce((s, f) => s + f.added, 0);
   const deleted = r.files.reduce((s, f) => s + f.deleted, 0);
@@ -251,8 +253,8 @@ function ReviewBox({ p, r }: { p: Full; r: Review }) {
           <div className="pp-note">{result}</div>
           {restart && (
             <div className="acts" style={{ marginTop: 8 }}>
-              <Btn kind="pri" disabled={going} onClick={() => call('server.restart').catch(() => undefined)}>
-                {going ? 'Restarting…' : 'Restart AtlasOS now'}
+              <Btn kind={refused ? 'danger' : 'pri'} disabled={going} onClick={() => call('server.restart', refused ? { force: true } : {}).catch(() => setRefused(true))}>
+                {going ? 'Restarting…' : refused ? 'Restart anyway' : 'Restart AtlasOS now'}
               </Btn>
             </div>
           )}

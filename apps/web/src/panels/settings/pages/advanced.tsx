@@ -84,7 +84,7 @@ function RestartCard() {
       {!restart.available ? <Unavailable /> : (
         <>
           <p className="m-0 text-[12.5px] leading-snug text-muted">
-            Stops AtlasOS and starts it again, for example after a new module was accepted or a port was changed. It works when AtlasOS was started with start.cmd or start.sh; started by hand, it only stops.
+            Stops AtlasOS and starts it again, for example after a new module was accepted or a port was changed. If the new version does not start, the last one that ran well takes its place. It works when AtlasOS was started with start.cmd or start.sh; started by hand, it only stops.
           </p>
           <p className="m-0 text-[12.5px] leading-snug text-muted">
             Stopping ends the agents AtlasOS runs, saves everything and closes it. Apps it started keep running, unless they are set not to.
@@ -92,16 +92,17 @@ function RestartCard() {
           <div className="flex flex-wrap items-center gap-2">
             {going ? <Button kind="ghost" busy>Restarting…</Button> : <ConfirmButton
               label="Restart AtlasOS"
-              confirm={`Restart now? It takes a few seconds; this page shows how far it is and reconnects on its own.${ending}`}
+              confirm={`Restart now? It takes a few seconds; this page shows how far it is and reconnects on its own. While agents work, it asks once more.`}
               busy={restart.busy}
               onConfirm={() => void restart.run()}
             />}
+            {!going && restart.error && ending && <Button kind="danger" busy={restart.busy} onClick={() => void restart.run({ force: true })}>Restart anyway</Button>}
             {stop.available && (
               <ConfirmButton
                 label="Stop AtlasOS"
-                confirm={`Stop now? It can only be started again on its own computer.${ending}`}
+                confirm={`Stop now? Nobody can switch it on again from here: AtlasOS stays off until someone starts it at its own computer.${ending}`}
                 busy={stop.busy}
-                onConfirm={() => void stop.run()}
+                onConfirm={() => void stop.run({ confirm: true })}
               />
             )}
           </div>

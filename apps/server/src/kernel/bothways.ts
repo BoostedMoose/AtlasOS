@@ -20,9 +20,12 @@ export function split(server: Server, kind: 'http' | 'https', other: Server, soc
     const done = () => clearTimeout(timer);
     socket.on('error', drop);
     socket.once('close', done);
+    // closed without a word (the keeper looks whether the port answers): nobody else would end it, and a stop would wait for it
+    socket.once('end', drop);
     socket.once('data', (first: Buffer) => {
       done();
       socket.off('close', done);
+      socket.off('end', drop);
       socket.pause();
       socket.unshift(first);
       if ((first[0] === TLS) === (kind === 'https')) for (const l of own) l.call(server, socket);

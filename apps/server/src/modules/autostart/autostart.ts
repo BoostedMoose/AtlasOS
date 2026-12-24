@@ -30,7 +30,7 @@ const APPROVED = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\
 const NAME = 'AtlasOS';
 
 /** Without a window: AtlasOS is reached through its icon next to the clock (modules/tray). What it would print there
- *  goes into data/server.log, written anew at each sign-in (see start-background.cmd). */
+ *  goes into data/server.log, which the keeper writes (keeper.ts). */
 export const windowsCommand = (root: string, script = 'start-signin.cmd') => `conhost.exe --headless cmd.exe /c call "${join(root, script)}"`;
 /** The start with the computer, before anyone signs in. It needs administrator rights, so boot-start.ps1 sets it up. */
 export const BOOT_TASK = 'AtlasOS at boot';

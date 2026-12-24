@@ -1,19 +1,48 @@
 // AtlasOS server. Start with: node apps/server/src/index.ts  (or start.cmd / start.sh in the AtlasOS folder)
-import { readFileSync } from 'node:fs';
+// or, only to see whether this code starts: node apps/server/src/index.ts --check
+import { CHECKING, missing } from './kernel/startcheck.ts'; // first: with --check it turns all folders to throwaway ones
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_FILE, ConfigStore, ROOT, detect } from './kernel/config.ts';
-import { Db } from './kernel/db.ts';
+import { CODE, CONFIG_FILE, ConfigStore, DATA_DIR, KEEPER, ROOT, detect } from './kernel/config.ts';
+import { Db, damaged } from './kernel/db.ts';
 import { Store } from './kernel/store.ts';
 import { ActionError, Actions } from './kernel/actions.ts';
 import type { Caller, Params } from './kernel/actions.ts';
 import { Http } from './kernel/http.ts';
 import { ModuleHost } from './kernel/module.ts';
+import { atWork, endedBy, endedText } from './kernel/atwork.ts';
 import { changes, sectionsWith, withChanges } from './kernel/changes.ts';
-import type { Json, Thing } from '@atlas/protocol';
+import type { Json, Session, Thing } from '@atlas/protocol';
+
+/** Exit code for a new start; the keeper (keeper.ts) answers it at once. */
+const RESTART = 75;
+/** Exit code for a database that cannot be read: an older version of the code would not help. */
+const DAMAGED = 77;
+let ending: number | undefined;
+// the state after an error nobody caught is unknown: end, and let the keeper start again
+process.on('uncaughtException', (e) => {
+  console.error(`[crash] ${new Date().toISOString()}`, e);
+  process.exit(ending ?? 1);
+});
+process.on('unhandledRejection', (e) => console.error('[unhandled]', e));
 
 const config = new ConfigStore();
-const db = new Db();
-const store = new Store(db);
+/** The database, and the runs that were at work when AtlasOS last ended without saying so (a crash, a power cut). */
+function openStore() {
+  try {
+    const db = new Db();
+    const known = db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'");
+    const cut = known ? db.all<{ json: string }>("SELECT json FROM sessions WHERE json_extract(json, '$.state') IN ('running', 'starting', 'waiting')").map((r) => JSON.parse(r.json) as Session) : [];
+    return { db, store: new Store(db), cut: cut.filter(atWork) };
+  } catch (e) {
+    if (!damaged(e)) throw e;
+    const last = readdirSync(DATA_DIR).filter((n) => n.startsWith('backup-') && existsSync(join(DATA_DIR, n, 'atlas.db'))).sort().at(-1);
+    console.error(`[start] The database data/atlas.db is damaged (${(e as Error).message}). AtlasOS changed nothing. ${last
+      ? `The newest backup is data/${last}.` : 'There is no backup.'} How to put one back: docs/BUILD.md, "Starting, keeper, fallback, backups".`);
+    process.exit(DAMAGED);
+  }
+}
+const { db, store, cut } = openStore();
 const actions = new Actions(store);
 const http = new Http(config, store, actions);
 const modules = new ModuleHost({ config, db, store, actions, http });
@@ -94,9 +123,26 @@ actions.register('kernel', {
   },
 });
 
+/** Runs that ended with the server; they can be resumed. */
+function tellEnded(title: string, runs: Session[]) {
+  store.notice(title, endedText(runs), undefined, { level: 2, key: 'server:ended-runs' });
+}
+
 config.onChange((_c, changed) => store.emit('config.changed', { text: changed.join(', '), data: { changed } }));
 
-await modules.loadAll([join(import.meta.dirname, 'modules'), join(ROOT, 'modules')]);
+await modules.loadAll([join(import.meta.dirname, 'modules'), join(CODE, 'modules')]);
+const lacking = missing(modules.loaded);
+for (const text of lacking) console.error(`[start] AtlasOS cannot be used: ${text}`);
+if (CHECKING) {
+  await new Promise((r) => setTimeout(r, 500)); // for what fails right after the start
+  if (!lacking.length) console.log(`[check] starts: ${modules.loaded.filter((m) => m.ok).length} of ${modules.loaded.length} modules`);
+  // closes their files, so that the folder can go
+  await Promise.race([modules.stopAll(), new Promise((r) => setTimeout(r, 5000))]);
+  try { db.raw.close(); } catch { /* it goes with its folder */ }
+  process.exit(lacking.length ? 1 : 0);
+}
+// nobody could sign in or repair it from outside; the keeper then starts the last good version
+if (lacking.length && KEEPER.strict) process.exit(1);
 // what waited for an answer before this start (an agent's approval, Atlas's request, an app that needs the GPU) has nobody listening any more
 for (const a of [...store.attention.values()]) {
   if (a.createdAt < performance.timeOrigin && (a.kind === 'permission' || (a.kind === 'question' && typeof a.data?.holder === 'string'))) store.withdrawAttention(a.id);
@@ -117,15 +163,13 @@ showIssues();
 config.onIssues(showIssues);
 await http.listen();
 store.emit('server.started', { text: `AtlasOS ${http.version}` });
+if (cut.length) tellEnded('AtlasOS ended unexpectedly while agents were working', cut);
 
-/** Exit code that start.cmd and start.sh answer with a new start. */
-const RESTART = 75;
 /** a module or connection that does not come to an end must not keep the server alive */
 const STOP_MS = 20_000;
-let stopping = false;
 async function stop(code = 0) {
-  if (stopping) return;
-  stopping = true;
+  if (ending !== undefined) return;
+  ending = code;
   setTimeout(() => { console.error(`[stop] not finished after ${STOP_MS / 1000} s, ending anyway`); process.exit(code); }, STOP_MS).unref();
   await modules.stopAll();
   await http.close().catch(() => {});
@@ -134,9 +178,13 @@ async function stop(code = 0) {
 }
 actions.register('kernel', {
   name: 'server.restart',
-  description: 'Restart the AtlasOS server (owner only), e.g. after a new module was accepted. Works when AtlasOS was started with start.cmd or start.sh; started by hand it only stops.',
+  description: 'Restart the AtlasOS server (owner only), e.g. after a new module was accepted. Refuses while agents are working, unless force is set: their runs end. Works when AtlasOS was started with start.cmd or start.sh; started by hand it only stops.',
   audience: 'owner',
-  handler: () => {
+  params: { type: 'object', properties: { force: { type: 'boolean', description: 'restart although agents are working; their runs end and can be resumed with a message' } } },
+  preview: (p) => { endedBy(store.sessions.values(), p.force === true); return undefined; },
+  handler: (p) => {
+    const ended = endedBy(store.sessions.values(), p.force === true);
+    if (ended.length) tellEnded('The restart ended runs that were at work', ended);
     store.emit('server.restarting', { text: 'AtlasOS restarts' });
     setTimeout(() => void stop(RESTART), 300);
     return { restarting: true };
@@ -144,10 +192,12 @@ actions.register('kernel', {
 });
 actions.register('kernel', {
   name: 'server.stop',
-  description: 'Stop the AtlasOS server (owner only). It stays off until it is started again on its own computer.',
+  description: 'Switch AtlasOS off (owner only). It stays off until someone starts it at its own computer: it cannot be switched on again from another device. To start it anew use server.restart.',
   audience: 'owner',
   handover: false,
-  handler: () => {
+  params: { type: 'object', properties: { confirm: { type: 'boolean', description: 'true: yes, switch it off, although nobody can switch it on from outside' } }, required: ['confirm'] },
+  handler: (p) => {
+    if (p.confirm !== true) throw new ActionError('AtlasOS stays off until someone starts it at its own computer. Set "confirm" to true if that is meant; "server.restart" starts it anew.');
     store.emit('server.stopping', { text: 'AtlasOS stops' });
     setTimeout(() => void stop(), 300);
     return { stopping: true };
@@ -158,4 +208,5 @@ process.on('SIGTERM', () => void stop());
 // closing the console window on Windows, or the terminal on Linux
 process.on('SIGHUP', () => void stop());
 if (process.platform === 'win32') process.on('SIGBREAK', () => void stop());
-process.on('unhandledRejection', (e) => console.error('[unhandled]', e));
+// the keeper is gone or wants the server to end: without it nobody would start this server again
+if (process.send) process.on('disconnect', () => void stop());

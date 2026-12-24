@@ -14,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { WebSocket } from 'ws';
 import type { ClientMessage, Json, ServerMessage } from '@atlas/protocol';
-import { DATA_DIR, ROOT } from './config.ts';
+import { DATA_DIR, WEB_DIST } from './config.ts';
 import type { ConfigStore } from './config.ts';
 import type { Store } from './store.ts';
 import { ActionError } from './actions.ts';
@@ -162,7 +162,7 @@ export class Http {
       socket.on('error', () => this.sockets.delete(socket));
     });
 
-    const dist = join(ROOT, 'apps', 'web', 'dist');
+    const dist = WEB_DIST;
     if (existsSync(dist)) {
       // files are looked up per request, so a rebuilt web app is served without a server restart
       await app.register(fastifyStatic, { root: dist });

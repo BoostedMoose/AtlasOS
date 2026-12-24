@@ -1,37 +1,16 @@
 // Runs AtlasOS from the start of the computer until the owner signs in (Windows, scheduled task from boot-start.ps1).
-// Nobody watches a server without a sign-in, so it is started again after a crash. At the sign-in it steps aside, once
-// no agent is at work (see index.ts), and signin.ts starts AtlasOS on the desktop.
-import { execFile, spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { closeSync, openSync, rmSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
-import { BEAT_MS, BOOT_FILE, BOOT_LOG, ROOT, SIGNIN_FILE, STEP_ASIDE, answers, at, justSignedIn, port, sleep, write } from './turns.ts';
+// The keeper does the work (keeper.ts). At the sign-in it steps aside, once no agent is at work (see index.ts), and
+// signin.ts starts AtlasOS on the desktop; it takes over again when nobody is in charge any more, e.g. after a sign-out.
+import { execFile } from 'node:child_process';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-/** the server asks for a new start with this exit code (index.ts of the server) */
-const RESTART = 75;
-const SETTLED_MS = 10 * 60_000;
-const MAX_WAIT_MS = 5 * 60_000;
-
-const started = Date.now();
-if (justSignedIn(at(SIGNIN_FILE)) || await answers(port())) process.exit(0);
-const beat = () => { try { write(BOOT_FILE, { at: Date.now() }); } catch { /* the next beat */ } };
-beat();
-
-const log = openSync(BOOT_LOG, 'w');
-const say = (text: string) => writeSync(log, `[boot] ${new Date().toISOString()} ${text}\n`);
+const ROOT = resolve(import.meta.dirname, '../../../../..');
+const DATA = process.env.ATLAS_DATA ?? join(ROOT, 'data');
+const say = (text: string) => { try { appendFileSync(join(DATA, 'server.log'), `[boot] ${new Date().toISOString()} ${text}\n`); } catch { /* another program holds the log */ } };
+mkdirSync(DATA, { recursive: true });
 say('started with the computer');
-
-let child: ChildProcess | undefined;
-let aside = false;
-setInterval(() => {
-  beat();
-  if (!aside && at(SIGNIN_FILE) >= started) {
-    aside = true;
-    say('the owner signed in: AtlasOS moves to the desktop as soon as no agent is at work');
-  }
-  // every time: a server that is still starting does not listen yet
-  if (aside && child?.connected) child.send(STEP_ASIDE, () => {});
-}, BEAT_MS);
 
 // Network drives with a letter belong to a sign-in, so here they are missing. The same ones are connected, with the
 // access Windows has stored. Not waited for: the network may take a while, and AtlasOS notices a place that appears.
@@ -54,26 +33,11 @@ if (process.platform === 'win32' && !process.env.ATLAS_DATA) {
   });
 }
 
-const run = () => new Promise<number>((done) => {
-  child = spawn(process.execPath, [join(ROOT, 'apps', 'server', 'src', 'index.ts')], { cwd: ROOT, windowsHide: true, stdio: ['ignore', log, log, 'ipc'] });
-  child.on('error', (e) => { say(`could not start: ${e.message}`); done(1); });
-  child.on('exit', (code) => done(code ?? 1));
-});
-
-let wait = 10_000;
-while (!aside) {
-  if (await answers(port())) { say('another server answers already'); break; }
-  const from = Date.now();
-  const code = await run();
-  child = undefined;
-  if (code === 0) break; // stopped on purpose
-  if (code === RESTART || aside) continue;
-  if (Date.now() - from > SETTLED_MS) wait = 10_000;
-  say(`the server ended (${code}), next start in ${wait / 1000} s`);
-  await sleep(wait);
-  wait = Math.min(wait * 2, MAX_WAIT_MS);
+let keeper: typeof import('../../keeper.ts');
+try {
+  keeper = await import('../../keeper.ts');
+} catch (e) {
+  say(`the keeper itself is broken, the one of the last good version is used: ${(e as Error).message}`);
+  keeper = await import(pathToFileURL(join(ROOT, '.scratch', 'last-good', 'apps', 'server', 'src', 'keeper.ts')).href);
 }
-say('done');
-closeSync(log);
-rmSync(BOOT_FILE, { force: true });
-process.exit(0);
+process.exit(await keeper.keepThis(true));
