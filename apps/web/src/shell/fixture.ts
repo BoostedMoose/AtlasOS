@@ -344,7 +344,7 @@ async function action(name: string, p: Record<string, Json>): Promise<Json> {
     case 'job.list':
       return D.fixtureJobs as unknown as Json;
     case 'config.get':
-      return { value: { core: { think: core.think, provider: core.provider, fallbackModel: core.model || 'claude-haiku-5-5' }, providers: { local: { model: 'demo-7b' } }, agents: { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] }, places: [], machines: [], apps: [] }, file: {}, problems: [] };
+      return { value: { core: { think: core.think, provider: core.provider, fallbackModel: core.model || 'claude-haiku-5-5' }, providers: { local: { model: 'demo-7b' } }, agents: { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withHooks: [] }, places: [], machines: [], apps: [] }, file: {}, problems: [] };
     case 'core.think':
       core.think = !!p.on;
       return null;

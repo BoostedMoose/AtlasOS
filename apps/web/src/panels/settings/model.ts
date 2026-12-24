@@ -47,7 +47,7 @@ export interface Cfg {
   /** newer servers */
   terminal?: { enabled: boolean };
   /** newer servers */
-  agents?: { limits: { steps: number; minutes: number; costUsd: number; tokens: number }; continueAfterReset: boolean; withoutHooks: string[] };
+  agents?: { limits: { steps: number; minutes: number; costUsd: number; tokens: number }; continueAfterReset: boolean; withHooks: string[] };
   git: string;
   limits: { memoryChars: number; briefingSectionChars: number; startContextChars: number };
   notifications: { quietHours: { enabled: boolean; from: string; to: string }; agentFinished: { enabled: boolean; minMinutes: number } };

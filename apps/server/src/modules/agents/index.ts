@@ -1230,21 +1230,22 @@ export default defineModule({
       params: { type: 'object', properties: sessionParam, required: ['session'] },
       handler: async (p) => {
         const s = store.sessions.get(String(p.session));
-        return { ...(await extrasOf(String(p.session))), ...(s?.provider === 'claude' && s.project ? { hooks: !ctx.config.value.agents?.withoutHooks.includes(s.project) } : {}) } as unknown as Json;
+        return { ...(await extrasOf(String(p.session))), ...(s?.provider === 'claude' && s.project ? { hooks: !!ctx.config.value.agents?.withHooks.includes(s.project) } : {}) } as unknown as Json;
       },
     });
     ctx.action({
       name: 'agent.hooks',
-      description: 'Whether Claude Code runs in a project start with hooks and with the MCP servers of the project\'s .mcp.json. It applies from the next start of a run.',
+      description: 'Whether Claude Code runs in a project start with hooks and with the MCP servers of the project\'s .mcp.json. Without them is the standard. It applies from the next start of a run.',
       audience: 'owner',
       handover: false,
       params: { type: 'object', properties: { project: { type: 'string', description: 'project id' }, on: { type: 'boolean', description: 'false: without them' } }, required: ['project', 'on'] },
       handler: (p) => {
         const id = String(p.project);
         if (store.things.get(id)?.kind !== 'project') throw new ActionError(`Project "${id}" was not found.`);
-        const without = (ctx.config.value.agents?.withoutHooks ?? []).filter((x) => x !== id);
+        // without them is the standard: a project gets them only when the owner said so
+        const others = (ctx.config.value.agents?.withHooks ?? []).filter((x) => x !== id);
         const own = ctx.config.file.agents;
-        ctx.config.set('agents', { ...(own && typeof own === 'object' && !Array.isArray(own) ? (own as Record<string, Json>) : {}), withoutHooks: p.on === false ? [...without, id] : without });
+        ctx.config.set('agents', { ...(own && typeof own === 'object' && !Array.isArray(own) ? (own as Record<string, Json>) : {}), withHooks: p.on === true ? [...others, id] : others });
       },
     });
     ctx.action({

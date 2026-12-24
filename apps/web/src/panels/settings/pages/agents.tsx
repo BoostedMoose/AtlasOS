@@ -7,7 +7,7 @@ import { Card, Field, Link, NumberInput, Page, SaveBar, Switch, Tag } from '../u
 
 /** Where every run pauses: settings of the server. */
 function Limits() {
-  const n = useSectionDraft('agents', ['withoutHooks']);
+  const n = useSectionDraft('agents', ['withHooks']);
   const limit = (key: string) => n.field<number>(['limits', key]);
   const after = n.field<boolean>(['continueAfterReset']);
   const field = (key: string, label: string, help: string) => {

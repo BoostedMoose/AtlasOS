@@ -255,9 +255,9 @@ export function createProvider(deps: ProviderDeps): AgentProvider {
     };
 
     // No settingSources: Claude Code loads the user's and the project's own settings, with their skills, commands, hooks and
-    // MCP servers. Hooks and servers are programs that start without a question; the owner can switch them off per project.
-    // The hook above belongs to AtlasOS and still runs then.
-    const without = !!run.session.project && !!config.value.agents?.withoutHooks.includes(run.session.project);
+    // MCP servers. Hooks and servers are programs that start without a question, so a run starts without them unless the
+    // owner switched them on for its project. The hook above belongs to AtlasOS and still runs then.
+    const without = !(run.session.project && config.value.agents?.withHooks.includes(run.session.project));
 
     const q: Query = query({
       prompt: input,

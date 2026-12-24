@@ -169,8 +169,8 @@ export interface Config {
     limits: Required<RunLimits>;
     /** a run stopped by the provider's subscription limit goes on by itself once that has reset */
     continueAfterReset: boolean;
-    /** projects (thing ids) whose Claude Code runs start without hooks and without the MCP servers of the project's .mcp.json */
-    withoutHooks: string[];
+    /** projects (thing ids) whose Claude Code runs start with hooks and with the MCP servers of the project's .mcp.json; all others start without */
+    withHooks: string[];
   };
   /** the owner's terminal in the web app; anything but true switches it off */
   terminal: { enabled: boolean };
@@ -247,7 +247,7 @@ export function detect(): Config {
     map: {},
     storage: { observedDays: 30, ownDays: 90 },
     // far above a normal task: they end a loop or a run nobody looks at, not long work
-    agents: { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withoutHooks: [] },
+    agents: { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withHooks: [] },
     terminal: { enabled: true },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
@@ -356,8 +356,8 @@ export function checkAgents(a: unknown, defaults: Config['agents']): { value: Co
   }
   if (typeof given.continueAfterReset === 'boolean') value.continueAfterReset = given.continueAfterReset;
   else if (given.continueAfterReset !== undefined) wrong.push(`continueAfterReset must be true or false, not ${JSON.stringify(given.continueAfterReset)}`);
-  if (Array.isArray(given.withoutHooks)) value.withoutHooks = given.withoutHooks.filter((x): x is string => typeof x === 'string');
-  else if (given.withoutHooks !== undefined) wrong.push('withoutHooks must be a list of projects');
+  if (Array.isArray(given.withHooks)) value.withHooks = given.withHooks.filter((x): x is string => typeof x === 'string');
+  else if (given.withHooks !== undefined) wrong.push('withHooks must be a list of projects');
   return { value, issues: wrong.length ? [{ key: 'settings:agents', title: 'Agent settings are not valid', text: `Agents: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
 }
 

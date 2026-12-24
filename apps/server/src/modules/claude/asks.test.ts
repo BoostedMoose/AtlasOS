@@ -52,9 +52,9 @@ const dir = tempDir('fake-asks-'), cli = join(dir, 'claude.mjs');
 writeFileSync(cli, FAKE);
 process.env.PATH = `${dirname(process.execPath)}${delimiter}${process.env.PATH}`; // the SDK starts a script with the node on PATH
 
-async function run(task: string, o: { plan?: boolean; free?: boolean; answer?: AgentAnswer; allow?: boolean; withoutHooks?: string[]; cwd?: string } = {}) {
+async function run(task: string, o: { plan?: boolean; free?: boolean; answer?: AgentAnswer; allow?: boolean; withHooks?: string[]; cwd?: string } = {}) {
   const provider = createProvider({
-    config: { value: { providers: { claude: { enabled: true, path: cli } }, agents: { withoutHooks: o.withoutHooks ?? [] } }, onChange() {} }, log: { info() {}, warn() {}, error() {} },
+    config: { value: { providers: { claude: { enabled: true, path: cli } }, agents: { withHooks: o.withHooks ?? [] } }, onChange() {} }, log: { info() {}, warn() {}, error() {} },
     limits: { fromUsage() {}, fromRateLimit() {}, list: () => [] }, own: new Set(), subagent() {},
   } as unknown as ProviderDeps);
   const session = { id: 's1', provider: 'claude', project: 'project:bakery', cwd: o.cwd ?? dir, state: 'running', controllable: true, title: 'Bake', startedAt: 1, updatedAt: 1, ...(o.plan ? { plan: true } : {}), ...(o.free ? { free: { since: 1 } } : {}) } as Session;
@@ -137,11 +137,11 @@ test('a project can run without hooks and without the servers it brings', async 
   writeFileSync(join(dir, 'bakery', '.mcp.json'), JSON.stringify({ mcpServers: { timer: { command: 'x' } } }));
   writeFileSync(join(cwd, '.mcp.json'), '{ broken');
   assert.deepEqual(projectServers(cwd), ['timer']);
-  const off = await run('hello', { withoutHooks: ['project:bakery'], cwd });
+  const off = await run('hello', { withHooks: ['project:other'], cwd });
   assert.match(off.said(), /"disableAllHooks":true/);
   assert.match(off.said(), /"disabledMcpjsonServers":\["timer"\]/);
   await off.end();
-  const on = await run('hello', { withoutHooks: ['project:other'], cwd });
+  const on = await run('hello', { withHooks: ['project:bakery'], cwd });
   assert.ok(!on.said().includes('disableAllHooks'));
   await on.end();
 });

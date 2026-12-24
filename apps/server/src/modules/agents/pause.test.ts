@@ -38,7 +38,7 @@ async function world(o: Opts = {}) {
     decide: ({ tool, session }: { tool: ToolRequest; session: Session }) => ({ decision: o.decide?.(tool, session) ?? 'allow', reason: 'said the policy' }),
     zoneOf: () => 'work', park: (_s: string, q: string) => { parked.push(q); }, mandateOf: () => (o.mandate ? ({ id: 'm1', state: 'active', scope: { project: 'proj' } } as Mandate) : undefined),
   } as never;
-  const agents = { limits: { steps: 0, minutes: 0, costUsd: 0, tokens: 0, ...o.limits }, continueAfterReset: !!o.continueAfterReset, withoutHooks: ['project:other'] };
+  const agents = { limits: { steps: 0, minutes: 0, costUsd: 0, tokens: 0, ...o.limits }, continueAfterReset: !!o.continueAfterReset, withHooks: ['project:other'] };
   const ctx = {
     id: 'agents', db, store, actions,
     config: { value: { places: [], providers: { claude: {}, codex: {}, local: {} }, agents, limits: {}, machine: { id: 'ws', name: 'ws' } }, file: { agents: { continueAfterReset: true } }, onChange() {}, set: (k: string, v: Json) => { saved.push([k, v]); } },
@@ -334,11 +334,11 @@ test('effort, compacting, commands and hooks of a session', async () => {
     assert.notEqual(a.s().asked, '/compact');
 
     const none = await w.call('agent.extras', { session: a.id }) as { commands: Json[]; hooks: boolean };
-    assert.deepEqual([none.commands, none.hooks], [[], true]);
+    assert.deepEqual([none.commands, none.hooks], [[], false]);
     a.run.extras!({ at: 1, commands: [{ name: 'review', kind: 'skill' }], servers: [] });
     assert.equal((await w.call('agent.extras', { session: a.id }) as { commands: Json[] }).commands.length, 1);
-    await w.call('agent.hooks', { project: 'project:proj', on: false });
-    assert.deepEqual(w.saved, [['agents', { continueAfterReset: true, withoutHooks: ['project:other', 'project:proj'] }]]);
+    await w.call('agent.hooks', { project: 'project:proj', on: true });
+    assert.deepEqual(w.saved, [['agents', { continueAfterReset: true, withHooks: ['project:other', 'project:proj'] }]]);
     await assert.rejects(w.call('agent.hooks', { project: 'project:proj', on: false }, core));
   } finally { await w.stop(); }
 });

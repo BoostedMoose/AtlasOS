@@ -43,7 +43,7 @@ const EXTRAS: RunExtras = {
     { name: 'plotter', status: 'failed', scope: 'project', error: 'The program was not found.' },
   ],
 };
-let hooks = true;
+let hooks = false;
 
 export const RUN_ACTIONS = ['agent.goOn', 'agent.answer', 'agent.compact', 'agent.extras', 'agent.hooks'];
 

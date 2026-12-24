@@ -307,7 +307,7 @@
           "additionalProperties": false
         },
         "continueAfterReset": { "type": "boolean", "default": false, "description": "A run stopped by the subscription limit goes on by itself once the limit has reset." },
-        "withoutHooks": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Projects (ids like project:name) whose Claude Code runs start without hooks and without the MCP servers of the project's .mcp.json." }
+        "withHooks": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Projects (ids like project:name) whose Claude Code runs start with the hooks of your and the project's Claude settings and with the MCP servers of the project's .mcp.json. Every other run starts without them: they are programs that would start without a question." }
       },
       "additionalProperties": false
     },
