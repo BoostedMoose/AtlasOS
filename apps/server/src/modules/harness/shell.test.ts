@@ -628,3 +628,44 @@ test('the temporary folder is known by its variable, where the environment sets 
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
+
+test('the temporary folder is not assumed where a line changes its variable in a way that is not followed', () => {
+  const before = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  const tmp = join(home, 'tmp');
+  process.env.TEMP = tmp;
+  process.env.TMP = tmp;
+  const inTemp = (cmd: string, flavor: Flavor) => classify(cmd, opts(flavor)).writes.some((w) => w.startsWith(tmp));
+  try {
+    for (const cmd of [
+      `TEMP=/ bash -c 'rm -rf "$TEMP/src"'`,
+      `env TEMP=/ bash -c 'rm -rf "$TEMP/src"'`,
+      `env -i bash -c 'rm -rf "$TEMP/src"'`,
+      `export TEMP=/ && bash -c 'rm -rf "$TEMP/src"'`,
+      `export TEMP=$PWD; bash -c 'rm -rf "$TEMP/src"'`,
+      `unset T"EM"P; rm -rf "$TEMP/src"`,
+      `n=TEMP; unset "$n"; rm -rf "$TEMP/src"`,
+      `n=TEMP; read "$n" <<< /; rm -rf "$TEMP/src"`,
+      `n=TEMP; printf -v "$n" /; rm -rf "$TEMP/src"`,
+      `. ./env.sh; rm -rf "$TEMP/src"`,
+      `: "\${TEMP:=/}"; rm -rf "$TEMP/src"`,
+      `TMP=/ sh -c 'rm -rf $TMP/src'`,
+      `bash <<'EOF'\nunset TEMP\nrm -rf "$TEMP/src"\nEOF`,
+    ]) assert.equal(inTemp(cmd, 'posix'), false, cmd);
+    for (const cmd of [
+      'Set-Location Env:; Set-Item TEMP C:\\; Set-Location C:; Remove-Item -Recurse "$env:TEMP\\src"',
+      'cd env:; si temp C:\\; cd C:; Remove-Item -Recurse "$env:TEMP\\src"',
+      '$n="TEMP"; Set-Item "env:$n" C:\\; Remove-Item -Recurse "$env:TEMP\\src"',
+      '$env:TE`MP = "C:\\"; Remove-Item -Recurse "$env:TEMP\\src"',
+      '$env:temp = "C:\\"; Remove-Item -Recurse "$env:TEMP\\src"',
+      '[Environment]::SetEnvironmentVariable("TEMP", "C:\\"); Remove-Item -Recurse "$env:TEMP\\src"',
+      '. .\\env.ps1; Remove-Item -Recurse "$env:TEMP\\src"',
+    ]) assert.equal(inTemp(cmd, 'powershell'), false, cmd);
+    // plain use stays understood, also beside a here-document whose text is only written to a file
+    assert.deepEqual(classify('mkdir -p "$TEMP/probe" && rm -rf "$TEMP/probe"', opts('posix')).writes, [join(tmp, 'probe')]);
+    assert.ok(inTemp(`cat > "$TEMP/a.mjs" <<'EOF'\nexport const env = process.env; // read, exec, unset TEMP\nEOF`, 'posix'));
+    assert.ok(inTemp('Remove-Item -Recurse -Force "$env:TEMP\\probe"', 'powershell'));
+    assert.ok(inTemp('rm -rf "${TEMP}/probe" "$TMP/probe2"', 'posix'));
+  } finally {
+    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

@@ -32,6 +32,8 @@ export interface ShellOptions {
   extra?: { read?: string[]; work?: string[]; owner?: string[] };
   /** single commands the owner set for a free hand (see freehand.ts); they never lift what is marked 'fixed' */
   commands?: FreeCommand[];
+  /** set while reading: this text or one that started it changes the temporary folder's variables (see changesTemp) */
+  noTemp?: boolean;
 }
 
 /** One thing a command does, with the kind of action it is (FREE_ACTIONS in the protocol).
@@ -120,7 +122,7 @@ const DYN = '\u0000';
 
 type Values = ReadonlyMap<string, string>;
 /** either: the line is read both ways; then what the shell in question refuses to parse is no reading at all */
-interface LexCtx { home: string; cwd: string; vars?: Vars; either?: boolean }
+interface LexCtx { home: string; cwd: string; vars?: Vars; either?: boolean; noTemp?: boolean }
 
 class LexError extends Error {}
 
@@ -329,8 +331,27 @@ const VAR_HOME = new Set(['home', 'userprofile']);
  *  A variable the environment does not set stays unknown ($TMPDIR/x would be /x). */
 const VAR_TEMP = new Set(['TEMP', 'TMP', 'TMPDIR']);
 const tempOf = (name: string): string | undefined => (VAR_TEMP.has(name) && process.env[name]) || undefined;
-/** a PowerShell line that sets one of them itself, in a way that is not followed */
-const SETS_TEMP = /env:[\\/]?(temp|tmp|tmpdir)\b\s*[-+]?=(?!=)|(?<!\$)env:[\\/]?(temp|tmp|tmpdir)\b|SetEnvironmentVariable/i;
+/** plainly reading one of them: $TEMP, ${TEMP}, $env:TEMP, but not the left side of an assignment */
+const READS_TEMP = /\$(?:\{(?:env:)?(?:TEMP|TMP|TMPDIR)\}|(?:env:)?(?:TEMP|TMP|TMPDIR)\b)(?!\s*[-+]?=(?!=))/gi;
+/** what can give a variable another value without naming it in a way that is followed here, or start a program with
+ *  another environment: then nobody knows what the temporary folder's variable holds */
+const CHANGES_VARS = /(?<![\w$.\/\\-])(?:unset|export|read|readarray|mapfile|declare|typeset|local|readonly|getopts|eval|source|env|exec|iex|invoke-expression)(?![\w.\/\\-])|(?:^|[;&|\n({]\s*)\.\s|\bprintf\s+-v|\bwait\s+-\w*p|(?<!\$)env:|\$env:\w*`|Environment\]?\s*::|-UseNewEnvironment|-Environment\b/i;
+/**
+ * Does this text touch the temporary folder's variables other than by reading them? Then they are not replaced by the
+ * server's value, here and in every script the text starts: `TEMP=/ bash -c 'rm -rf "$TEMP/src"'` deletes /src.
+ * Rather too careful than too trusting: a line that is held back here is only asked about as it was before.
+ */
+export function changesTemp(src: string): boolean {
+  let text = src;
+  // the text of a here-document is data for the command that gets it; where it is a script, that script is read on its own
+  if (src.includes('<<')) {
+    try {
+      for (const t of lexPosix(src, { home: '', cwd: '' })) if (t.k === 'heredoc' && t.body) text = text.replace(t.body, '\n');
+    } catch { /* not a POSIX line: nothing is left out */ }
+  }
+  const rest = text.replace(READS_TEMP, '');
+  return /(?<![A-Za-z0-9_])(?:TEMP|TMP|TMPDIR)(?![A-Za-z0-9_])/.test(rest) || /\$\{?(?:env:)?(?:temp|tmp|tmpdir)\b/i.test(rest) || CHANGES_VARS.test(rest);
+}
 
 function lexPosix(src: string, x: LexCtx): Tok[] {
   const toks: Tok[] = [];
@@ -352,7 +373,7 @@ function lexPosix(src: string, x: LexCtx): Tok[] {
     else if (vars?.isSet(name)) { w.v += DYN; w.dyn = true; }
     else if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
-    else if (tempOf(name)) w.v += tempOf(name);
+    else if (!x.noTemp && tempOf(name)) w.v += tempOf(name);
     else { if (!w.v && !quoted) w.unset = true; w.v += DYN; w.dyn = true; }
   };
 
@@ -543,7 +564,7 @@ function lexPowerShell(src: string, x: LexCtx): Tok[] {
     const n = m[0].toLowerCase().replace(/^env:/, '');
     if (VAR_HOME.has(n)) w.v += x.home;
     else if (n === 'pwd') w.v += x.cwd;
-    else if (/^env:/i.test(m[0]) && tempOf(n.toUpperCase()) && !SETS_TEMP.test(src)) w.v += tempOf(n.toUpperCase());
+    else if (/^env:/i.test(m[0]) && !x.noTemp && tempOf(n.toUpperCase())) w.v += tempOf(n.toUpperCase());
     else if (n === 'null' || n === 'true' || n === 'false') w.v += `$${n}`;
     else { if (!w.v && /^env:/i.test(m[0])) w.env = m[0].slice(4); w.v += DYN; w.dyn = true; }
     i += 1 + m[0].length;
@@ -846,6 +867,7 @@ function child(run: Run, text: string, flavor: Flavor, cwd: string | null, scrip
 }
 
 function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cwdUnknown = false, wrote: Wrote = { files: new Map(), functions: false }, vars?: Values): Acc {
+  if (!o.noTemp && changesTemp(src)) o = { ...o, noTemp: true };
   if (flavor === 'auto') {
     // a shell that cannot even parse the text will not run it: then only the other reading counts
     const half: Half = { ...o, half: true };
@@ -857,7 +879,7 @@ function analyze(src: string, o: ShellOptions, flavor: Flavor, depth: number, cw
     return a;
   }
   const acc = new Acc();
-  const at = { home: o.home, cwd: o.cwd, either: !!(o as Half).half };
+  const at = { home: o.home, cwd: o.cwd, either: !!(o as Half).half, noTemp: o.noTemp };
   /** the line with the variables it sets filled in; a `for` over a written-out list is read once per value */
   const reading = (pick: number) => {
     const v = new Vars(vars, pick);
