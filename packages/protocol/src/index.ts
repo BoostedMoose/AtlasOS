@@ -541,10 +541,13 @@ export type ClientMessage =
   | { t: 'action'; id: string; name: string; params?: Record<string, Json> }
   | { t: 'watch'; session: string | null }; // stream items of one session
 
+/** An app of AtlasOS's machine that other devices reach through AtlasOS: the path that opens it, and the ports. */
+export interface AppThrough { path: string; port: number; httpsPort: number | null }
+
 /** What Atlas (or a module) asks the browser to do, so talking and clicking look the same. */
 export type UiCommand =
   | { c: 'focus'; thing: string }
-  | { c: 'open'; url: string }
+  | { c: 'open'; url: string; through?: AppThrough }
   | { c: 'panel'; panel: string; thing?: string }
   | { c: 'toast'; text: string; level?: 'ok' | 'warn' | 'bad' }
   | { c: 'artifact'; artifact: Artifact };

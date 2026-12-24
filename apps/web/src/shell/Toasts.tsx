@@ -86,7 +86,7 @@ export function Toasts({ events = true }: { events?: boolean }) {
     }) : () => {};
     const offUi = onUi((c: UiCommand) => {
       if (c.c !== 'open') return;
-      const url = reachable(c.url);
+      const url = reachable(c.url, true, c.through);
       const win = window.open(url, '_blank');
       if (!win) notify({ t1: 'Atlas wants to open a page', t2: url, tone: 'teal', ttl: 15000, action: { label: 'Open', run: () => window.open(url, '_blank') } });
     });

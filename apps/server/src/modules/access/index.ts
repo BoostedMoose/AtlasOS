@@ -7,8 +7,8 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Access } from '../../kernel/services.ts';
-import { cookieValue, readCookie } from './cookie.ts';
-import { HostList, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
+import { cookieValue, guestTokens, readCookie } from './cookie.ts';
+import { HostList, guestProblem, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
 import type { HostPart } from './guard.ts';
 import { Lockout, lockoutKey, waitText } from './lockout.ts';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
@@ -118,6 +118,8 @@ function create(ctx: ModuleContext) {
           referer: header(req, 'referer'),
           secFetchSite: header(req, 'sec-fetch-site'),
           host: header(req, 'host'),
+          secure: req.protocol === 'https',
+          port: req.socket.localPort,
         });
         if (problem) return { status: 403, message: problem };
       }
@@ -147,6 +149,23 @@ function create(ctx: ModuleContext) {
 
     device(req) {
       return inspect(req).session?.id;
+    },
+
+    visitor(req) {
+      const h = req.headers;
+      if (!hosts.allows(parseHost(h.host))) return { status: 403, message: hostRefusal(h.host) };
+      const problem = guestProblem({
+        origin: h.origin, secFetchSite: h['sec-fetch-site'] as string | undefined, secFetchMode: h['sec-fetch-mode'] as string | undefined,
+        host: h.host, secure: 'encrypted' in req.socket,
+      });
+      if (problem) return { status: 403, message: problem };
+      for (const token of guestTokens(h.cookie)) {
+        const session = store.find(token);
+        if (!session) continue;
+        store.touch(session.hash, (req.socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, ''));
+        return { device: session.id };
+      }
+      return { status: 401, message: 'Please sign in.' };
     },
   };
 

@@ -18,6 +18,10 @@ export function readCookie(req: Asked): string | undefined {
   return undefined;
 }
 
+/** Every session a browser sends to an app behind AtlasOS: cookies do not know ports, so over https both kinds arrive. */
+export const guestTokens = (header: string | undefined): string[] =>
+  (header ?? '').split(/;\s*/).flatMap((c) => /^atlas_session(?:_https)?=([\w-]+)$/.exec(c)?.[1] ?? []);
+
 export function cookieValue(token: string, req: Asked, maxAgeSec = Math.floor(SESSION_MS / 1000)): string {
   return `${cookieName(req)}=${token}; Max-Age=${maxAgeSec}; Path=/; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`;
 }

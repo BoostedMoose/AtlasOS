@@ -1,5 +1,7 @@
 // Services that modules offer each other. A module provides one with ctx.provide(name, impl)
 // and others fetch it with ctx.use(name) at the moment they need it (it may be missing: handle undefined).
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type { FastifyRequest } from 'fastify';
 import type { Attachment, DispatchRequest, Item, ItemType, Json, Mandate, ModelChoice, Provider, Session, Thing, TokenPurpose, TokenUse } from '@atlas/protocol';
 import type { Caller } from './actions.ts';
@@ -44,6 +46,16 @@ export interface Access {
   headers?(req: FastifyRequest): Record<string, string>;
   /** id of the signed-in device a request belongs to; passed on as Caller.device */
   device?(req: FastifyRequest): string | undefined;
+  /** a request to an app that is reached through AtlasOS: the signed-in device, or the refusal */
+  visitor?(req: IncomingMessage): { device: string } | { status: number; message: string };
+}
+
+/** Answers what comes in on AtlasOS's ports as the other kind of connection (https on the http port and the reverse). */
+export interface Guests {
+  request(req: IncomingMessage, res: ServerResponse): void;
+  upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** a device was signed out: end its live connections */
+  disconnect(device: string): void;
 }
 
 // ── agents ──

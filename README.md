@@ -95,6 +95,7 @@ Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `app
 
 - Same network: `http://<this machine>:4780`.
 - From outside: only through a VPN into your network. Do not forward the port on your router.
+- **Apps and development servers** need no open port and no password of their own. Add them under Settings → Apps with their address on this machine (`http://127.0.0.1:5173`) and open them from Atlas: AtlasOS passes them on behind its own sign-in, on its two ports. Opened over HTTP, Atlas leads to `http://<this machine>:4781`, over HTTPS to `https://<this machine>:4780`; the microphone and camera work only over HTTPS. One app at a time per browser, because all apps share that address, and service workers of apps are refused.
 - Add the name or address you use to `server.allowedHosts` if AtlasOS refuses it.
 - HTTPS with a self-signed certificate can be switched on in Settings (`server.https`, port 4781). A phone needs HTTPS for push notifications and for installing AtlasOS as an app.
 
