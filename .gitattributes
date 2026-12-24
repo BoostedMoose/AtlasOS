@@ -1,2 +1,4 @@
 # shell scripts must keep Unix line ends, or they do not run on Linux
 *.sh text eol=lf
+# Windows start scripts must keep Windows line ends: cmd does not find labels reliably without them, and start.cmd counts its bytes
+*.cmd text eol=crlf
