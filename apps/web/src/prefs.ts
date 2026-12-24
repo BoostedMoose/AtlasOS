@@ -1,5 +1,7 @@
 // View preferences of this browser (not of the server): kept in localStorage.
 import { create } from 'zustand';
+import { ALL_LINES, linesFrom } from './map/links-rules.ts';
+import type { Lines } from './map/links-rules.ts';
 
 export interface Prefs {
   /** open the live view of an agent as soon as it starts */
@@ -12,10 +14,12 @@ export interface Prefs {
   followSubagents: boolean;
   /** the card on the map with what the chosen agent does is open; else a small button stands for it */
   agentCard: boolean;
+  /** the kinds of relation lines the map draws (map/links-rules.ts) */
+  lines: Lines;
 }
 
 const KEY = 'atlas.prefs';
-const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null, followSubagents: false, agentCard: true };
+const DEFAULTS: Prefs = { followNewAgents: true, reasoningOpen: false, enterSends: null, followSubagents: false, agentCard: true, lines: ALL_LINES };
 /** 2: reasoning is folded unless the owner says otherwise. Before, every saved choice carried the old default along. */
 const VERSION = 2;
 
@@ -23,7 +27,7 @@ function load(): Prefs {
   try {
     const { v, ...saved } = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs> & { v?: number };
     if ((v ?? 1) < 2) delete saved.reasoningOpen;
-    return { ...DEFAULTS, ...saved };
+    return { ...DEFAULTS, ...saved, lines: linesFrom(saved.lines) };
   } catch { return DEFAULTS; }
 }
 
@@ -36,7 +40,7 @@ export const usePrefs = create<Prefs & { setPref<K extends keyof Prefs>(key: K, 
   ...load(),
   setPref: (key, value) => {
     set({ [key]: value } as Partial<Prefs>);
-    const { followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard } = get();
-    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard })); } catch { /* private mode: for this tab only */ }
+    const { followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard, lines } = get();
+    try { localStorage.setItem(KEY, JSON.stringify({ v: VERSION, followNewAgents, reasoningOpen, enterSends, followSubagents, agentCard, lines })); } catch { /* private mode: for this tab only */ }
   },
 }));

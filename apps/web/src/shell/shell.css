@@ -135,6 +135,10 @@ button.needyou:hover { border-color: var(--l2); }
 .legend .cap { font-size: 10px; } .legend .cap:not(:first-child) { margin-top: 5px; }
 .legend div { display: flex; align-items: center; gap: 9px; }
 .legend .amark { width: 22px; }
+.legend .lgl { display: flex; align-items: center; gap: 9px; margin: -2px -5px; padding: 2px 5px; border-radius: 6px; text-align: left; color: var(--mu); text-decoration: line-through; }
+.legend .lgl svg { flex: none; opacity: .35; } .legend .lgl.on { color: var(--tx2); text-decoration: none; } .legend .lgl.on svg { opacity: 1; }
+.legend .lgl:hover { background: var(--c2); color: var(--tx); }
+.legend .lgw { margin: 4px 0 0; font-size: 11px; line-height: 1.4; color: var(--mu); }
 .legend i { width: 8px; height: 8px; border-radius: 50%; margin: 0 -2px 0 7px; } .legend i.warn { background: var(--warn); } .legend i.bad { background: var(--bad); margin-left: 6px; }
 
 /* the menu of a thing on the map: a small window at the pointer, a sheet from below on the phone */

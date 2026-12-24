@@ -38,6 +38,9 @@
 .pl-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .pl-opts button { height: 44px; padding: 0 12px; border-radius: 12px; background: var(--c2); font-size: 14px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-opts button.on { background: var(--tealS); color: var(--tealT); font-weight: 600; }
+.pl-opts .lgl { display: flex; align-items: center; gap: 8px; color: var(--mu); } .pl-opts .lgl svg { flex: none; opacity: .35; }
+.pl-opts .lgl.on { background: var(--c3); color: var(--tx); font-weight: 400; } .pl-opts .lgl.on svg { opacity: 1; }
+.plmenu .lgw { margin: 0; padding: 0 4px; font-size: 12px; line-height: 1.4; color: var(--mu); }
 
 /* the agents at work, over the map; they ride on the edge of the sheet */
 .pchips { position: absolute; left: 0; right: 0; bottom: 0; height: 52px; padding: 0 max(8px, env(safe-area-inset-left)) 8px; display: flex; align-items: center; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; pointer-events: auto; will-change: transform; }

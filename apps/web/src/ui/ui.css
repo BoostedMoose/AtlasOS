@@ -230,6 +230,7 @@ button.dmini:hover .nm { color: var(--tealT); }
 .rel button.ro:hover { color: var(--tealT); }
 .rel .rl { color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rel .ev { grid-column: 2/4; font: 11px var(--mono); color: var(--mu); overflow-wrap: anywhere; }
+.rel .ev.noline { font-family: inherit; font-style: italic; }
 .rel .acts { grid-column: 2/4; margin-top: 4px; }
 .fmeta { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px 12px; font-size: 12.5px; margin: 6px 0 2px; }
 .fmeta div { display: flex; flex-direction: column; min-width: 0; }

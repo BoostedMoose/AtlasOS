@@ -1,13 +1,11 @@
 // What the relation lines need to know about the relations: what kind of line each one is, what it says in words, and
-// which of them deserve to be seen right now. No canvas, no geometry.
+// whom it touches. No canvas, no geometry. When a line is seen and why: links-rules.ts.
 import type { Relation, Thing } from '@atlas/protocol';
 import { str } from './theme.ts';
+import { skip } from './links-rules.ts';
+import type { Hidden, Look } from './links-rules.ts';
 
-/**
- * agent: between agents and Atlas, or from one to where it works, in their colours · work: work went from one project to another ·
- * data: something uses or needs something · tie: two things belong together, neither way
- */
-export type Look = 'agent' | 'work' | 'data' | 'tie';
+export type { Look } from './links-rules.ts';
 
 const VERB: Record<string, string> = {
   dispatched: 'sent', continues: 'goes on from', handoff: 'handed over to', works_on: 'works on',
@@ -46,18 +44,25 @@ export function ups(id: string, things: Map<string, Thing>): Set<string> {
 
 export const isOpen = (r: Relation) => r.status === 'pending' || (r.origin === 'suggested' && r.status !== 'active');
 
-/** the relations that make a line; an agent and the project it sits in need none, the map shows that already */
-export function readRels(relations: Relation[], things: Map<string, Thing>): Rel[] {
+/** Which look a relation has: by who its ends are and by its kind (links-rules.ts, HOW). */
+export function lookOf(kind: string, fromAgent: boolean, toAgent: boolean): Look {
+  if ((fromAgent && toAgent) || (fromAgent && AT_WORK.has(kind))) return 'agent';
+  return kind === 'handoff' || kind === 'works_on' ? 'work' : TIES.has(kind) ? 'tie' : 'data';
+}
+
+/**
+ * The relations that make a line; an agent and the project it sits in need none, the map shows that already.
+ * skipped: filled with the ones that make none, and why (links-rules.ts skip).
+ */
+export function readRels(relations: Relation[], things: Map<string, Thing>, skipped?: Map<string, Hidden>): Rel[] {
   const out: Rel[] = [], seen = new Map<string, Set<string>>();
   const up = (id: string) => { let u = seen.get(id); if (!u) seen.set(id, (u = ups(id, things))); return u; };
   for (const rel of relations) {
-    if (rel.status === 'dismissed' || rel.from === rel.to) continue;
-    const from = things.get(rel.from), to = things.get(rel.to);
-    if (!from || !to) continue;
+    const not = skip(rel, (id) => things.has(id), (a, b) => up(a).has(b));
+    if (not) { skipped?.set(rel.id, not); continue; }
+    const from = things.get(rel.from)!, to = things.get(rel.to)!;
     const upF = up(rel.from), upT = up(rel.to);
-    if (upF.has(rel.to) || upT.has(rel.from)) continue;
-    const fromAgent = AGENTISH.has(from.kind), toAgent = AGENTISH.has(to.kind);
-    const look: Look = (fromAgent && toAgent) || (fromAgent && AT_WORK.has(rel.kind)) ? 'agent' : rel.kind === 'handoff' || rel.kind === 'works_on' ? 'work' : TIES.has(rel.kind) ? 'tie' : 'data';
+    const look = lookOf(rel.kind, AGENTISH.has(from.kind), AGENTISH.has(to.kind));
     const back = rel.kind === 'continues', open = isOpen(rel);
     const weight = (rel.origin === 'declared' ? 0.9 : open ? 0.3 : 0.6) + (look === 'work' ? 0.1 : look === 'tie' ? -0.2 : 0);
     out.push({ id: rel.id, rel, a: back ? rel.to : rel.from, b: back ? rel.from : rel.to, look, open, upA: back ? upT : upF, upB: back ? upF : upT, weight });

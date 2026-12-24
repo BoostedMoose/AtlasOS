@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Relation, Thing } from '@atlas/protocol';
 import { Body, bow, curve, distance, dodge, lengthOf, leave, piece, pointAt, pullIn } from './links-geo.ts';
-import { farEnd, readRels, touch, wordsFor } from './links-model.ts';
+import { farEnd, lookOf, readRels, touch, wordsFor } from './links-model.ts';
 import { Links } from './links.ts';
+import { ALL_LINES, because, decide, isShown, linesFrom, LINE_TYPES, most, roomShare, skip, STYLE } from './links-rules.ts';
+import type { Case, Why } from './links-rules.ts';
 import type { Node, NodeKind, Stage, World } from './types.ts';
 import { View } from './view.ts';
 
@@ -238,4 +240,169 @@ test('200 relations: under a millisecond per frame', () => {
   assert.ok(ms < 1, `${ms.toFixed(2)} ms`);
   assert.ok(lines().length >= 20, 'relations of one pair do not crowd out the others');
   console.log(`200 relations: ${ms.toFixed(3)} ms per frame, ${lines().length} lines`);
+});
+
+// ── the rules: which, when, how, why (links-rules.ts) ──
+const CASE: Case = {
+  look: 'data', open: false, app: false, passing: false, hover: 0, chosen: 0, wide: false, looking: false, room: 0, weight: 0.6, warm: 0,
+  layers: { links: true, projects: true, agents: true, apps: true }, types: ALL_LINES,
+};
+const rule = (c: Partial<Case>) => decide({ ...CASE, ...c });
+const why = (c: Partial<Case>) => rule(c).why;
+
+test('rules: which relations make a line, and what kind', () => {
+  const known = (id: string) => id !== 'x', inside = (a: string, b: string) => a === 'kid' && b === 'home';
+  assert.equal(skip({ from: 'a', to: 'b', status: 'dismissed' }, known, inside), 'dismissed');
+  assert.equal(skip({ from: 'a', to: 'a' }, known, inside), 'self');
+  assert.equal(skip({ from: 'a', to: 'x' }, known, inside), 'unknown');
+  assert.equal(skip({ from: 'home', to: 'kid' }, known, inside), 'within');
+  assert.equal(skip({ from: 'a', to: 'b', status: 'pending' }, known, inside), null);
+  assert.equal(lookOf('dispatched', true, true), 'agent');
+  assert.equal(lookOf('works_on', true, false), 'agent');
+  assert.equal(lookOf('handoff', false, false), 'work');
+  assert.equal(lookOf('depends', false, false), 'data');
+  assert.equal(lookOf('uses', true, false), 'data', 'an agent that uses something is no agent line');
+  assert.equal(lookOf('cochange', false, false), 'tie');
+  assert.equal(lookOf('something_new', false, false), 'data', 'a kind nobody knows is drawn as "uses or needs"');
+});
+
+test('rules: a relation between projects rests in the overview, and each way of waking it has its name', () => {
+  assert.deepEqual(rule({}), { level: 0, lit: 0, why: 'rests', dimmed: false });
+  assert.equal(why({ hover: 1, looking: true }), 'hover');
+  assert.equal(why({ chosen: 1, looking: true }), 'chosen');
+  assert.equal(why({ chosen: 0.7, looking: true }), 'chosen', 'what is selected holds an end');
+  assert.equal(why({ hover: 1, chosen: 1, looking: true }), 'chosen', 'the selection stays, the pointer moves on: it is the reason that is told');
+  assert.equal(why({ hover: 1, chosen: 0.7, looking: true }), 'hover');
+  assert.equal(why({ room: 1 }), 'inside');
+  assert.equal(why({ warm: 1 }), 'happened');
+  assert.equal(why({ layers: { links: true, projects: false, agents: true, apps: false } }), 'alone');
+  assert.equal(why({ passing: true }), 'passing');
+  // the order of clearness: looked at > happened > alone > inside
+  const levels = [rule({ hover: 1 }), rule({ warm: 1 }), rule({ layers: { ...CASE.layers, projects: false } }), rule({ room: 1 })].map((v) => v.level);
+  assert.deepEqual([...levels].sort((x, y) => y - x), levels);
+  assert.equal(rule({ chosen: 1 }).lit, 1);
+  assert.equal(rule({ chosen: 0.7 }).lit, 1);
+  assert.equal(rule({ chosen: 0.7, wide: true }).lit, 0.4, 'a selected drive means nothing in particular');
+});
+
+test('rules: an agent line is always there, as awake as its agent', () => {
+  const a = (state?: string) => rule({ look: 'agent', state });
+  assert.deepEqual([a('running').why, a('starting').why, a('waiting').why, a('idle').why, a().why], ['working', 'working', 'waiting', 'trace', 'trace']);
+  assert.ok(a('running').level > a('waiting').level && a('waiting').level > a('idle').level && a('idle').level > 0.02);
+  // of an agent that works in what is looked at one soft line is enough
+  const guest = rule({ look: 'agent', state: 'running', chosen: 0.7, looking: true });
+  assert.equal(guest.why, 'chosen');
+  assert.ok(guest.level <= 0.5 && guest.lit < 1);
+});
+
+test('rules: what hides a line, in this order: the layer, the legend, the layers of its ends', () => {
+  const off = { links: false, projects: true, agents: true, apps: true };
+  assert.equal(why({ layers: off, hover: 1, types: { ...ALL_LINES, data: false } }), 'off');
+  assert.equal(why({ types: { ...ALL_LINES, data: false }, hover: 1, warm: 1 }), 'type', 'switched off in the legend: not even when pointed at');
+  assert.equal(why({ types: { ...ALL_LINES, open: false }, open: true, chosen: 1 }), 'type');
+  assert.equal(why({ types: { ...ALL_LINES, open: false }, open: false, chosen: 1 }), 'chosen');
+  assert.equal(why({ types: { ...ALL_LINES, agent: false }, look: 'agent', passing: true }), 'type', 'a passing flow is a line of its kind too');
+  assert.equal(why({ look: 'agent', state: 'running', layers: { ...CASE.layers, agents: false } }), 'agents');
+  assert.equal(why({ app: true, chosen: 1, layers: { ...CASE.layers, apps: false } }), 'apps');
+  // the layer Links alone shows them whatever they join
+  assert.equal(why({ look: 'agent', layers: { links: true, projects: false, agents: false, apps: false } }), 'alone');
+  for (const v of [rule({ layers: off }), rule({ types: { ...ALL_LINES, data: false } }), rule({})]) assert.ok(v.level === 0 && !isShown(v.why));
+});
+
+test('rules: while one thing is looked at the others step back, but stay', () => {
+  const calm = rule({ room: 1 }), back = rule({ room: 1, looking: true });
+  assert.ok(back.dimmed && back.why === 'inside' && back.level < calm.level * 0.2 && back.level > 0.02);
+  const agent = rule({ look: 'agent', state: 'running' }), agentBack = rule({ look: 'agent', state: 'running', looking: true });
+  assert.ok(agentBack.level < agent.level && agentBack.level > back.level, 'agents step back less');
+  assert.equal(rule({ room: 0.1, looking: true }).why, 'rests', 'too faint to draw is not shown');
+});
+
+test('rules: numbers and words', () => {
+  assert.deepEqual([most(false, false), most(true, false), most(false, true), most(true, true)], [20, 30, 10, 15]);
+  assert.deepEqual([roomShare(300, 1000), roomShare(750, 1000), roomShare(2000, 1000)], [0, 1, 1]);
+  assert.ok(roomShare(550, 1000) > 0.4 && roomShare(550, 1000) < 0.6);
+  assert.deepEqual(linesFrom({ tie: false, bogus: false, data: 'no' }), { ...ALL_LINES, tie: false });
+  assert.deepEqual(linesFrom(null), ALL_LINES);
+  assert.deepEqual(LINE_TYPES.map((t) => t.id).sort(), Object.keys(ALL_LINES).sort());
+  // the four looks can be told apart without colour: by width, dashes or the arrow
+  const seen = new Set(Object.values(STYLE).map((s) => `${s.width}|${s.dash.join()}|${s.arrow}`));
+  assert.equal(seen.size, 4);
+  const all: Why[] = ['hover', 'chosen', 'working', 'waiting', 'happened', 'alone', 'inside', 'trace', 'passing', 'off', 'type', 'agents', 'apps', 'rests', 'crowded', 'away', 'together', 'dismissed', 'self', 'unknown', 'within'];
+  // a reason is one line on the card of a line: "Shown because …."
+  for (const w of all) assert.ok(because(w).length > 8 && (!isShown(w) || because(w).length <= 45), w);
+});
+
+// ── the layer says why ──
+const explain = (id: string) => layer.explain(id);
+
+test('why: every relation can say whether its line is drawn, and why', () => {
+  const w = setup([
+    rel('sent', 'core:atlas', 'agent:one', 'dispatched'), rel('uses', 'project:a', 'project:b', 'uses'), rel('own', 'agent:one', 'project:a', 'works_on'),
+    rel('no', 'project:a', 'project:c', 'uses', { status: 'dismissed' }), rel('lost', 'project:a', 'project:nowhere', 'uses'),
+  ]);
+  run(w);
+  assert.deepEqual(explain('sent'), { shown: true, why: 'working', text: because('working') });
+  assert.deepEqual([explain('uses')!.shown, explain('uses')!.why], [false, 'rests']);
+  assert.equal(explain('own')!.why, 'within');
+  assert.equal(explain('no')!.why, 'dismissed');
+  assert.equal(explain('lost')!.why, 'unknown');
+  assert.equal(explain('never heard of'), null);
+  w.s.selected = 'project:a';
+  run(w, 30);
+  assert.deepEqual([explain('uses')!.shown, explain('uses')!.why], [true, 'chosen']);
+  w.s.layers.links = false;
+  w.go();
+  assert.equal(explain('uses')!.why, 'off');
+  assert.equal(explain('sent')!.why, 'off');
+  assert.equal(explain('own')!.why, 'within', 'what makes no line at all stays the first reason');
+});
+
+test('why: the legend switches a kind of line off, whatever else would show it', () => {
+  const w = setup([rel('sent', 'core:atlas', 'agent:one', 'dispatched'), rel('uses', 'project:a', 'project:b', 'uses'), rel('mem', 'project:a', 'project:c', 'memory'), rel('maybe', 'project:b', 'project:c', 'depends', { origin: 'suggested', status: 'pending' })]);
+  w.s.selected = 'project:a';
+  w.s.lines = { ...ALL_LINES, data: false };
+  run(w, 60);
+  assert.deepEqual(lines().filter((l) => l.alpha > 0.5).map((l) => l.r.id), ['mem']);
+  assert.equal(explain('uses')!.why, 'type');
+  w.s.selected = 'project:c';
+  w.s.lines = { ...ALL_LINES, open: false };
+  run(w, 60);
+  assert.deepEqual(lines().filter((l) => l.alpha > 0.5).map((l) => l.r.id), ['mem']);
+  assert.equal(explain('maybe')!.why, 'type');
+  w.s.lines = { ...ALL_LINES, agent: false };
+  run(w, 60);
+  assert.ok(!lines().some((l) => l.r.id === 'sent'));
+  assert.deepEqual(lines().filter((l) => l.alpha > 0.5).map((l) => l.r.id).sort(), ['maybe', 'mem']);
+});
+
+test('why: a line the rules would show but that has nowhere to run says so', () => {
+  // Atlas is not on the screen; both projects of the second one are drawn as one box
+  const things = [...THINGS, thing('area:b/y', 'area', 'project:b'), thing('area:b/z', 'area', 'project:b')];
+  const w = setup([rel('sent', 'core:atlas', 'agent:one', 'dispatched'), rel('in', 'area:b/y', 'area:b/z', 'uses')], things);
+  w.anchors.delete('core:atlas');
+  w.s.selected = 'area:b/y';
+  run(w, 30);
+  assert.deepEqual([explain('sent')!.shown, explain('sent')!.why], [false, 'away']);
+  assert.deepEqual([explain('in')!.shown, explain('in')!.why], [false, 'together']);
+});
+
+test('why: more lines than can be read: the rest says it is crowded, and one pointed at still comes', () => {
+  const things = [...THINGS, ...Array.from({ length: 30 }, (_, i) => thing(`agent:x${i}`, 'agent', i % 2 ? 'project:a' : 'project:b', 'running'))];
+  const w = setup(Array.from({ length: 30 }, (_, i) => rel(`r${i}`, 'core:atlas', `agent:x${i}`, 'dispatched')), things);
+  for (let i = 0; i < 30; i++) w.anchors.set(`agent:x${i}`, { x: 40 + i * 30, y: 300 + (i % 2) * 200, r: 10 });
+  run(w, 30);
+  const said = Array.from({ length: 30 }, (_, i) => explain(`r${i}`)!);
+  assert.equal(said.filter((n) => n.shown).length, most(false, false));
+  assert.ok(said.filter((n) => !n.shown).every((n) => n.why === 'crowded'));
+  const hidden = said.findIndex((n) => !n.shown);
+  w.s.hover = `agent:x${hidden}`;
+  run(w, 30);
+  assert.deepEqual([explain(`r${hidden}`)!.shown, explain(`r${hidden}`)!.why], [true, 'hover']);
+});
+
+test('an agent that works in another project: its line there is as awake as the agent', () => {
+  const w = setup([rel('far', 'agent:one', 'project:b', 'works_on')]);
+  run(w, 60);
+  assert.equal(explain('far')!.why, 'working');
+  assert.ok(lines()[0].alpha > 0.5);
 });

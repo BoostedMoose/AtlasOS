@@ -27,6 +27,7 @@ export function attach(v: MapView | null) {
     v.setCovered(covered);
     v.setFollow({ subagents: usePrefs.getState().followSubagents });
     v.setCard(usePrefs.getState().agentCard);
+    v.setLines(usePrefs.getState().lines);
   } else useMapView.setState({ trail: null, following: null, menu: null });
 }
 
@@ -50,7 +51,9 @@ export function setCovered(next: boolean) {
 
 /** the camera goes along with an agent (thing id); null: stop */
 export const follow = (agent: string | null) => view?.follow(agent);
-usePrefs.subscribe((s) => { view?.setFollow({ subagents: s.followSubagents }); view?.setCard(s.agentCard); });
+usePrefs.subscribe((s) => { view?.setFollow({ subagents: s.followSubagents }); view?.setCard(s.agentCard); view?.setLines(s.lines); });
+/** is the line of a relation drawn on the map right now, and why or why not; null: no map, or it does not know */
+export const lineNote = (relation: string) => view?.lineNote(relation) ?? null;
 export const mapHome = () => view?.home();
 export const mapZoom = (steps: number) => view?.zoomBy(steps);
 export const highlight = (thing: string | null) => view?.highlight(thing);

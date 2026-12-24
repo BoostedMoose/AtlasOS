@@ -1,10 +1,11 @@
 // Building blocks of the context panel: header, relations with their origin, agents of a thing, facts.
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Json, Relation, Session, Thing } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
 import { attr, Btn, Dot, Empty, fire, fmtDur, go, Og, Sec, sessionName, toneOf, useNow } from '../../ui/index.tsx';
 import { lastAsked, openRun } from '../../ui/talk.ts';
+import { lineNote } from '../../shell/mapview.ts';
 
 export function Head({ cap, right }: { cap: string; right?: ReactNode }) {
   return (
@@ -34,7 +35,8 @@ const KIND_TEXT: Record<string, [string, string]> = {
   cochange: ['changes with', 'changes with'], works_on: ['works on', 'is worked on by'],
 };
 
-export function RelRow({ r, self }: { r: Relation; self?: string }) {
+/** note: why the map draws no line for it right now */
+export function RelRow({ r, self, note }: { r: Relation; self?: string; note?: string }) {
   const things = useAtlas((s) => s.things);
   const otherId = self === r.to ? r.from : r.to;
   const fromId = self ? undefined : r.from;
@@ -50,6 +52,7 @@ export function RelRow({ r, self }: { r: Relation; self?: string }) {
       </span>
       <span className="rl">{label}</span>
       {r.evidence && <div className="ev">{r.evidence}</div>}
+      {note && <div className="ev noline">No line on the map: {note}.</div>}
       {PENDING(r) && (
         <div className="acts">
           <Btn sm onClick={() => fire('relation.confirm', { id: r.id }, 'Relation confirmed')}>Confirm</Btn>
@@ -60,12 +63,31 @@ export function RelRow({ r, self }: { r: Relation; self?: string }) {
   );
 }
 
+/**
+ * Why the map draws no line for some of these relations, by relation: the map's own words (map/links-rules.ts). It depends on
+ * the view, the layers and what is pointed at, so it is asked again every second while the relations are listed.
+ */
+function useMissingLines(rels: Relation[]): Record<string, string> {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const ask = () => {
+      const next: Record<string, string> = {};
+      for (const r of rels) { const n = lineNote(r.id); if (n && !n.shown) next[r.id] = n.text; }
+      setNotes((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
+    };
+    // the map needs a moment to fly to what was just selected
+    const first = setTimeout(ask, 400), again = setInterval(ask, 1000);
+    return () => { clearTimeout(first); clearInterval(again); };
+  }, [rels]);
+  return notes;
+}
+
 export function Relations({ id, title = 'Relations', empty = 'None detected yet.' }: { id: string; title?: string; empty?: string }) {
-  const rels = useRelations(id);
+  const rels = useRelations(id), notes = useMissingLines(rels);
   return (
     <>
       <Sec label={title} right={originCounts(rels) || undefined} />
-      {rels.length ? rels.map((r) => <RelRow key={r.id} r={r} self={id} />) : <Empty>{empty}</Empty>}
+      {rels.length ? rels.map((r) => <RelRow key={r.id} r={r} self={id} note={notes[r.id]} />) : <Empty>{empty}</Empty>}
     </>
   );
 }

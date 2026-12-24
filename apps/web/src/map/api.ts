@@ -3,6 +3,10 @@ import type { AtlasEvent, Relation, Thing, Voice } from '@atlas/protocol';
 import type { Crumb, Layer } from '../atlas/api.ts';
 
 export type { Crumb, Layer } from '../atlas/api.ts';
+import type { Lines } from './links-rules.ts';
+import type { LineNote } from './types.ts';
+export type { Lines, LineType } from './links-rules.ts';
+export type { LineNote } from './types.ts';
 
 export interface MapEvents {
   /** the owner tapped or clicked a thing (empty ground: null). The map flies there itself. */
@@ -52,6 +56,10 @@ export interface MapView {
   /** Zoom at the middle of the free area; steps > 0: in. */
   zoomBy(steps: number): void;
   setLayers(layers: Partial<Record<Layer, boolean>>): void;
+  /** Which kinds of relation lines are drawn (links-rules.ts LINE_TYPES); what is left out stays as it is. */
+  setLines(lines: Partial<Lines>): void;
+  /** Is the line of a relation drawn right now, and why or why not; null: the map knows no such relation. */
+  lineNote(relation: string): LineNote | null;
   /** Free space the map keeps clear, in CSS px (panels float over the canvas). */
   setInsets(insets: { top: number; right: number; bottom: number; left: number }): void;
   /** Something hides the whole map: it draws nothing until it is seen again. */

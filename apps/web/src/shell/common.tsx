@@ -3,6 +3,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Layer } from '../map/api.ts';
+import { LINE_TYPES, OPEN_DASH, STYLE, WHEN } from '../map/links-rules.ts';
+import type { LineType } from '../map/links-rules.ts';
 import type { PanelDef } from '../panels.ts';
 import { smallScreen, usePrefs } from '../prefs.ts';
 import { useAtlas } from '../state.ts';
@@ -180,7 +182,28 @@ export function LayersMenu({ layer, setLayer }: { layer: Layer | 'all'; setLayer
   );
 }
 
-const Line = ({ children, ...p }: React.SVGProps<SVGPathElement> & { children: string }) => <div><svg width="22" height="8" aria-hidden="true"><path d="M1 4h20" fill="none" stroke="var(--color-text-2)" {...p} /></svg>{children}</div>;
+/** how the legend draws each kind: widths and dashes are the map's own (map/links-rules.ts), the colours stand in for it */
+const STROKE: Record<LineType, React.SVGProps<SVGPathElement>> = {
+  agent: { stroke: 'var(--color-teal)' }, work: { stroke: 'var(--color-text)' }, data: {}, tie: {}, open: { strokeDasharray: OPEN_DASH.join(' ') },
+};
+const strokeOf = (id: LineType): React.SVGProps<SVGPathElement> => {
+  const st = id === 'open' ? null : STYLE[id];
+  return { strokeWidth: st?.width ?? 1.1, ...(st?.dash.length ? { strokeDasharray: st.dash.join(' ') } : {}), ...(st?.round ? { strokeLinecap: 'round' } : {}), ...STROKE[id] };
+};
+
+/** The kinds of lines: what each looks like, and a press switches it off or on. Kept in this browser. */
+export function LineTypes({ short }: { short?: boolean }) {
+  const lines = usePrefs((s) => s.lines), setPref = usePrefs((s) => s.setPref);
+  return (
+    <>
+      {LINE_TYPES.map(({ id, name, short: brief }) => (
+        <button key={id} type="button" className={cx('lgl', lines[id] && 'on')} aria-pressed={lines[id]} title={lines[id] ? 'Shown. Press to hide these lines' : 'Hidden. Press to show these lines'} onClick={() => setPref('lines', { ...lines, [id]: !lines[id] })}>
+          <svg width="22" height="8" aria-hidden="true"><path d="M1 4h20" fill="none" stroke="var(--color-text-2)" {...strokeOf(id)} /></svg>{short ? brief : name}
+        </button>
+      ))}
+    </>
+  );
+}
 
 function Legend() {
   return (
@@ -191,11 +214,8 @@ function Legend() {
       <div><AgentMark provider="local" />Local model</div>
       <div className="lgs"><i className="warn" />waits for you<i className="bad" />failed</div>
       <span className="cap">Lines</span>
-      <Line stroke="var(--color-teal)" strokeWidth={2}>an agent at work, or sent by another</Line>
-      <Line stroke="var(--color-text)" strokeWidth={1.5}>work handed over</Line>
-      <Line>uses or needs</Line>
-      <Line strokeDasharray="1.5 3.5" strokeLinecap="round">belong together</Line>
-      <Line strokeDasharray="6 4">suggested, waits for your word</Line>
+      <LineTypes />
+      <p className="lgw">{WHEN} Point at a line to read why it is there; the details of a thing say why one is missing.</p>
     </div>
   );
 }

@@ -9,6 +9,8 @@ import { placeOf } from './agents-place.ts';
 import { apart, fitCam, fitGroup, keeps, lasts, pace, path, rubber, type Path } from './flight.ts';
 import { listen, type Listener } from './input.ts';
 import { createLinks } from './links.ts';
+import { ALL_LINES } from './links-rules.ts';
+import type { Lines } from './links-rules.ts';
 import { keep, type Keep } from './memory.ts';
 import { C, F_SANS, clamp, fit, lerp, smooth, str, textW } from './theme.ts';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
@@ -228,6 +230,9 @@ export class Engine implements MapView {
   }
   setCovered(covered: boolean) { this.covered = covered; this.sleep(); }
   setLayers(layers: Partial<Record<Layer, boolean>>) { Object.assign(this.stage.layers, layers); this.kick(); }
+  setLines(lines: Partial<Lines>) { this.stage.lines = { ...ALL_LINES, ...this.stage.lines, ...lines }; this.kick(); }
+  /** nothing while the map is hidden: what it knew then is no longer true */
+  lineNote(relation: string) { return this.covered ? null : this.links.explain?.(relation) ?? null; }
   setInsets(insets: { top: number; right: number; bottom: number; left: number }) { this.insets = { ...insets }; this.kick(); }
   on<K extends keyof MapEvents>(event: K, fn: MapEvents[K]) {
     this.fns[event].push(fn);

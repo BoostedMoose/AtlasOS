@@ -3,7 +3,9 @@ import type { Box, Pt, Stage } from './types.ts';
 import { C, F_SANS, RGB, clamp, fit, glow, smooth, textW } from './theme.ts';
 import { curve, lengthOf, piece, pointAt, slopeAt } from './links-geo.ts';
 import type { Curve } from './links-geo.ts';
-import type { Look, Words } from './links-model.ts';
+import type { Words } from './links-model.ts';
+import { OPEN_DASH, STYLE } from './links-rules.ts';
+import type { Look } from './links-rules.ts';
 
 const channels = (rgb: string) => rgb.split(',').map(Number);
 function mix(a: string, b: string, t: number): string {
@@ -44,7 +46,7 @@ export interface Paint {
   many: number;
 }
 
-const DASH = [6, 5], DOTS = [1.5, 4.5], SOLID: number[] = [];
+const SOLID: number[] = [];
 const cut = curve(), p: Pt = { x: 0, y: 0 }, d: Pt = { x: 0, y: 0 };
 
 /** 1 well inside the free part of the screen, 0 at its edge */
@@ -64,10 +66,12 @@ export function stroke(s: Stage, L: Paint) {
   const ctx = s.ctx, agent = L.look === 'agent', off = L.offA || L.offB;
   const len = lengthOf(L.c), end = L.grow;
   if (end <= 0.01) return;
-  const width = (agent ? 1.9 : L.look === 'work' ? 1.5 : 1.1) + L.lit * (agent ? 0.7 : 0.5) + Math.min(1.2, (L.many - 1) * 0.35);
-  const dash = L.open ? DASH : L.look === 'tie' ? DOTS : SOLID;
+  // how each kind looks: the table in links-rules.ts, which the legend shows too
+  const style = STYLE[L.look];
+  const width = style.width + L.lit * style.lit + Math.min(1.2, (L.many - 1) * 0.35);
+  const dash = L.open ? OPEN_DASH : style.dash.length ? style.dash : SOLID;
   const ramp = agent ? rampOf(L.rgbA, L.rgbB) : null;
-  ctx.lineCap = L.look === 'tie' && !L.open ? 'round' : 'butt';
+  ctx.lineCap = style.round && !L.open ? 'round' : 'butt';
   ctx.setLineDash(dash);
   const whole = end >= 1 ? L.c : piece(L.c, 0, end, cut);
   if (!ramp && !off) {
@@ -105,7 +109,7 @@ export function stroke(s: Stage, L: Paint) {
   }
   if (dash.length) ctx.setLineDash(SOLID);
   ctx.lineCap = 'butt';
-  if (L.look !== 'tie' && L.alpha > 0.2 && end > 0.98 && !L.offB && len > 26) chevron(ctx, L, ramp ? ramp[STEPS - 1] : L.lit > 0.5 ? `rgb(${COOL_HI})` : `rgb(${L.rgbA})`);
+  if (style.arrow && L.alpha > 0.2 && end > 0.98 && !L.offB && len > 26) chevron(ctx, L, ramp ? ramp[STEPS - 1] : L.lit > 0.5 ? `rgb(${COOL_HI})` : `rgb(${L.rgbA})`);
   ctx.globalAlpha = 1;
 }
 const seg = curve();
@@ -202,9 +206,10 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, max: number, lines: n
 
 const cards = new Map<string, { w: number; h: number; rows: { x: CardLine; names: [string, string]; notes: string[] }[]; more: number }>();
 /** what the line under the pointer is: both ends, how they belong together, and why it is believed */
-export function card(s: Stage, key: string, make: () => CardLine[], x: number, y: number, a: number, hint: string) {
+/** hints: lines below the relations, e.g. why the line is shown */
+export function card(s: Stage, key: string, make: () => CardLine[], x: number, y: number, a: number, hints: string[]) {
   const ctx = s.ctx, pad = 11, max = Math.min(340, s.area.r - s.area.l - 20) - pad * 2;
-  const k = key + '|' + max;
+  const k = key + '|' + max + '|' + hints.join('|');
   let m = cards.get(k);
   if (!m) {
     const all = make(), rows = all.slice(0, 4).map((r) => {
@@ -212,13 +217,13 @@ export function card(s: Stage, key: string, make: () => CardLine[], x: number, y
       const mf = wf + wt <= room ? wf : Math.max(room / 2, room - wt), f = fit(ctx, r.from, mf, F_NAME);
       return { x: r, names: [f, fit(ctx, r.to, room - Math.min(wf, mf), F_NAME)] as [string, string], notes: wrap(ctx, r.note, max, all.length > 1 ? 1 : 3) };
     });
-    let w = hint ? textW(ctx, hint, F_NOTE) : 0, h = pad * 2 - 4;
+    let w = Math.max(0, ...hints.map((t) => textW(ctx, t, F_NOTE))), h = pad * 2 - 4;
     for (const r of rows) {
       w = Math.max(w, textW(ctx, r.names[0], F_NAME) + textW(ctx, r.names[1], F_NAME) + textW(ctx, r.x.verb, F_VERB) + 12, ...r.notes.map((n) => textW(ctx, n, F_NOTE)));
       h += 17 + r.notes.length * 15 + 5;
     }
     if (all.length > 4) h += 17;
-    if (hint) h += 17;
+    h += hints.length * 16;
     if (cards.size > 60) cards.clear();
     cards.set(k, (m = { w: Math.min(max, w) + pad * 2, h, rows, more: all.length - rows.length }));
   }
@@ -244,6 +249,6 @@ export function card(s: Stage, key: string, make: () => CardLine[], x: number, y
   }
   ctx.font = F_NOTE; ctx.fillStyle = C.text2;
   if (m.more > 0) { ctx.fillText(`and ${m.more} more`, X + pad, ty); ty += 17; }
-  if (hint) ctx.fillText(hint, X + pad, ty);
+  for (const t of hints) { ctx.fillText(fit(ctx, t, m.w - pad * 2, F_NOTE), X + pad, ty); ty += 16; }
   ctx.globalAlpha = 1;
 }

@@ -4,6 +4,7 @@
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { Layer } from '../atlas/api.ts';
 import type { Quad, View } from './view.ts';
+import type { Lines } from './links-rules.ts';
 
 /** a box on the ground, in world units; y grows towards the viewer (down the screen) */
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -110,6 +111,8 @@ export interface Stage {
   selected: string | null;
   hover: string | null;
   layers: Record<Layer, boolean>;
+  /** the kinds of relation lines the owner wants to see (links-rules.ts); none given: all */
+  lines?: Lines;
   /** the deepest box drawn in this frame that contains the path; where two copies are drawn, the larger one */
   at(path: string): Node | null;
   /** the box drawn for a thing, or for its nearest ancestor that is drawn */
@@ -126,6 +129,9 @@ export interface Stage {
   later(ms: number): void;
 }
 
+/** shown: the line is drawn now; text: the reason in words, to follow "because" */
+export interface LineNote { shown: boolean; why: string; text: string }
+
 export interface Hit { id: string; /** what to say about it at the pointer */ tip?: string }
 
 /** A part that draws over the boxes. The engine calls data → event* → (step → draw)* and asks hit from the top layer down. */
@@ -138,4 +144,6 @@ export interface MapLayer {
   /** words that must not be covered: called once more when all layers are drawn */
   over?(s: Stage): void;
   hit(x: number, y: number, touch: boolean): Hit | null;
+  /** the lines only: is the line of a relation drawn, and why or why not */
+  explain?(relation: string): LineNote | null;
 }

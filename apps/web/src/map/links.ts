@@ -1,9 +1,13 @@
 // The relations between things, as living curves: their bodies hang on springs, what really happens runs along them, and
-// only what matters now is seen. links-model.ts reads the relations, links-geo.ts has the curves, links-paint.ts draws.
+// only what matters now is seen. Which relations make a line, when it is seen, how it looks and why: links-rules.ts, the
+// one place to read and to change that. links-model.ts reads the relations, links-geo.ts has the curves, links-paint.ts
+// draws. This file keeps the lines alive: it asks the rules for every line in every frame, then finds room for them.
 import { DETAIL_EVENTS } from '@atlas/protocol';
 import type { AtlasEvent, Relation, Thing } from '@atlas/protocol';
 import type { MapLayer, Node, Pt, Stage, World } from './types.ts';
 import { agentIds, clamp, glow, hashStr, palette, RGB, smooth, C } from './theme.ts';
+import { ALL_LINES, because, decide, isShown, most, PASSING, roomShare, WARM } from './links-rules.ts';
+import type { Hidden, Why } from './links-rules.ts';
 import { norm } from './paths.ts';
 import { heightOf, surfaceOf } from './view.ts';
 import { Body, bow, curve, distance, dodge, leave, pointAt, pullIn } from './links-geo.ts';
@@ -13,8 +17,6 @@ import { card, chip, comet, edgeName, RGB_OF, stroke } from './links-paint.ts';
 import type { Curve } from './links-geo.ts';
 import type { Paint } from './links-paint.ts';
 
-/** how long something that happened keeps its line awake, s */
-const WARM = 7;
 /** shortest time between two comets on one line, s: many tool calls are one stream, not a storm */
 const REST = 1.3;
 /** a line between two boxes is at least about this long, px */
@@ -70,6 +72,8 @@ interface Link extends Paint {
   mates: Link[];
   fan: number;
   words: string | null;
+  /** why it is seen or not, as the rules said in the last frame (links-rules.ts) */
+  why: Why;
 }
 
 interface Lane { n: number; frame: number; x0: number; y0: number; x3: number; y3: number; d: number }
@@ -113,6 +117,8 @@ export class Links implements MapLayer {
   private overAt = -9;
   private places = new Set<string>();
   private subjects = new Map<string, string | null>();
+  /** relations that make no line, and why */
+  private skipped = new Map<string, Hidden>();
 
   data(things: Map<string, Thing>, relations: Relation[], _world: World) {
     this.things = things;
@@ -120,7 +126,8 @@ export class Links implements MapLayer {
     this.subjects.clear();
     palette.assign(agentIds(things.values()));
     this.tokens = [...things.values()].filter((t) => AGENTISH.has(t.kind)).map((t) => t.id);
-    const rels = readRels(relations, things), live = new Set(rels.map((r) => r.id));
+    this.skipped.clear();
+    const rels = readRels(relations, things, this.skipped), live = new Set(rels.map((r) => r.id));
     const added = rels.filter((r) => !this.links.has(r.id)).length;
     // what is there at the start, or comes in a flood after a reconnect, is no news
     const news = this.loaded && added <= 12;
@@ -141,7 +148,7 @@ export class Links implements MapLayer {
     const L: Link = {
       r, c: curve(), look: r.look, open: r.open, alpha: 0, grow: news ? 0 : 1, lit: 0, rgbA: RGB.text, rgbB: RGB.text, offA: false, offB: false, many: 1,
       body: new Body(), base: curve(), aim: new Float64Array(4), hung: false, hop: false, A: this.end(r.a), B: this.end(r.b), d: 0, want: 0, a: 0, warm: news ? 1 : 0, rest: 0, comets: [],
-      gone: false, life: Infinity, room: null, lane: '', flip: false, between: r.a < r.b ? r.a + '|' + r.b : r.b + '|' + r.a, pair: '', ka: '', kb: '', lead: null, mates: [], fan: 0, words: null,
+      gone: false, life: Infinity, room: null, lane: '', flip: false, between: r.a < r.b ? r.a + '|' + r.b : r.b + '|' + r.a, pair: '', ka: '', kb: '', lead: null, mates: [], fan: 0, words: null, why: 'rests',
     };
     this.tint(L);
     return L;
@@ -183,14 +190,14 @@ export class Links implements MapLayer {
     // something went from one thing to another that have no relation: a line for as long as it takes
     if (!found && to && !DETAIL_EVENTS.includes(e.type) && !e.type.startsWith('relation.') && !from.has(e.to!) && !to.has(e.thing)) {
       const id = `~${e.thing}>${e.to}`, old = this.links.get(id);
-      if (old) { old.life = 2.6; old.gone = false; this.flow(old, false); return; }
+      if (old) { old.life = PASSING; old.gone = false; this.flow(old, false); return; }
       if (this.temp >= 6) return;
       const [r] = readRels([{ id, from: e.thing, to: e.to!, kind: e.type, origin: 'observed', evidence: e.text, source: 'event' }], this.things);
       if (!r) return;
       const L = this.make({ ...r, look: r.look === 'agent' ? 'agent' : 'work' }, true);
       L.look = L.r.look;
       this.tint(L);
-      L.life = 2.6;
+      L.life = PASSING;
       this.links.set(id, L);
       this.temp++;
       this.stale = true;
@@ -286,42 +293,35 @@ export class Links implements MapLayer {
     return out;
   }
 
-  /** how much a line has to say right now, 0..1 */
+  /** How much a line has to say right now, 0..1. The rules are in links-rules.ts; this hands them what they ask about. */
   private wants(s: Stage, L: Link, selected: string | null, hover: string | null, wide: boolean): number {
     const r = L.r;
     if (L.gone) return L.a > 0.05 ? Math.max(0.4, L.a) : 0;
-    if (L.life !== Infinity) return 0.8;
-    // the lines alone were asked for: all of them, whatever they join
-    const only = !s.layers.projects;
-    if (!only && !s.layers.agents && L.look === 'agent') return 0;
-    if (!only && !s.layers.memory && r.rel.kind === 'memory') return 0;
-    if (!only && !s.layers.apps && (r.a.startsWith('app:') || r.b.startsWith('app:'))) return 0;
-    let v = 0;
-    if (L.look === 'agent') {
-      const st = this.things.get(r.rel.kind === 'continues' ? r.rel.from : r.b)?.state;
-      v = st === 'running' || st === 'starting' ? 0.62 : st === 'waiting' ? 0.5 : 0.2;
-    } else if (L.room && L.room.frame === s.frame && L.room.kind !== 'world' && !WIDE.has(L.room.kind)) {
-      // inside of an opened project its own lines may be seen
-      v = 0.4 * smooth(clamp((L.room.pw / Math.max(1, s.area.r - s.area.l) - 0.35) / 0.4, 0, 1)) * (0.6 + 0.4 * r.weight);
-    }
-    const warm = L.warm > 0 ? 0.7 * smooth(Math.min(1, L.warm * 2.5)) : 0;
-    const eye = Math.max(touch(r, hover) * 0.92, wide ? touch(r, selected) * 0.45 : touch(r, selected));
-    L.lit = 0;
-    if (eye > 0.3) {
-      // of an agent that only works in there one line is enough to know it was sent: it need not outshine the project's own
-      const guest = eye < 0.9 && L.look === 'agent';
-      L.lit = eye > 0.6 && !guest ? 1 : 0.4;
-      return Math.max(guest ? Math.min(eye, 0.5) : eye * 0.95, warm);
-    }
-    v = Math.max(v, warm, only ? 0.5 : 0);
-    // somebody is looked at, and it is not this one
-    return hover || (selected && !wide) ? v * (only ? 0.5 : L.look === 'agent' ? 0.3 : 0.12) : v;
+    // the view is inside the project both ends lie in
+    const room = L.look !== 'agent' && L.room && L.room.frame === s.frame && L.room.kind !== 'world' && !WIDE.has(L.room.kind) ? roomShare(L.room.pw, s.area.r - s.area.l) : 0;
+    // the agent the line belongs to: the one that was sent, or the one that works somewhere else
+    const b = this.things.get(r.b), agent = b && AGENTISH.has(b.kind) ? b : this.things.get(r.a);
+    const v = decide({
+      look: L.look, open: L.open, app: r.a.startsWith('app:') || r.b.startsWith('app:'), passing: L.life !== Infinity, state: agent?.state,
+      hover: touch(r, hover), chosen: touch(r, selected), wide, looking: !!hover || (!!selected && !wide),
+      room, weight: r.weight, warm: L.warm, layers: s.layers, types: s.lines ?? ALL_LINES,
+    });
+    L.lit = v.lit; L.why = v.why;
+    return v.level;
+  }
+
+  /** Is the line of a relation drawn right now, and why or why not; null: the map knows no such relation. */
+  explain(id: string): { shown: boolean; why: Why; text: string } | null {
+    const not = this.skipped.get(id);
+    if (not) return { shown: false, why: not, text: because(not) };
+    const L = this.links.get(id);
+    return L && !L.gone ? { shown: isShown(L.why), why: L.why, text: because(L.why) } : null;
   }
 
   draw(s: Stage) {
     const dt = s.dt, view = s.view;
     this.shown.length = 0;
-    if (!s.layers.links) { this.line = null; for (const L of this.links.values()) { L.grow = L.gone ? 0 : 1; L.comets.length = 0; L.hung = false; L.a = 0; } this.sweep(); return; }
+    if (!s.layers.links) { this.line = null; for (const L of this.links.values()) { L.grow = L.gone ? 0 : 1; L.comets.length = 0; L.hung = false; L.a = 0; L.why = 'off'; } this.sweep(); return; }
     this.settle(s.world);
     this.selected = s.selected;
     this.stage = s;
@@ -345,14 +345,14 @@ export class Links implements MapLayer {
       if (L.want > 0.02 || L.a > 0.004) seen.push(L); else { L.hung = false; L.comets.length = 0; if (L.gone) L.grow = 0; else if (!L.warm) L.grow = 1; }
     }
     // never a hairball: the most telling ones, the rest waits until somebody looks closer
-    const most = !s.layers.projects ? Infinity : (chosen || hover ? 30 : 20) >> +s.phone;
-    if (seen.length > most) {
+    const cap = !s.layers.projects ? Infinity : most(!!(chosen || hover), s.phone);
+    if (seen.length > cap) {
       seen.sort((x, y) => y.want + y.r.weight * 0.05 + (y.a > 0.05 ? 0.02 : 0) - x.want - x.r.weight * 0.05 - (x.a > 0.05 ? 0.02 : 0) || (x.r.id < y.r.id ? -1 : 1));
       // several relations between the same two are one line and take one place
       this.places.clear();
       for (const L of seen) {
-        if (this.places.size < most) this.places.add(L.between);
-        else if (L !== line && !this.places.has(L.between)) L.want = 0;
+        if (this.places.size < cap) this.places.add(L.between);
+        else if (L !== line && !this.places.has(L.between)) { L.want = 0; if (isShown(L.why)) L.why = 'crowded'; }
       }
     }
 
@@ -362,7 +362,8 @@ export class Links implements MapLayer {
       L.lead = null; L.mates.length = 0;
       this.locate(s, L.A); this.locate(s, L.B);
       const A = L.A, B = L.B;
-      if (!A.ok || !B.ok || (A.off && B.off) || A.key === B.key || nested(A.node, B.node) || (A.round && !B.off && within(A, B)) || (B.round && !A.off && within(B, A))) { this.rest(L); continue; }
+      if (!A.ok || !B.ok || (A.off && B.off)) { this.rest(L, 'away'); continue; }
+      if (A.key === B.key || nested(A.node, B.node) || (A.round && !B.off && within(A, B)) || (B.round && !A.off && within(B, A))) { this.rest(L, 'together'); continue; }
       if (L.ka !== A.key || L.kb !== B.key) { L.ka = A.key; L.kb = B.key; L.pair = A.key < B.key ? A.key + '|' + B.key : B.key + '|' + A.key; }
       const first = this.pairs.get(L.pair);
       if (!first) { this.pairs.set(L.pair, L); L.lead = L; L.mates.push(L); } else { L.lead = first; first.mates.push(L); }
@@ -447,7 +448,8 @@ export class Links implements MapLayer {
     for (const [id, L] of this.links) if (L.gone && L.grow <= 0) { this.links.delete(id); if (L.life !== Infinity) this.temp--; }
   }
 
-  private rest(L: Link) { L.d = 0; L.hung = false; L.comets.length = 0; }
+  /** it has nowhere to run; why: said to the owner, unless the rules hid it already */
+  private rest(L: Link, why: Hidden = 'together') { L.d = 0; L.hung = false; L.comets.length = 0; if (isShown(L.why)) L.why = why; }
 
   /** the straight line between the two, from edge to edge */
   private chord(s: Stage, L: Link) {
@@ -562,13 +564,15 @@ export class Links implements MapLayer {
     if (line?.lead && line.lead.d > 0 && this.lineA > 0.02) {
       const list = line.lead.mates, open = line.open;
       const key = list.map((x) => x.r.id + x.r.rel.status).join() + (s.phone ? 'p' : '');
-      const hint = list.length === 1 && open ? (s.phone ? 'Only suggested. Confirm or dismiss it in the details.' : 'Only suggested. Click to confirm or dismiss it.') : '';
+      // why it is there: what the rules said before the pointer came
+      const hints = isShown(line.why) ? [`Shown because ${because(line.why)}.`] : [];
+      if (list.length === 1 && open) hints.push(s.phone ? 'Only suggested. Confirm or dismiss it in the details.' : 'Only suggested. Click to confirm or dismiss it.');
       // after a tap the map flies: the card stays with its line
       if (this.tapped > 0) pointAt(line.lead.base, this.where, this.pointer);
       card(s, key, () => list.map((x) => {
         const rgb = (id: string) => (x.look === 'agent' ? (id === x.r.a ? x.rgbA : x.rgbB) : null);
         return { ...wordsFor(x.r.rel, this.things), rgbFrom: rgb(x.r.rel.from), rgbTo: rgb(x.r.rel.to), open: x.open };
-      }), this.pointer.x, this.pointer.y, this.lineA, hint);
+      }), this.pointer.x, this.pointer.y, this.lineA, hints);
       return;
     }
     const lit = this.shown.filter((L) => L.lead === L && L.lit > 0.5 && L.a > 0.4);

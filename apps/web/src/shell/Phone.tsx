@@ -15,7 +15,8 @@ import { closeArtifact, useTile } from '../artifact/store.ts';
 import { ArtifactTile } from '../artifact/Tile.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
 import { AtlasTab } from './AtlasTab.tsx';
-import { LAYERS, Mount, SIDEWAYS, useContextTabs, useLayer, useMedia, useVisualViewport } from './common.tsx';
+import { LAYERS, LineTypes, Mount, SIDEWAYS, useContextTabs, useLayer, useMedia, useVisualViewport } from './common.tsx';
+import { WHEN } from '../map/links-rules.ts';
 import { useCrew } from './crew.ts';
 import type { Mate } from './crew.ts';
 import { MapMenu } from './MapMenu.tsx';
@@ -105,6 +106,9 @@ function LayerMenu({ layer, setLayer, close }: { layer: string; setLayer: Return
         <div className="pl-opts" role="radiogroup" aria-label="Layers">
           {LAYERS.map(([id, name]) => <button key={id} type="button" role="radio" aria-checked={layer === id} className={cx(layer === id && 'on')} onClick={() => { setLayer(id); close(); }}>{name}</button>)}
         </div>
+        <span className="cap">Lines</span>
+        <div className="pl-opts"><LineTypes short /></div>
+        <p className="lgw">{WHEN} Tap a line to read why it is there.</p>
         {places.length > 1 && <>
           <span className="cap">Go to</span>
           <div className="pl-opts">{places.map((p) => <button key={p.id} type="button" onClick={() => { close(); useAtlas.setState({ selected: null }); flyTo(p.id); }}>{p.name}</button>)}</div>
