@@ -95,7 +95,7 @@ Sections: `server` (port, HTTPS, allowed host names), `machines`, `places`, `app
 
 - Same network: `http://<this machine>:4780`.
 - From outside: only through a VPN into your network. Do not forward the port on your router.
-- **Apps and development servers** need no open port and no password of their own. Add them under Settings → Apps with their address on this machine (`http://127.0.0.1:5173`) and open them from Atlas: AtlasOS passes them on behind its own sign-in, on its two ports. Opened over HTTP, Atlas leads to `http://<this machine>:4781`, over HTTPS to `https://<this machine>:4780`; the microphone and camera work only over HTTPS. One app at a time per browser, because all apps share that address, and service workers of apps are refused.
+- **Apps and development servers** need no open port and no password of their own. Add them under Settings → Apps with their address on this machine (`http://127.0.0.1:5173`) and open them from Atlas: AtlasOS passes them on behind its own sign-in, on its own ports. Without HTTPS (the default) an app opens at `https://<this machine>:4780` with AtlasOS's self-signed certificate, so the browser warns once; a phone that refuses such certificates cannot open apps this way until HTTPS is switched on. With HTTPS on, Atlas opened over HTTP leads to plain `http://<this machine>:4781`, opened over HTTPS to `https://<this machine>:4780`. The microphone and camera work only over HTTPS. One app at a time per browser, because all apps share that address. They also share its browser storage (localStorage, IndexedDB), so one app can read what another stored there. Service workers of apps are refused.
 - Add the name or address you use to `server.allowedHosts` if AtlasOS refuses it.
 - HTTPS with a self-signed certificate can be switched on in Settings (`server.https`, port 4781). A phone needs HTTPS for push notifications and for installing AtlasOS as an app.
 
@@ -115,7 +115,7 @@ Under Settings → Connections, in two directions:
 | Folder | Content |
 |---|---|
 | `apps/server` | the server: `src/kernel` (settings, store, actions, HTTP) and `src/modules/*` (one folder per module) |
-| `apps/web` | the web app: map renderer (`src/atlas`), shell, panels (`src/panels/*`) |
+| `apps/web` | the web app: map (`src/map`), shell, panels (`src/panels/*`) |
 | `packages/protocol` | types shared by server and web |
 | `modules/` | modules added later, by you or by an accepted proposal |
 | `harness/` | charter and policy every agent works under |

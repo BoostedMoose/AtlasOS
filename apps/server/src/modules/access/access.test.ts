@@ -5,7 +5,7 @@ import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
 import { FAILS_PER_LOCK, LOCK_BASE_MS, LOCK_MAX_MS, Lockout, QUEUE_MAX, lockoutKey } from './lockout.ts';
 import { HostList, guestProblem, originProblem, parseHost, sameOrigin, securityHeaders } from './guard.ts';
 import { AccessStore, SESSION_MS, deviceLabel } from './sessions.ts';
-import { cookieValue, guestTokens, readCookie } from './cookie.ts';
+import { cookieValue, guestTokens, sessionTokens } from './cookie.ts';
 import { tempDir } from '../../testing/temp.ts';
 
 // ── password ──
@@ -248,11 +248,25 @@ test('lockout: the queue is capped and frees up on release', async () => {
 test('cookie: HTTP and HTTPS keep their own, so neither sign-in spoils the other', () => {
   const http = { protocol: 'http' as const, headers: { cookie: 'x=1; atlas_session=plain; atlas_session_https=safe' } };
   const https = { ...http, protocol: 'https' as const };
-  assert.equal(readCookie(http), 'plain');
-  assert.equal(readCookie(https), 'safe');
-  assert.equal(readCookie({ ...https, cookies: { atlas_session: 'plain' } }), undefined, 'one sent openly does not count over HTTPS');
+  assert.deepEqual(sessionTokens(http), ['plain']);
+  assert.deepEqual(sessionTokens(https), ['safe']);
+  assert.deepEqual(sessionTokens({ ...https, headers: { cookie: 'atlas_session=plain' } }), [], 'one sent openly does not count over HTTPS');
   assert.match(cookieValue('t', http), /^atlas_session=t; .*SameSite=Lax$/);
   assert.match(cookieValue('t', https), /^atlas_session_https=t; .*; Secure$/);
+});
+
+test('cookie: one of the same name from another page does not hide the sign-in', () => {
+  const dir = tempDir('atlas-access-');
+  try {
+    const s = new AccessStore(dir);
+    const { token, id } = s.createSession('', '127.0.0.1');
+    const found = (cookie: string) => sessionTokens({ protocol: 'http', headers: { cookie } }).map((t) => s.find(t)?.id).find(Boolean);
+    assert.equal(found(`atlas_session=planted; atlas_session=${token}`), id);
+    assert.equal(found(`atlas_session=%E0%A4%A; atlas_session=; atlas_session; =x; atlas_session=${token}`), id);
+    assert.equal(found('atlas_session=%; atlas_session=planted'), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── apps behind AtlasOS (same ports, other scheme) ──

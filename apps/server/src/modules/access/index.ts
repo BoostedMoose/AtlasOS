@@ -7,7 +7,7 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Access } from '../../kernel/services.ts';
-import { cookieValue, guestTokens, readCookie } from './cookie.ts';
+import { cookieValue, guestTokens, sessionTokens } from './cookie.ts';
 import { HostList, guestProblem, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
 import type { HostPart } from './guard.ts';
 import { Lockout, lockoutKey, waitText } from './lockout.ts';
@@ -62,8 +62,14 @@ function create(ctx: ModuleContext) {
     let s = seen.get(req);
     if (s) return s;
     const host = parseHost(header(req, 'host'));
-    const token = readCookie(req);
-    s = { host, hostOk: hosts.allows(host), token, session: store.find(token) };
+    s = { host, hostOk: hosts.allows(host), session: null };
+    for (const token of sessionTokens(req)) {
+      const session = store.find(token);
+      if (!session) continue;
+      s.token = token;
+      s.session = session;
+      break;
+    }
     seen.set(req, s);
     return s;
   }

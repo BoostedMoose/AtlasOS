@@ -19,6 +19,8 @@ let app: Server, atlas: Server, guests: Server, ws: WebSocketServer;
 let apps: GuestApp[] = [];
 let through: Through;
 const sockets = new Set<Socket>();
+/** streams the app saw end */
+let ended = 0;
 /** what the app saw last */
 let seen: { url?: string; headers: IncomingMessage['headers']; body: string };
 const SIGNED = 'atlas_session=good; atlas_app_https=demo; theme=dark';
@@ -28,6 +30,11 @@ before(async () => {
     let body = '';
     req.on('data', (d) => { body += d; }).on('end', () => {
       seen = { url: req.url, headers: req.headers, body };
+      if (req.url === '/stream') {
+        const tick = setInterval(() => res.write('tick'), 10);
+        res.on('close', () => { clearInterval(tick); ended++; });
+        return res.writeHead(200, { 'content-type': 'text/event-stream' }).write('tick');
+      }
       if (req.url === '/moved') return res.writeHead(302, { location: `http://127.0.0.1:${port(app)}/there?x=1` }).end();
       if (req.headers['if-none-match'] === '"v1"') return res.writeHead(304).end();
       res.writeHead(200, {
@@ -40,7 +47,11 @@ before(async () => {
   ws.on('connection', (s) => s.on('message', (m) => s.send(`echo ${m}`)));
   await listen(app);
   apps = [{ id: 'demo', name: 'Demo <b>', url: `http://127.0.0.1:${port(app)}/ui?x`, running: true }, { id: 'off', name: 'Off', url: 'http://127.0.0.1:1', running: false }];
-  const access = { visitor: (req: IncomingMessage) => (/atlas_session=good/.test(req.headers.cookie ?? '') ? { device: 'dev1' } : { status: 401, message: 'no' }) } as unknown as Access;
+  const access = { visitor: (req: IncomingMessage) => {
+    const session = /atlas_session=(\w+)/.exec(req.headers.cookie ?? '')?.[1];
+    if (session === 'good') return { device: 'dev1' };
+    return session === 'second' ? { device: 'dev2' } : { status: 401, message: 'no' };
+  } } as unknown as Access;
   through = new Through({ access: () => access, apps: () => apps, ports: () => ({ port: port(atlas), httpsPort: null }) });
   const pems = await generate([{ name: 'commonName', value: 'test' }], { keySize: 2048 } as never);
   atlas = createServer((req, res) => { let n = 0; req.on('data', (d) => { n += d.length; }).on('end', () => res.end(`atlas ${n}`)); });
@@ -139,6 +150,24 @@ test('WebSockets pass, need the sign-in and end with it', async () => {
   await closed;
   const refused = await new Promise<string>((ok) => { open('atlas_app_https=demo').on('error', (e) => ok(e.message)); });
   assert.match(refused, /401/);
+});
+
+test('signing out cuts off what is still streaming to that device', async () => {
+  const open = (session: string) => new Promise<IncomingMessage>((ok, fail) => {
+    httpsRequest({ host: '127.0.0.1', port: port(atlas), path: '/stream', headers: { cookie: `atlas_session=${session}; atlas_app_https=demo` }, rejectUnauthorized: false, agent: false }, ok)
+      .on('error', fail).end();
+  });
+  const mine = await open('good'), other = await open('second');
+  for (const s of [mine, other]) { s.on('error', () => {}); s.resume(); }
+  const cut = new Promise((ok) => { mine.on('close', ok); });
+  through.disconnect('dev1');
+  await cut;
+  assert.equal(mine.complete, false);
+  while (ended < 1) await new Promise((ok) => setTimeout(ok, 5));
+  await new Promise((ok) => { other.once('data', ok); });
+  assert.equal(other.closed, false);
+  assert.equal(ended, 1, 'the app is let go of that one stream only');
+  other.destroy();
 });
 
 test('a broken handshake does no harm', async () => {

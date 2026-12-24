@@ -97,8 +97,8 @@ function page(res: ServerResponse, status: number, title: string, html: string, 
 
 export class Through implements Guests {
   private o: ThroughOptions;
-  /** live connections (WebSockets) by signed-in device */
-  private live = new Map<Duplex, string>();
+  /** what is open right now (WebSockets, and answers still on their way) by signed-in device */
+  private live = new Map<Duplex | ServerResponse, string>();
   constructor(o: ThroughOptions) { this.o = o; }
 
   /** AtlasOS's own address, seen from the browser that asks */
@@ -155,7 +155,8 @@ export class Through implements Guests {
       if (res.headersSent) return void res.destroy();
       page(res, 502, `${app.name} does not answer`, `<p>It is probably not running. Start it in <a href="${esc(this.atlas(req))}">Atlas</a>, then load this page again.</p>`);
     });
-    res.on('close', () => up.destroy());
+    this.live.set(res, who.device);
+    res.on('close', () => { this.live.delete(res); up.destroy(); });
     req.pipe(up);
   }
 
@@ -186,7 +187,7 @@ export class Through implements Guests {
   }
 
   disconnect(device: string) {
-    for (const [socket, d] of this.live) if (d === device) socket.destroy();
+    for (const [open, d] of this.live) if (d === device) open.destroy();
   }
 
   private ask(req: IncomingMessage, app: GuestApp, headers: OutgoingHttpHeaders): ClientRequest {
