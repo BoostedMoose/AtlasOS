@@ -34,6 +34,18 @@ export interface RouteOptions {
 type RouteHandler = (req: FastifyRequest, reply: FastifyReply) => unknown;
 interface Route { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; handler: RouteHandler; opts: RouteOptions }
 
+const decodeLoose = (url: string) => { try { return decodeURIComponent(url.split('?')[0]); } catch { return url; } };
+
+/**
+ * Does a request need a signed-in owner? Decided by the route the router found, never by the address as it was sent:
+ * the router decodes an address (/%61pi/state is /api/state), so a look at the raw text can be led past the sign-in.
+ * Without a route (the web app's own paths, a 404) nothing of AtlasOS is answered but the page that asks for the sign-in.
+ */
+export function loginNeeded(route: string | undefined, cfg: RouteOptions): boolean {
+  if (cfg.public || cfg.localOnly) return false;
+  return route !== undefined && (route === '/ws' || route.startsWith('/api/'));
+}
+
 const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 
 export class Http {
@@ -60,6 +72,8 @@ export class Http {
 
   /** Add a route. Paths should start with /api/<module>/. Must be called during module setup. */
   route(method: Route['method'], path: string, handler: RouteHandler, opts: RouteOptions = {}) {
+    // a route outside /api would be answered without a sign-in: that has to be said, not happen by a slip
+    if (!path.startsWith('/api/') && !opts.public && !opts.localOnly) throw new Error(`The route ${path} lies outside /api and is not marked public: it would be open to everyone.`);
     this.routes.push({ method, path, handler, opts });
   }
 
@@ -79,8 +93,7 @@ export class Http {
 
     app.addHook('onRequest', async (req, reply) => {
       const cfg = (req.routeOptions.config ?? {}) as RouteOptions;
-      const url = req.url.split('?')[0];
-      const needsLogin = (url.startsWith('/api/') || url === '/ws') && !cfg.public && !cfg.localOnly;
+      const needsLogin = loginNeeded(req.routeOptions.url, cfg);
       if (cfg.localOnly && !isLoopback(req.ip)) return reply.code(403).send({ error: 'Only reachable from this machine.' });
       const access = this.access();
       // without the access module nothing checks sign-in, host or origin: answer nobody, not even this machine
@@ -154,7 +167,7 @@ export class Http {
       // files are looked up per request, so a rebuilt web app is served without a server restart
       await app.register(fastifyStatic, { root: dist });
       app.setNotFoundHandler((req, reply) => {
-        if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+        if (req.method === 'GET' && !/^\/api\//i.test(decodeLoose(req.url))) return reply.sendFile('index.html');
         reply.code(404).send({ error: 'Not found' });
       });
     } else {
