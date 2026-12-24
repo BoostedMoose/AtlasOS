@@ -1,7 +1,8 @@
 // Calling actions from the UI: every failure reaches the owner as a toast with the server's message.
-import type { Thing } from '@atlas/protocol';
+import type { AppThrough, Thing } from '@atlas/protocol';
 import { makeRoom } from '../artifact/store.ts';
 import { act, useAtlas } from '../state.ts';
+import { appAddress } from './appaddress.ts';
 
 /** Call an action; show the server's message if it fails, and an optional confirmation when it works. Rejects on failure. */
 export async function call<T = unknown>(name: string, params: Record<string, unknown> = {}, okText?: string): Promise<T> {
@@ -32,19 +33,8 @@ export function openPanel(panel: string | null, thing?: string) {
   useAtlas.getState().openPanel(panel, thing);
 }
 
-/** URLs of apps on this machine name localhost; from the phone that must be the host the page was opened under. */
-export function reachable(url: string, local = true): string {
-  if (!local) return url;
-  try {
-    const u = new URL(url, location.href);
-    if (['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(u.hostname) && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-      u.hostname = location.hostname;
-    }
-    return u.toString();
-  } catch {
-    return url;
-  }
-}
+/** The address of an app for this browser. */
+export const reachable = (url: string, local = true, through?: AppThrough): string => (local ? appAddress(url, location, through) : url);
 
 /**
  * Open an app: `app.open` may start it first. A window is opened right away (phones block windows opened later)
@@ -55,11 +45,11 @@ export async function openApp(app: Thing | string) {
   const thing = typeof app === 'string' ? useAtlas.getState().things[app] : app;
   const win = window.open('about:blank', '_blank');
   try {
-    const r = await act<{ url?: string; local?: boolean } | string | null>('app.open', { app: id });
+    const r = await act<{ url?: string; local?: boolean; through?: AppThrough } | string | null>('app.open', { app: id });
     const url = typeof r === 'string' ? r : r?.url ?? (thing?.attrs.url as string | undefined);
     const local = typeof r === 'object' && r ? r.local ?? !!thing?.attrs.local : true;
     if (!url) { win?.close(); return; }
-    const target = reachable(url, local !== false);
+    const target = reachable(url, local !== false, typeof r === 'object' && r ? r.through : undefined);
     if (win) win.location.href = target;
     else window.open(target, '_blank');
   } catch (e) {

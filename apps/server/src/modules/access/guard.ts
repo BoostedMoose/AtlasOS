@@ -193,14 +193,38 @@ export interface OriginInput {
   referer?: string;
   secFetchSite?: string;
   host?: string;
+  /** how the request came in, and on which port: the same port also serves the apps, by the other scheme */
+  secure?: boolean;
+  port?: number;
+}
+
+/** Is this the origin of the apps behind AtlasOS: this host and port, but https where AtlasOS speaks http, or the reverse? */
+function isGuest(source: string, h: OriginInput): boolean {
+  if (h.port === undefined || h.secure === undefined) return false;
+  try {
+    const u = new URL(source);
+    // a proxy in front that adds https comes from another port and stays allowed
+    return Number(u.port) === h.port && (u.protocol === 'https:') !== h.secure;
+  } catch {
+    return false;
+  }
 }
 
 /** null = acceptable; otherwise the plain reason for refusing. See the note at the top for missing Origin. */
 export function originProblem(h: OriginInput): string | null {
   const foreign = 'Refused: this request came from a different web page than AtlasOS itself.';
-  if (h.origin !== undefined) return sameOrigin(h.origin, h.host) ? null : foreign;
-  if (h.referer !== undefined && h.referer !== '') return sameOrigin(h.referer, h.host) ? null : foreign;
+  const same = (source: string) => sameOrigin(source, h.host) && !isGuest(source, h);
+  if (h.origin !== undefined) return same(h.origin) ? null : foreign;
+  if (h.referer !== undefined && h.referer !== '') return same(h.referer) ? null : foreign;
   if (h.secFetchSite !== undefined && !['same-origin', 'none'].includes(h.secFetchSite)) return foreign;
+  return null;
+}
+
+/** The same for a request to an app behind AtlasOS: from the app's own pages, or a page opened by the owner. */
+export function guestProblem(h: { origin?: string; secFetchSite?: string; secFetchMode?: string; host?: string; secure: boolean }): string | null {
+  const foreign = 'Refused: this request came from a different web page than the app itself.';
+  if (h.origin !== undefined) return h.origin.startsWith(h.secure ? 'https://' : 'http://') && sameOrigin(h.origin, h.host) ? null : foreign;
+  if (h.secFetchSite !== undefined && !['same-origin', 'none'].includes(h.secFetchSite) && h.secFetchMode !== 'navigate') return foreign;
   return null;
 }
 

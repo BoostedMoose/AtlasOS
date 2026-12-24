@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
 import { FAILS_PER_LOCK, LOCK_BASE_MS, LOCK_MAX_MS, Lockout, QUEUE_MAX, lockoutKey } from './lockout.ts';
-import { HostList, originProblem, parseHost, sameOrigin, securityHeaders } from './guard.ts';
+import { HostList, guestProblem, originProblem, parseHost, sameOrigin, securityHeaders } from './guard.ts';
 import { AccessStore, SESSION_MS, deviceLabel } from './sessions.ts';
-import { cookieValue, readCookie } from './cookie.ts';
+import { cookieValue, guestTokens, readCookie } from './cookie.ts';
 import { tempDir } from '../../testing/temp.ts';
 
 // ── password ──
@@ -253,4 +253,32 @@ test('cookie: HTTP and HTTPS keep their own, so neither sign-in spoils the other
   assert.equal(readCookie({ ...https, cookies: { atlas_session: 'plain' } }), undefined, 'one sent openly does not count over HTTPS');
   assert.match(cookieValue('t', http), /^atlas_session=t; .*SameSite=Lax$/);
   assert.match(cookieValue('t', https), /^atlas_session_https=t; .*; Secure$/);
+});
+
+// ── apps behind AtlasOS (same ports, other scheme) ──
+
+test('a page of an app cannot act on AtlasOS, although host and port are the same', () => {
+  const plain = { host: '192.168.1.20:4780', secure: false, port: 4780 };
+  assert.equal(originProblem({ ...plain, origin: 'http://192.168.1.20:4780' }), null);
+  assert.ok(originProblem({ ...plain, origin: 'https://192.168.1.20:4780' }));
+  assert.ok(originProblem({ ...plain, referer: 'https://192.168.1.20:4780/x' }));
+  const tls = { host: '192.168.1.20:4781', secure: true, port: 4781 };
+  assert.equal(originProblem({ ...tls, origin: 'https://192.168.1.20:4781' }), null);
+  assert.ok(originProblem({ ...tls, origin: 'http://192.168.1.20:4781' }));
+  assert.equal(originProblem({ host: 'atlas.example', secure: false, port: 4780, origin: 'https://atlas.example' }), null, 'a proxy in front that adds https');
+});
+
+test('a request to an app comes from the app itself or from a page the owner opened', () => {
+  const g = { host: '192.168.1.20:4781', secure: false };
+  assert.equal(guestProblem(g), null);
+  assert.equal(guestProblem({ ...g, origin: 'http://192.168.1.20:4781' }), null);
+  assert.ok(guestProblem({ ...g, origin: 'https://192.168.1.20:4781' }), 'AtlasOS itself has no business there either');
+  assert.ok(guestProblem({ ...g, origin: 'null' }));
+  assert.ok(guestProblem({ ...g, secFetchSite: 'cross-site', secFetchMode: 'no-cors' }));
+  assert.equal(guestProblem({ ...g, secFetchSite: 'cross-site', secFetchMode: 'navigate' }), null);
+});
+
+test('the sessions a browser sends to an app', () => {
+  assert.deepEqual(guestTokens('a=1; atlas_session=abc; atlas_session_https=d-_9; xatlas_session=no'), ['abc', 'd-_9']);
+  assert.deepEqual(guestTokens(undefined), []);
 });

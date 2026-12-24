@@ -7,6 +7,7 @@ import { ActionError } from '../../kernel/actions.ts';
 import type { Supervisor } from '../../kernel/services.ts';
 import { AppSupervisor } from './supervisor.ts';
 import { detectApps } from './detect.ts';
+import { Through } from './through.ts';
 
 const instances = new WeakMap<ModuleContext, { apps: AppSupervisor; settle: () => void }>();
 
@@ -38,6 +39,7 @@ export default defineModule({
       look: (app) => apps.look(app),
     };
     ctx.provide('supervisor', service);
+    ctx.http.guests = new Through({ access: () => ctx.use('access'), apps: () => apps.guests(), ports: () => ctx.http.ports() });
 
     ctx.action({
       name: 'app.list',

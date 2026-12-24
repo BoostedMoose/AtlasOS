@@ -5,8 +5,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
+import { createServer } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import type { Server, Socket } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type { WebSocket } from 'ws';
 import type { ClientMessage, Json, ServerMessage } from '@atlas/protocol';
 import { DATA_DIR, ROOT } from './config.ts';
@@ -14,7 +19,8 @@ import type { ConfigStore } from './config.ts';
 import type { Store } from './store.ts';
 import { ActionError } from './actions.ts';
 import type { Actions } from './actions.ts';
-import type { Access } from './services.ts';
+import type { Access, Guests } from './services.ts';
+import { split } from './bothways.ts';
 
 export interface RouteOptions {
   /** reachable without login (login and setup routes) */
@@ -34,6 +40,10 @@ export class Http {
   private routes: Route[] = [];
   private sockets = new Map<WebSocket, { watch: string | null; device?: string }>();
   private apps: FastifyInstance[] = [];
+  private guestSockets = new Set<Socket>();
+  private secureUp = false;
+  /** set by the apps module during setup; without it connections of the other kind are not answered */
+  guests: Guests | undefined;
   private config: ConfigStore;
   private store: Store;
   private actions: Actions;
@@ -171,17 +181,40 @@ export class Http {
     return { key: readFileSync(keyFile, 'utf8'), cert: readFileSync(certFile, 'utf8') };
   }
 
+  /** The ports AtlasOS answers on. */
+  ports(): { port: number; httpsPort: number | null } {
+    const { port, httpsPort } = this.config.value.server;
+    return { port, httpsPort: this.secureUp ? httpsPort : null };
+  }
+
+  private guestServer(tls?: { key: string; cert: string }): Server {
+    const answer = (req: IncomingMessage, res: ServerResponse) => this.guests!.request(req, res);
+    const server = tls ? createSecureServer(tls, answer) : createServer(answer);
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => this.guests!.upgrade(req, socket, head));
+    server.on('tlsClientError', (_e: Error, socket: Socket) => socket.destroy());
+    return server;
+  }
+
   async listen() {
     const { port, host, https, httpsPort } = this.config.value.server;
     const plain = await this.build();
     await plain.listen({ port, host });
     this.apps.push(plain);
     console.log(`[http] AtlasOS on http://localhost:${port}`);
+    if (this.guests) {
+      try {
+        split(plain.server, 'http', this.guestServer(await this.certificate()), this.guestSockets);
+      } catch (e) {
+        console.error('[http] apps cannot be reached over https:', e);
+      }
+    }
     if (https) {
       try {
         const secure = await this.build(await this.certificate());
         await secure.listen({ port: httpsPort, host });
         this.apps.push(secure);
+        this.secureUp = true;
+        if (this.guests) split(secure.server, 'https', this.guestServer(), this.guestSockets);
         this.store.clear('https');
         console.log(`[http] and on https://localhost:${httpsPort}`);
       } catch (e) {
@@ -194,10 +227,12 @@ export class Http {
   /** Close the live connections of a device that was signed out or revoked. */
   disconnect(device: string) {
     for (const [s, state] of this.sockets) if (state.device === device) s.close(4401, 'Signed out');
+    this.guests?.disconnect(device);
   }
 
   async close() {
     for (const s of this.sockets.keys()) s.close();
+    for (const s of this.guestSockets) s.destroy();
     await Promise.all(this.apps.map((a) => a.close()));
   }
 }

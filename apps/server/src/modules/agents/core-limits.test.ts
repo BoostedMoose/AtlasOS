@@ -30,6 +30,7 @@ test('app.test: url and health are the owner\'s; Atlas may test a configured app
     action: (def: Parameters<Actions['register']>[1]) => actions.register('apps', def),
     call: actions.call.bind(actions),
     provide: () => {},
+    http: { ports: () => ({ port: 4780, httpsPort: null }) },
     use: () => undefined,
     dataDir: () => { const d = join(base, 'data'); mkdirSync(d, { recursive: true }); return d; },
     onStop: (fn: () => void | Promise<void>) => { stops.push(fn); },
