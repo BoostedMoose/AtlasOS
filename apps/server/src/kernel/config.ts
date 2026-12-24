@@ -247,7 +247,7 @@ export function detect(): Config {
     map: {},
     storage: { observedDays: 30, ownDays: 90 },
     // far above a normal task: they end a loop or a run nobody looks at, not long work
-    agents: { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] },
+    agents: { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withoutHooks: [] },
     terminal: { enabled: true },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };

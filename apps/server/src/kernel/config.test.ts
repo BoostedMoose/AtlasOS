@@ -26,7 +26,7 @@ test('unusable notification settings fall back one by one and are named', () => 
 
 test('agent settings: limits far above normal work, 0 for none, a broken entry falls back and is named', () => {
   const own = detect().agents;
-  assert.deepEqual(own, { limits: { steps: 1000, minutes: 240, costUsd: 50, tokens: 100_000_000 }, continueAfterReset: false, withoutHooks: [] });
+  assert.deepEqual(own, { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withoutHooks: [] });
   assert.deepEqual(checkAgents(undefined, own), { value: own, issues: [] });
   const { value, issues } = checkAgents({ limits: { steps: 0, minutes: -5, costUsd: '9' }, continueAfterReset: true, withoutHooks: ['project:a', 3] }, own);
   assert.deepEqual(value, { limits: { ...own.limits, steps: 0 }, continueAfterReset: true, withoutHooks: ['project:a'] });

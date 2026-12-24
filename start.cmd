@@ -1,13 +1,27 @@
 @echo off
-rem Starts AtlasOS, with the Node copy in .tools or the one on PATH. -----
+rem Starts AtlasOS; Node from .tools or the PATH.
 cd /d "%~dp0"
 set "NODE=node"
 if exist ".tools\node\node.exe" set "NODE=.tools\node\node.exe"
-if not exist "apps\web\dist\index.html" (
+goto build
+rem A start.cmd of an older version that is still running reads on at its old place in this file when its server
+rem ends. That place lies in the line of spaces below: switched off (0) it ends, otherwise this version starts.
+                                                                   
+if %ERRORLEVEL%==0 exit /b 0
+goto run
+:build
+if not exist "apps\web\dist\index.html" if not exist "apps\web\dist-next\index.html" (
   echo Building the web app once...
   if exist ".tools\node\npm.cmd" (call ".tools\node\npm.cmd" run build) else (call npm run build)
 )
 :run
+rem A web app built ahead (apps\web\dist-next) goes live here, while no server runs, so that it never meets an older server.
+if exist "apps\web\dist-next\index.html" (
+  if exist "apps\web\dist-old" rmdir /s /q "apps\web\dist-old"
+  if exist "apps\web\dist" ren "apps\web\dist" dist-old
+  if not exist "apps\web\dist" ren "apps\web\dist-next" dist
+)
+if not exist "apps\web\dist\index.html" if exist "apps\web\dist-old\index.html" ren "apps\web\dist-old" dist
 set ATLAS_LOOP=1
 "%NODE%" apps\server\src\keeper.ts
 if %ERRORLEVEL%==75 goto run

@@ -301,8 +301,8 @@
           "properties": {
             "steps": { "type": "number", "minimum": 0, "default": 1000, "description": "Tool calls, those of its subagents too." },
             "minutes": { "type": "number", "minimum": 0, "default": 240, "description": "Working time; waiting for you does not count." },
-            "costUsd": { "type": "number", "minimum": 0, "default": 50, "description": "Claude: what the run would cost at API prices, in US dollars. A subscription is not charged for it." },
-            "tokens": { "type": "number", "minimum": 0, "default": 100000000, "description": "Codex and the local model, which name no cost: tokens read and written." }
+            "costUsd": { "type": "number", "minimum": 0, "default": 0, "description": "Claude: what the run would cost at API prices, in US dollars. A subscription is not charged for it." },
+            "tokens": { "type": "number", "minimum": 0, "default": 0, "description": "Codex and the local model, which name no cost: tokens read and written." }
           },
           "additionalProperties": false
         },
