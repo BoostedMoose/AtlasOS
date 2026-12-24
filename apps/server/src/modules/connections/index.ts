@@ -19,6 +19,8 @@ interface Entry { raw: Json; id: string; conn?: ConnectionConfig; problem?: stri
 function create(ctx: ModuleContext) {
   const { config, actions, store } = ctx;
   const vault = new Vault(ctx.dataDir());
+  // keys of AtlasOS's own modules lie beside those of the connections; no connection id holds a colon
+  ctx.provide('secrets', { get: (name) => vault.secret(`module:${name}`), set: (name, secret) => vault.setSecret(`module:${name}`, secret) });
   const links = new Map<string, { link: Link; key: string }>();
   const published = new Map<string, string[]>();
 

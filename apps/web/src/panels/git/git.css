@@ -1,0 +1,55 @@
+/* Git: head with project and branch, tabs, one page that scrolls, and a question at the foot where the thumb is. */
+.git { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.ghead { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; flex: none; min-width: 0; }
+.ghead b { font-size: 13px; white-space: nowrap; } .ghead .mu { font-size: 12px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gback { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 4px; color: var(--tealT); font-size: 13px; }
+.gsync { display: flex; align-items: center; gap: 6px; padding: 4px 12px; flex: none; min-width: 0; }
+.gsync .btn { flex: none; } .gsync .ib { width: 32px; height: 32px; } .gsync .ib.busy svg { animation: gturn 1s linear infinite; }
+@keyframes gturn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gsync .ib.busy svg { animation: none; } }
+.gbranch { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 32px; color: var(--tx2); }
+.gbranch svg { flex: none; } .gbranch b { color: var(--tx); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .gbranch .mono { font-size: 11.5px; color: var(--tealT); white-space: nowrap; }
+.gtabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--l1); flex: none; overflow-x: auto; scrollbar-width: none; }
+.gtabs button { flex: 1 0 auto; text-align: center; height: 36px; padding: 0 10px; font-size: 13px; color: var(--mu); border-bottom: 2px solid transparent; }
+.gtabs button:hover { color: var(--tx2); } .gtabs button.on { color: var(--tealT); border-color: var(--tealT); }
+.gpage { flex: 1; min-height: 0; padding: 12px 14px 24px; overscroll-behavior: contain; }
+/* flush with the top although the page has a margin */
+.gpage .dv-h { top: -12px; }
+.gpage .ilnk { overflow-wrap: anywhere; }
+.gttl { font-size: 16px; } .gsubhead { margin: 0 0 8px; }
+.git .sec .btn, .git .lnk { font-family: var(--sans); }
+.gmore { margin: 10px 0; } .gend { margin-top: 12px; align-items: center; }
+.gnote { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--l1); border-radius: 10px; background: var(--g1); font-size: 12.5px; color: var(--tx2); overflow-wrap: anywhere; }
+.gnote.warn { border-color: var(--warnL); } .gnote .acts { margin-top: 8px; display: flex; } .gnote > .btn { margin-left: 6px; }
+.gnote ul, .gask ul, .gtoken ul { list-style: disc; margin: 6px 0 0; padding-left: 18px; } .gnote .check { margin-top: 6px; color: var(--tx); }
+
+.gcommit { display: grid; gap: 8px; } .gcommit .acts { align-items: center; } .gcommit .mu { font-size: 12px; }
+.gfile { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--l1); }
+.gfn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 4px 4px 4px 2px; }
+.gfn:hover b { color: var(--tealT); }
+.gl { flex: none; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font: 600 10.5px var(--mono); background: var(--c3); color: var(--tx2); }
+.gl.l-A { color: var(--ok); } .gl.l-D { color: var(--bad); } .gl.l-U { color: var(--warn); background: var(--warnS); } .gl.l-R, .gl.l-C { color: var(--tealT); }
+.gline { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 46px; padding: 7px 2px; border-bottom: 1px solid var(--l1); }
+button.gline:hover b, a.gline:hover b { color: var(--tealT); } a.gline { color: inherit; text-decoration: none; }
+.gt { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.gt b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gt small { font-size: 11.5px; color: var(--mu); overflow-wrap: anywhere; } .gt small.warn { color: var(--warn); }
+.grefs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; max-width: 45%; flex: none; } .grefs .kind { text-transform: none; letter-spacing: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; } .grefs .mono { font-size: 11.5px; color: var(--tealT); }
+.gbr.open .gline { border-bottom: 0; } .gbr.open { border-bottom: 1px solid var(--l1); } .gsub { padding: 2px 0 10px; }
+.gnew { display: flex; gap: 8px; margin-bottom: 8px; }
+.gcopy { display: grid; gap: 8px; padding: 9px 2px; border-bottom: 1px solid var(--l1); }
+.gpath { display: flex; justify-content: space-between; gap: 10px; padding: 4px 2px; font: 11.5px var(--mono); color: var(--tx2); } .gpath > :first-child { overflow-wrap: anywhere; min-width: 0; }
+.gbody-text { margin: 8px 0; font: 12.5px/1.5 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx2); }
+.git .sub + .dv, .git .gbody-text + .dv { margin-top: 12px; }
+.gmd { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--l1); border-radius: 10px; background: var(--g1); overflow-wrap: anywhere; }
+.gcheck { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.gsend { position: sticky; bottom: -24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 14px -14px -24px; padding: 10px 14px 14px; background: var(--g1); border-top: 1px solid var(--l1); }
+.gsend .btn { margin-left: auto; }
+.gtoken { margin-top: 14px; display: grid; gap: 8px; font-size: 12.5px; color: var(--tx2); } .gtoken p, .gtoken ul { margin: 0; } .gtoken a { color: var(--tealT); }
+.gask { flex: none; max-height: 60%; overflow-y: auto; padding: 12px 14px; background: var(--c2); border-top: 1px solid var(--warnL); font-size: 13px; overflow-wrap: anywhere; }
+.gask ul { font-size: 12.5px; color: var(--tx2); } .gask .acts { margin-top: 10px; justify-content: flex-end; }
+@media (pointer: coarse) {
+  .git .inp { font-size: 16px; } .git input.inp, .git select.inp { height: 42px; } .git select.inp { background-position: calc(100% - 14px) 19px, calc(100% - 10px) 19px; }
+  .git .btn { height: 42px; padding: 0 14px; font-size: 13px; } .git .btn.sm, .git .seg button { height: 38px; padding: 0 12px; font-size: 12.5px; }
+  .gsync .ib { width: 40px; height: 40px; } .gfile .ib { width: 46px; height: 46px; } .gtabs button { height: 44px; } .gfn, .gline { min-height: 50px; } .gback, .gbranch { height: 42px; } .git .lnk, .git .check { min-height: 40px; }
+}
