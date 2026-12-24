@@ -1,0 +1,90 @@
+/* The terminal: tabs, what was printed, the tasks, and the command line with its keys. */
+.term { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.ttabs { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--l1); flex: none; }
+.ttabrow { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.ttabrow button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; flex: none; }
+.ttabrow button:hover { background: var(--c2); }
+.ttabrow button.on { background: var(--tealS); color: var(--tealT); }
+.ttabs .ib.on { background: var(--c3); color: var(--tx); }
+.tend { padding: 0 12px 10px; flex: none; }
+
+.tstart { flex: 1; min-height: 0; padding: 12px 14px; display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.tstart p { margin: 0; font-size: 12.5px; }
+.tstart .seg { align-self: flex-start; }
+.tstart > .inp { flex: none; }
+.tplaces { display: grid; gap: 2px; }
+.tplaces button { display: grid; gap: 1px; padding: 8px 10px; border-radius: 9px; min-width: 0; }
+.tplaces button:hover { background: var(--c2); }
+.tplaces button[disabled] { opacity: .5; }
+.tplaces small { font: 11px var(--mono); color: var(--mu); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tscreen { flex: 1; min-height: 0; background: var(--page); overscroll-behavior: contain; }
+.tcol { display: flex; flex-direction: column; padding: 10px 12px 12px; min-width: 0; }
+.tcmd { padding-bottom: 12px; min-width: 0; }
+.tcwd { font: 11px var(--mono); color: var(--mu); overflow-wrap: anywhere; }
+.tcwd.here { padding: 5px 14px 0; background: var(--g1); border-top: 1px solid var(--l1); }
+.tcwd.here + .tfoot { border-top: 0; }
+.tline { display: flex; align-items: baseline; gap: 8px; font: 12.5px/1.5 var(--mono); }
+.tsign { color: var(--tealT); flex: none; }
+.ttext { flex: 1; min-width: 0; font-weight: 600; color: var(--tx); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tst { font-size: 11px; color: var(--mu); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tst.bad { color: var(--bad); } .tst.warn { color: var(--warn); }
+.tst.run { color: var(--tealT); display: inline-flex; align-items: center; gap: 6px; }
+.tcopy { font: 11px var(--sans); color: var(--mu); padding: 2px 4px; }
+.tcopy:hover { color: var(--tx); }
+.tout { margin: 2px 0 0; font: 12px/1.45 var(--mono); color: var(--tx2); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.tcmd > .lnk { padding: 6px 0; }
+.tnote { font-size: 12px; color: var(--mu); padding: 4px 0; overflow-wrap: anywhere; }
+
+.tout .bold { font-weight: 700; color: var(--tx); } .tout .dim { opacity: .65; } .tout .ital { font-style: italic; } .tout .under { text-decoration: underline; } .tout .strike { text-decoration: line-through; }
+.tout { --blue: color-mix(in srgb, var(--color-teal) 45%, var(--color-text)); --mag: color-mix(in srgb, var(--color-bad) 55%, var(--color-text)); }
+.tout .f-black, .tout .f-grey { color: var(--mu); } .tout .f-white { color: var(--tx); } .tout .f-red { color: var(--bad); } .tout .f-green { color: var(--ok); }
+.tout .f-yellow { color: var(--warn); } .tout .f-blue { color: var(--blue); } .tout .f-magenta { color: var(--mag); } .tout .f-cyan { color: var(--tealT); }
+.tout [class*='b-'] { color: var(--page); }
+.tout .b-black { background: var(--c3); color: var(--tx2); } .tout .b-grey { background: var(--mu); } .tout .b-white, .tout .inv { background: var(--tx2); color: var(--page); } .tout .b-red { background: var(--bad); }
+.tout .b-green { background: var(--ok); } .tout .b-yellow { background: var(--warn); } .tout .b-blue { background: var(--blue); } .tout .b-magenta { background: var(--mag); } .tout .b-cyan { background: var(--tealT); }
+
+.tcard { margin: 6px 0; border: 1px solid var(--l1); border-radius: 12px; background: var(--c1); overflow: hidden; }
+.tcard.bad { border-color: var(--badL); } .tcard.ok { border-color: var(--okL); } .tcard.warn { border-color: var(--warnL); }
+.tcard .th { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 12px; }
+.tcard .th b { font-size: 13.5px; } .tcard.bad .th b { color: var(--bad); } .tcard.ok .th b { color: var(--ok); } .tcard.warn .th b { color: var(--warn); }
+.tcard .th span { font-size: 12px; color: var(--mu); }
+.tcard > .lnk { padding: 6px 12px; }
+.tprob { display: grid; gap: 2px; width: 100%; padding: 8px 12px; border-top: 1px solid var(--l1); min-width: 0; }
+.tprob:not([disabled]):hover { background: var(--c2); }
+.tprob .tn { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.tprob .tm { font: 12px/1.45 var(--mono); color: var(--tx2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 11.6em; overflow: hidden; }
+.tprob .tf { font: 11px var(--mono); color: var(--tealT); overflow-wrap: anywhere; }
+.tprob .tf i { font-style: normal; } .tprob .tf .bad { color: var(--bad); } .tprob .tf .warn { color: var(--warn); }
+
+.ttasks { display: flex; gap: 6px; padding: 7px 12px; overflow-x: auto; scrollbar-width: none; flex: none; background: var(--g1); border-top: 1px solid var(--l1); }
+.ttasks .btn { flex: none; font-family: var(--mono); }
+.ttasks + .tfoot, .ttasks + .tcwd.here { border-top: 0; }
+.tfoot { flex: none; background: var(--g1); border-top: 1px solid var(--l1); padding: 6px 10px 8px; }
+.tfoot .cfm.task { margin: 2px 0 8px; }
+.cfm.task code { display: block; max-height: 6em; overflow: auto; white-space: pre-wrap; }
+.cfm.task ul { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.thist { display: grid; max-height: 34vh; overflow-y: auto; margin-bottom: 6px; border: 1px solid var(--l1); border-radius: 10px; background: var(--c1); }
+.thist button { font: 12px/1.4 var(--mono); padding: 9px 12px; border-bottom: 1px solid var(--l1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.thist button:last-child { border-bottom: 0; } .thist button:hover { background: var(--c2); } .thist > .mu { padding: 10px 12px; font-size: 12px; }
+.tchoice { display: flex; gap: 5px; overflow-x: auto; margin-bottom: 6px; scrollbar-width: none; }
+.tchoice button { flex: none; font: 12px var(--mono); padding: 6px 10px; border-radius: 8px; background: var(--c2); color: var(--tx2); }
+.tin { display: flex; align-items: center; gap: 8px; border: 1px solid var(--l2); border-radius: 12px; background: var(--page); padding: 3px 4px 3px 12px; }
+.tin:focus-within { border-color: var(--tealL); } .tin.run { border-color: var(--tealL); background: var(--tealS); }
+.tin textarea { flex: 1; min-width: 0; background: none; border: 0; outline: 0; resize: none; padding: 7px 0; font: 13px/1.45 var(--mono); color: var(--tx); overflow-wrap: anywhere; }
+.tin textarea:focus-visible { outline: none; }
+.tin .tsign { font: 13px var(--mono); }
+.tin .ib { width: 34px; height: 34px; }
+.tstop { flex: none; height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--badL); color: var(--bad); font-size: 12px; }
+.tkeys { display: flex; gap: 4px; padding-top: 6px; overflow-x: auto; scrollbar-width: none; }
+.tkey { flex: none; min-width: 34px; height: 30px; padding: 0 9px; border-radius: 8px; background: var(--c2); color: var(--tx2); font: 12px var(--mono); text-align: center; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.tkey:hover, .tkey:active { background: var(--c3); color: var(--tx); } .tkey.on { background: var(--tealS); color: var(--tealT); } .tkey.hot { color: var(--bad); }
+@media (pointer: coarse) {
+  .tin textarea { font-size: 16px; } .tin .ib { width: 42px; height: 42px; } .tstop { height: 42px; padding: 0 14px; font-size: 13px; }
+  .tkey { min-width: 42px; height: 40px; font-size: 14px; }
+  .ttabrow button { height: 40px; } .ttext { font-size: 13px; padding: 4px 0; } .tcopy { padding: 8px 6px; } .tprob { padding: 11px 12px; }
+  .tplaces button { padding: 11px 10px; }
+}
+@media (hover: hover) and (pointer: fine) { .tkeys .tkey:nth-last-child(-n+9) { display: none; } }
+/* with the keyboard up the room goes to the output */
+.phone[data-typing] .ttasks { display: none; }

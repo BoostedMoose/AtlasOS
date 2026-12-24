@@ -1,11 +1,11 @@
 // Access: password, signed-in devices, the names AtlasOS may be opened under, HTTPS and port.
 import { useState } from 'react';
 import { api, connect } from '../../../state.ts';
-import { useAction, useHas, useSectionDraft, useSettings } from '../model.ts';
+import { saveSection, useAction, useHas, useSaving, useSectionDraft, useSettings } from '../model.ts';
 import type { FieldState } from '../model.ts';
 import { useNav } from '../nav.ts';
 import {
-  Button, Card, ConfirmButton, Dot, Field, Link, ListEditor, Note, NumberInput, Outcome, Page, SaveBar, Switch, Tag, TextInput, Unavailable,
+  Button, Card, ConfirmButton, Dot, Field, Link, ListEditor, Note, NumberInput, Outcome, Page, SaveBar, SaveText, Switch, Tag, TextInput, Unavailable,
 } from '../ui.tsx';
 import { ago } from '../words.ts';
 
@@ -64,7 +64,26 @@ export function AccessPage() {
         {restart && <Note level="warn">Saved. The new setting applies after a restart. <Link onClick={() => go('advanced', null, 'advanced.restart')}>Restart under Advanced ›</Link></Note>}
         <SaveBar dirty={server.dirty} saving={server.saving} onSave={() => void save()} onDiscard={server.discard} />
       </Card>
+      <TerminalCard />
     </Page>
+  );
+}
+
+function TerminalCard() {
+  const here = useHas('terminal.list');
+  const on = useSettings((s) => s.data?.value.terminal?.enabled);
+  const saving = useSaving();
+  if (!here || on === undefined) return null;
+  return (
+    <Card title="Terminal" anchor="access.terminal" right={<SaveText saving={saving} />}>
+      <Switch
+        checked={on}
+        disabled={saving.state === 'busy'}
+        onChange={(v) => void saving.run(() => saveSection('terminal', { enabled: v }))}
+        label="Run commands on this computer from AtlasOS"
+        help="Whoever is signed in can then do everything your user can do here. Atlas, agents and other services never get it. Switching it off ends the open terminals."
+      />
+    </Card>
   );
 }
 
