@@ -239,6 +239,21 @@ function keepWeb(root: string, dir: string) {
   copyFileSync(join(from, 'index.html'), join(to, 'index.html'));
 }
 
+/** A web app built ahead (apps/web/dist-next) becomes the live one; the one before stays as dist-old. Only while no server runs. */
+export function takeWeb(root: string): boolean {
+  const [live, next, old] = ['dist', 'dist-next', 'dist-old'].map((d) => join(root, 'apps', 'web', d)) as [string, string, string];
+  if (!existsSync(join(next, 'index.html'))) return false;
+  if (existsSync(live)) {
+    rmSync(old, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    renameSync(live, old);
+  }
+  try { renameSync(next, live); } catch (e) {
+    if (existsSync(old) && !existsSync(live)) renameSync(old, live);
+    throw e;
+  }
+  return true;
+}
+
 // ── keeping it running ──
 
 /** Measures time while the computer is awake: asked often, a long gap means it slept, and counts as a moment. */
@@ -558,6 +573,8 @@ export async function keep(o: KeeperOptions): Promise<number> {
         const web = join(copy, 'apps', 'web', 'dist');
         if (existsSync(join(web, 'index.html'))) env.ATLAS_WEB = web;
       } else if (!stuck && !(await noWayBack(code))) env.ATLAS_STRICT = '1';
+      // with the current version only: the last good one has a web app of its own
+      if (!copy) try { if (takeWeb(root)) say('the web app built ahead is live now'); } catch (e) { say(`the web app built ahead could not go live: ${(e as Error).message}`); }
       say(copy ? `starting the last good version, ${state.good!.commit.slice(0, 10)}` : 'starting');
       const old = !!copy;
       /** the files were the same before and after they were loaded, so `code` is what runs */

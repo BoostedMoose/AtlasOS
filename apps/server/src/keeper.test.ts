@@ -122,6 +122,29 @@ test('code that fails the start check: the last good version runs instead, once,
   await until('the new last good version', () => s.good()!.commit === fixed);
 });
 
+test('a web app built ahead goes live with a restart, but not with the last good version', async (t) => {
+  const s = await setup(t);
+  const web = (d: string) => { try { return readFileSync(join(s.root, 'apps', 'web', d, 'index.html'), 'utf8'); } catch { return undefined; } };
+  const build = (d: string, text: string) => { mkdirSync(join(s.root, 'apps', 'web', d), { recursive: true }); writeFileSync(join(s.root, 'apps', 'web', d, 'index.html'), text); };
+  writeFileSync(join(s.root, '.gitignore'), 'data/\n.scratch/\nnode_modules/\ndist*/\n');
+  s.commit('one');
+  build('dist', 'first');
+  s.start();
+  await until('last good version', s.good);
+  build('dist-next', 'second');
+  await sleep(100);
+  assert.equal(web('dist'), 'first', 'not under a running server');
+  s.end(75);
+  await until('restart', () => s.trace().length === 2);
+  assert.deepEqual(['dist', 'dist-old', 'dist-next'].map(web), ['second', 'first', undefined]);
+  build('dist-next', 'third');
+  s.commit('broken');
+  await sleep(200);
+  s.end(75);
+  await until('the copy runs', () => s.trace().at(-1) === 'one (copy)');
+  assert.deepEqual(['dist', 'dist-next'].map(web), ['second', 'third']);
+});
+
 test('code that passes the check but dies at the start, or never answers, is replaced too', async (t) => {
   const s = await setup(t);
   s.start();
