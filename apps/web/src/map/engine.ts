@@ -6,7 +6,7 @@ import { createAgents, type AgentsLayer } from './agents.ts';
 import type { Crumb, Layer, MapEvents, MapView } from './api.ts';
 import { Boxes, lifeOf, type Ghost, type Life, type Living, type Look } from './boxes.ts';
 import { placeOf } from './agents-place.ts';
-import { apart, fitCam, fitGroup, keeps, lasts, pace, path, rubber, type Path } from './flight.ts';
+import { apart, fitCam, fitGroup, keeps, lasts, pace, path, rubber, shows, within, type Path } from './flight.ts';
 import { listen, type Listener } from './input.ts';
 import { createLinks } from './links.ts';
 import { ALL_LINES } from './links-rules.ts';
@@ -103,6 +103,8 @@ export class Engine implements MapView {
   private helped: { id: string; key: string; at: number }[] = [];
   private framedAt = 0;
   private framedKey = '';
+  /** since when the one it follows is out of view, while the camera rests */
+  private lostAt: number | null = null;
 
   // the frame
   private alive = true;
@@ -209,7 +211,7 @@ export class Engine implements MapView {
     if (agent === this.follows) return;
     this.follows = agent;
     this.steps = []; this.helped = [];
-    this.framedAt = 0; this.framedKey = '';
+    this.framedAt = 0; this.framedKey = ''; this.lostAt = null;
     this.emit('follow', agent);
     this.kick();
   }
@@ -829,7 +831,7 @@ export class Engine implements MapView {
 
   private unfollow() { if (this.follows) { this.follows = null; this.emit('follow', null); } }
 
-  /** the camera frames what the last files of the agent have in common, and stays there as long as that holds */
+  /** the camera frames what the last files of the agent have in common, and stays there as long as that holds and shows the agent */
   private stepFollow() {
     const id = this.follows, w = this.world, t = this.stage.t;
     if (!id || !w || this.held) return;
@@ -850,10 +852,27 @@ export class Engine implements MapView {
     }
     const others = this.withSubs ? this.helpers(id, common, t) : [];
     const first = !this.framedKey, key = [common.key, ...others].join('\n');
+    const size = { w: this.w, h: this.h }, at = this.agents.anchor(id);
+    if (this.flight || !at || within(at, this.stage.area)) this.lostAt = null;
+    else { this.lostAt ??= t; if (t >= this.lostAt) this.busy = true; }
+    // calm is for one that is in view; one that has left it is fetched back
+    if (this.lostAt !== null && t - this.lostAt > 0.25) {
+      const now = this.cam, spot = { x: n.live.x + n.live.w / 2, y: n.live.y + n.live.h / 2, w: 0, h: 0 };
+      const place = n.kind === 'file' && n.parent ? n.parent : n;
+      // what its last files have in common, else its own place: a tall box is not shown to its end
+      const to = [{ x: common, others }, { x: place, others: [] }, { x: n, others: [] }].map((g) => ({ ...g, cam: this.groupOf(g.x, this.nodesOf(g.others)).cam })).find((g) => apart(g.cam, now) > 1.5 && shows(g.cam, spot, this.stage.area, size));
+      this.lostAt = to ? null : t + 5; // no view shows it: look again later, and let the map rest
+      if (to) {
+        this.framedKey = key; this.framedAt = t;
+        this.aim = { key: to.x.key, with: to.others };
+        this.flyCam(to.cam);
+        return;
+      }
+    }
     if (key === this.framedKey || (!first && t - this.framedAt < 3.2)) return;
     const goal = this.groupOf(common, this.nodesOf(others)), aim = this.aim;
     this.framedKey = key;
-    if (!first && aim && 'key' in aim && aim.key === common.key && keeps(this.flight?.to ?? this.cam, goal, this.stage.area, { w: this.w, h: this.h })) {
+    if (!first && aim && 'key' in aim && aim.key === common.key && keeps(this.flight?.to ?? this.cam, goal, this.stage.area, size)) {
       // what is in view already belongs to the frame from now on
       aim.with = [...new Set([...aim.with ?? [], ...others])];
       return;

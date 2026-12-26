@@ -166,6 +166,8 @@ export function DiffView({ files, left = 0, more, tools, note }: {
 }
 
 const STEP_LINES = 14;
+/** text for people: memory, notes, briefings. Its lines are whole paragraphs, so they wrap; that many are drawn at once */
+const PROSE = /^(md|mdx|markdown|txt)$/, PROSE_LINES = 600;
 
 /** The change of one edit step in a run; undefined when its input does not hold the texts. */
 export function EditDiff({ input }: { input: Json | undefined }) {
@@ -176,9 +178,10 @@ export function EditDiff({ input }: { input: Json | undefined }) {
   if (!f || !cells.length) return null;
   const shown = all || cells.length <= STEP_LINES + 4 ? cells : cells.slice(0, STEP_LINES);
   const numbers = cells.some((c) => c && 'row' in c && (c.row.new || c.row.old));
+  const ext = extOf(f.path), prose = PROSE.test(ext) && shown.length <= PROSE_LINES;
   return (
     <div className="dv edit" ref={root}>
-      <div className={cx('dv-body', !numbers && 'plain')}><Lines cells={shown} side="one" ext={extOf(f.path)} root={root} /></div>
+      <div className={cx('dv-body', !numbers && 'plain')}>{prose ? <div className="dv-code one prose">{shown.map((c, i) => <Line key={i} c={c} side="one" ext={ext} />)}</div> : <Lines cells={shown} side="one" ext={ext} root={root} />}</div>
       <div className="dv-m"><Counts added={f.added} deleted={f.deleted} /> {f.note}{shown.length < cells.length && <button type="button" className="lnk" onClick={() => setAll(true)}>Show all {cells.length} lines</button>}</div>
     </div>
   );

@@ -6,7 +6,7 @@ import { PROVIDER_NAMES } from '../ui/marks.tsx';
 import { byId, dockPanels } from './registry.ts';
 import { useTile } from '../artifact/store.ts';
 import { Mount, Pop } from './common.tsx';
-import { MapTrail } from './MapTrail.tsx';
+import { MapPath, MapTrail } from './MapTrail.tsx';
 import { goHome } from './nav.ts';
 
 const LIVE = new Set(['running', 'starting', 'waiting']);
@@ -93,7 +93,7 @@ export function TopBar() {
   return (
     <header className="top" data-inset="top">
       <button type="button" className="homeb" onClick={goHome} aria-label="AtlasOS: whole environment" title="Whole environment"><Brand /></button>
-      <MapTrail />
+      <div className="mapwhere"><MapTrail /><MapPath /></div>
       <Limits />
       <Dock />
       <Clock />

@@ -1,5 +1,5 @@
-// When a run pauses by itself: at one of its limits, or because the provider's subscription limit is reached. What it used
-// is counted from the owner's last message, so writing to it or "Continue" grants another portion.
+// When a run pauses: at one of its limits, because the provider's subscription limit is reached, or on the owner's word. What
+// it used is counted from the owner's last message, so writing to it or "Continue" grants another portion.
 import type { LimitKind, RunLimits, RunPause, RunPortion, Session } from '@atlas/protocol';
 import { limitWords } from '@atlas/protocol';
 
@@ -52,6 +52,7 @@ export function clock(at: number, now = Date.now()): string {
 
 /** Why it stands still, in a sentence. */
 export function pauseText(p: RunPause, limits: RunLimits, now = Date.now()): string {
+  if (p.why === 'owner') return 'The owner paused it.';
   if (p.why === 'subscription') {
     if (!p.until) return 'The subscription limit is reached. It can go on once the limit has reset.';
     return p.until > now ? `The subscription limit is reached. It resets at ${clock(p.until, now)}.` : 'The subscription limit was reached and has reset.';
@@ -62,6 +63,7 @@ export function pauseText(p: RunPause, limits: RunLimits, now = Date.now()): str
 
 /** the same in a few words, for the map and lists */
 export function pauseStep(p: RunPause, limits: RunLimits): string {
+  if (p.why === 'owner') return 'paused by you';
   if (p.why === 'subscription') return p.until ? `paused until ${clock(p.until, p.at)}: subscription limit` : 'paused: subscription limit';
   const n = limits[p.why];
   return `paused: limit of ${n ? limitWords(p.why, n) : p.why} reached`;

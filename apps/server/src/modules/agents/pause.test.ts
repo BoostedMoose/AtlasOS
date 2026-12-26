@@ -159,6 +159,55 @@ test('a tool that runs may end before the run pauses; its own limits replace the
   } finally { await w.stop(); }
 });
 
+test('the owner pauses a run: the step that runs may end, nothing new starts, and it goes on where it stopped', async () => {
+  const w = await world();
+  try {
+    const a = await w.start();
+    const build = a.run.emit({ type: 'tool', tool: { name: 'Bash', status: 'running' } });
+    assert.deepEqual(await w.call('agent.pause', { session: a.id }), { now: false });
+    assert.equal(w.interrupts(), 0, 'the build is not cut off');
+    assert.match((await step(a.run)).reason!, /the owner pauses this run/);
+    build.tool!.status = 'ok';
+    a.run.update(build);
+    assert.equal(w.interrupts(), 1);
+    assert.deepEqual([a.s().state, a.s().paused?.why, a.s().step], ['idle', 'owner', 'paused by you']);
+    assert.equal(w.open().length, 0, 'the owner knows: they did it');
+    assert.equal(isFree(a.s()), false, 'nobody is offered it for other work');
+    await assert.rejects(w.call('agent.send', { session: a.id, text: 'go on' }, core), /Only the owner lets it go on/);
+    await assert.rejects(w.call('agent.pause', { session: a.id }), /not working/);
+    await w.call('agent.goOn', { session: a.id });
+    assert.match(w.sent[0], /pause is over/);
+    assert.deepEqual([a.s().state, a.s().paused], ['running', undefined]);
+    assert.equal((await step(a.run)).allow, true);
+    assert.deepEqual(await w.call('agent.pause', { session: a.id }), { now: true }, 'between two steps it stops at once');
+  } finally { await w.stop(); }
+});
+
+test('pausing: asked twice it cuts the step off, an open approval is refused, writing takes it back', async () => {
+  const w = await world({ decide: (t) => (t.kind === 'shell' ? 'ask' : 'allow') });
+  try {
+    const a = await w.start();
+    const waits = step(a.run, { name: 'Bash', kind: 'shell', command: 'git push' });
+    await soon();
+    assert.equal(w.open().length, 1);
+    await w.call('agent.pause', { session: a.id });
+    assert.match((await waits).reason!, /the owner pauses this run/);
+    assert.equal(w.open().length, 0);
+    assert.equal(a.s().paused?.why, 'owner');
+    await w.call('agent.goOn', { session: a.id });
+
+    a.run.emit({ type: 'tool', tool: { name: 'Bash', status: 'running' } });
+    await w.call('agent.pause', { session: a.id });
+    await w.call('agent.send', { session: a.id, text: 'no, go on' });
+    assert.equal((await a.run.permit({ name: 'Read', kind: 'read', input: {} })).allow, true);
+    assert.deepEqual(await w.call('agent.pause', { session: a.id }), { now: false });
+    assert.deepEqual(await w.call('agent.pause', { session: a.id }), { now: true });
+    assert.equal(w.interrupts(), 2);
+  } finally { await w.stop(); }
+  const m = await world({ mandate: true });
+  try { const b = await m.start(); await assert.rejects(m.call('agent.pause', { session: b.id }), /mandate/); } finally { await m.stop(); }
+});
+
 test('a run under a mandate has the mandate\'s budget and no other', async () => {
   const w = await world({ limits: { steps: 1 }, mandate: true });
   try {

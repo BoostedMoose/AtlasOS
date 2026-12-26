@@ -11,6 +11,8 @@ import './toolfile.css';
 /** tools that show the agent one file */
 export const READ_TOOLS = new Set(['Read', 'NotebookRead', 'view_image', 'read_file']);
 const LINES = 8;
+/** read this much of a text file: enough to know how many lines most have */
+const HEAD = 65_536;
 
 export const showFile = (path: string) => { useHandoff.getState().showFile(path); openPanel('files'); };
 
@@ -24,7 +26,7 @@ export function readFileOf(name: string, input: Json | undefined, files?: string
   return path && absolute(path) ? path : undefined;
 }
 
-interface Look { size?: number; lines?: string; more?: boolean; error?: string; outside?: boolean }
+interface Look { size?: number; lines?: string; /** how it goes on */ more?: string; error?: string; outside?: boolean }
 
 const why = (status: number, text: string): Look => (status === 403 || /outside the registered places|belongs to AtlasOS/.test(text)
   ? { error: 'outside the registered places', outside: true }
@@ -38,8 +40,8 @@ function look(path: string, how: 'head' | 'text' | 'peek'): Promise<Look> {
   if (hit && Date.now() - hit.at < 30_000) return hit.look;
   const p = how === 'peek'
     ? act<{ size: number; text?: string; more?: boolean; reason?: string }>('file.peek', { path, chars: 400 })
-      .then((r): Look => ({ size: r.size, lines: r.text ?? (r.reason ? `(${r.reason === 'no text layer' ? 'a scan without text' : r.reason})` : undefined), more: r.more }), (e) => why(0, message(e)))
-    : fetch(contentUrl(path), { credentials: 'same-origin', headers: { Range: how === 'text' ? 'bytes=0-2047' : 'bytes=0-0' } }).then(async (r): Promise<Look> => {
+      .then((r): Look => ({ size: r.size, lines: r.text ?? (r.reason ? `(${r.reason === 'no text layer' ? 'a scan without text' : r.reason})` : undefined), more: r.more ? '…' : undefined }), (e) => why(0, message(e)))
+    : fetch(contentUrl(path), { credentials: 'same-origin', headers: { Range: how === 'text' ? `bytes=0-${HEAD - 1}` : 'bytes=0-0' } }).then(async (r): Promise<Look> => {
       if (r.status === 416) return { size: 0, lines: how === 'text' ? '' : undefined };
       if (!r.ok) {
         let msg = r.statusText;
@@ -50,10 +52,10 @@ function look(path: string, how: 'head' | 'text' | 'peek'): Promise<Look> {
       if (how === 'head') { void r.body?.cancel(); return { size }; }
       const text = await r.text();
       if (/\u0000/.test(text)) return { size, lines: '(binary content)' };
-      const all = text.split('\n');
-      // a cut last line is not shown half
-      if (size && size > text.length && all.length > 1) all.pop();
-      return { size, lines: all.slice(0, LINES).join('\n').replace(/\s+$/, ''), more: all.length > LINES || (size ?? 0) > 2048 };
+      const all = text.replace(/\n$/, '').split('\n'), cut = !!size && size > HEAD;
+      if (cut && all.length > 1) all.pop(); // not shown half
+      const rest = all.length - LINES;
+      return { size, lines: all.slice(0, LINES).join('\n').replace(/\s+$/, ''), more: cut ? '…' : rest > 0 ? `… (${rest} more ${rest === 1 ? 'line' : 'lines'})` : undefined };
     }, (e) => ({ error: message(e) }));
   cache.set(key, { at: Date.now(), look: p });
   return p;
@@ -98,7 +100,7 @@ export function ToolFileCard({ path }: { path: string }) {
       onClick={() => showFile(path)} title={outside ? `${path}\nOutside the registered places: Files cannot show it.` : `${path}\nShow in Files`}>
       {kind === 'img' && seen && !got?.error && !broken && <img src={contentUrl(path)} alt={name} loading="lazy" onError={() => setBroken(true)} />}
       <span className="hd"><FileIcon kind={kind} /><span className="n">{name}</span><span className="d">{facts}</span></span>
-      {how !== 'head' && got?.lines ? <span className={cx('tx', how === 'peek' && 'prose')}>{got.lines}{got.more ? '\n…' : ''}</span> : null}
+      {how !== 'head' && got?.lines ? <span className={cx('tx', how === 'peek' && 'prose')}>{got.lines}{got.more ? `\n${got.more}` : ''}</span> : null}
       {broken && !got?.error && <span className="d">the picture cannot be shown</span>}
     </button>
   );

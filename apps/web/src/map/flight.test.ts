@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { around, fitCam, fitGroup, keeps, pace, path, rubber, shows } from './flight.ts';
+import { around, fitCam, fitGroup, keeps, pace, path, rubber, shows, within } from './flight.ts';
 import type { Rect } from './types.ts';
 import { MAX_TILT, View } from './view.ts';
 
@@ -100,4 +100,10 @@ test('the frame stays while it still shows everybody, and moves when it does not
   assert.ok(!keeps(fitGroup(own, main, [far], area, fit).cam, now, area, fit), 'much closer');
   assert.ok(!keeps(now.cam, { cam: own, box: null }, area, fit), 'the last one has ended: back to the agent');
   assert.ok(keeps(own, { cam: own, box: null }, area, fit));
+});
+
+test('an agent is in view up to the edge of the area, not under what covers the map', () => {
+  const area = { l: 300, t: 90, r: 1400, b: 470 };
+  assert.ok(within({ x: 300, y: 470 }, area));
+  for (const p of [{ x: 299, y: 200 }, { x: 800, y: 471 }, { x: 800, y: -20 }, { x: 1900, y: 200 }]) assert.ok(!within(p, area));
 });

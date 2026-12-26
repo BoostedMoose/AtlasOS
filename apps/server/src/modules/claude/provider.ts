@@ -8,6 +8,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { CanUseTool, EffortLevel, HookCallback, ModelUsage, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Item, Json, Session } from '@atlas/protocol';
+import { clip as clipTo } from '../../kernel/clip.ts';
 import type { ConfigStore } from '../../kernel/config.ts';
 import { withNode } from '../../kernel/nodepath.ts';
 import type { Log } from '../../kernel/module.ts';
@@ -152,7 +153,7 @@ function textOf(content: unknown): string {
   if (Array.isArray(content)) return content.map((b) => (b && typeof b === 'object' && (b as { type?: string }).type === 'text' ? String((b as { text?: string }).text ?? '') : '')).filter(Boolean).join('\n');
   return '';
 }
-const clip = (s: string) => (s.length > OUTPUT_MAX ? s.slice(0, OUTPUT_MAX) + `\n… (${s.length - OUTPUT_MAX} more characters)` : s);
+const clip = (s: string) => clipTo(s, OUTPUT_MAX);
 
 export interface ProviderDeps {
   config: ConfigStore;

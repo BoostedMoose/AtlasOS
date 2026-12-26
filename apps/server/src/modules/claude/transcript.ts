@@ -2,6 +2,7 @@
 // This file reads them incrementally and turns lines into session facts (cwd, title, model) and steps
 // (prompts, replies, thinking, tool calls and their results). Unknown or malformed lines are skipped.
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { clip as clipTo } from '../../kernel/clip.ts';
 import { imagesIn } from '../attachments/seen.ts';
 import type { SeenImage } from '../attachments/seen.ts';
 
@@ -64,7 +65,7 @@ function resultText(content: unknown): string {
   return '';
 }
 
-const clip = (s: string, n = OUTPUT_MAX) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
+const clip = (s: string) => clipTo(s, OUTPUT_MAX);
 
 /** Parse one line: updates meta in place and returns the steps it holds (none for bookkeeping lines).
  *  Lines of a subagent are left out unless `sidechain` is set (for a subagent's own file; see SubagentFiles). */

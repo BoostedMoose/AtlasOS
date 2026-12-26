@@ -4,7 +4,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import type { Item, Json, Session } from '@atlas/protocol';
 import { agentAskOf, levelOf } from '@atlas/protocol';
 import { useAtlas } from '../../state.ts';
-import { Btn, call, Chevron, cx, Dot, Empty, fire, fmtDur, fmtTok, Icon, Kind, Md, sessionName, useNow } from '../../ui/index.tsx';
+import { Btn, call, Chevron, CodeText, cx, Dot, Empty, fire, fmtDur, fmtTok, Icon, Kind, Md, sessionName, useNow } from '../../ui/index.tsx';
 import { Composer, CopyAction, JumpToEnd, Reasoning, StartedBy, Typing } from '../../ui/messages.tsx';
 import type { ModelChoice } from '../../ui/models.tsx';
 import { PROVIDER_NAMES } from '../../ui/marks.tsx';
@@ -18,7 +18,7 @@ import { FreeHandRow } from '../../ui/freehand.tsx';
 import { EditDiff } from '../../ui/diff.tsx';
 import { showRunChanges } from '../git/store.ts';
 import { readFileOf, showFile, ToolFileCard } from './toolfile.tsx';
-import { ContextRow, PauseBar, PlanChip, SlashButton } from './runtools.tsx';
+import { ContextRow, PauseBar, PauseButton, PlanChip, SlashButton } from './runtools.tsx';
 import { Where } from './where.tsx';
 import { inOrder, splitRun, SUB_STATES } from './subagents.ts';
 import type { Sub } from './subagents.ts';
@@ -30,14 +30,27 @@ const short = (v: unknown, n = 120) => {
   return s && s.length > n ? `${s.slice(0, n)}…` : s ?? '';
 };
 
-/** one line saying what a tool call did */
-function toolLine(name: string, input: Json | undefined): string {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return input == null ? '' : short(input);
-  const i = input as Record<string, Json>;
-  const pick = i.command ?? i.cmd ?? i.file_path ?? i.path ?? i.pattern ?? i.query ?? i.url ?? i.description ?? i.prompt;
-  if (pick != null) return short(Array.isArray(pick) ? pick.join(' ') : pick, 160);
-  return short(input, 160);
+/** what a tool call was about: the command, the file, the address; else all it was given */
+function toolText(input: Json | undefined): string {
+  if (input == null || typeof input === 'string') return input ?? '';
+  const i = (typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, Json>;
+  const pick = i.command ?? i.cmd ?? i.file_path ?? i.path ?? i.pattern ?? i.query ?? i.url ?? i.description ?? i.prompt ?? i.plan ?? input;
+  return typeof pick === 'string' ? pick : Array.isArray(pick) && pick !== input ? pick.join(' ') : JSON.stringify(pick);
 }
+/** the same in one line */
+const toolLine = (input: Json | undefined) => short(toolText(input), 160);
+
+/** A plan the agent put to its owner. In a run that asks nobody this step is the only place it stands in. */
+const planOf = (name: string, input: Json | undefined) => { const p = name === 'ExitPlanMode' && input && typeof input === 'object' && !Array.isArray(input) ? input.plan : undefined; return typeof p === 'string' && p.trim() ? p : undefined; };
+
+/** One line that is cut where it does not fit, with a button that copies all of it. */
+const CopyLine = ({ text, line, label, dim }: { text: string; line: string; label: string; dim?: boolean }) => (
+  <div className="cprow"><div className={cx('tl', dim && 'mu')} title={dim ? undefined : line}>{line}</div><CopyAction text={text} label={label} /></div>
+);
+const CopyBlock = ({ text, shown = text, label, bad }: { text: string; shown?: string; label: string; bad?: boolean }) => (
+  <div className="iobox"><pre className={cx('io', bad && 'err')}>{shown}</pre><CopyAction text={text} label={label} /></div>
+);
+const outputLabel = (out: string) => (/\n… \(\d+ more (lines?|characters)\)/.test(out) ? 'Copy what is kept of the output' : 'Copy output');
 
 const TOOL_STATE: Record<string, [string, string]> = { running: ['RUNNING', 'run'], ok: ['DONE', 'done'], error: ['ERROR', 'bad'], denied: ['DENIED', 'bad'] };
 
@@ -62,7 +75,7 @@ function Subagent({ s, subs }: { s: Sub; subs: Subs }) {
   const now = useNow(running ? 1000 : 60_000);
   const last = s.steps.at(-1);
   if (!last) return null;
-  const doing = last.type === 'tool' ? `${last.tool?.name ?? ''} ${toolLine(last.tool?.name ?? '', last.tool?.input)}` : last.text ?? '';
+  const doing = last.type === 'tool' ? `${last.tool?.name ?? ''} ${toolLine(last.tool?.input)}` : last.text ?? '';
   return (
     <div className={cx('subag', open && 'open')}>
       <button type="button" className="rh" onClick={() => setOpen(!open)} aria-expanded={open} title={short(doing.replace(/\s+/g, ' '), 300)}>
@@ -204,9 +217,11 @@ const Step = memo(function Step({ item, n, subs, live = false, inner = false }: 
       title = <>{t.name} <span className={cx('st', st)}>{label}</span></>;
       // the file a reading tool looked at; a picture it brought back is shown instead
       const seenFile = t.status === 'ok' && !t.images?.length ? readFileOf(t.name, t.input, t.files) : undefined;
+      const plan = t.status === 'running' ? undefined : planOf(t.name, t.input); // while it waits, the plan stands on the card that asks
       body = (
         <>
-          <div className="tl" title={toolLine(t.name, t.input)}>{toolLine(t.name, t.input)}</div>
+          {plan ? <><div className="body"><Md text={plan} /></div><div className="macts"><CopyAction text={plan} label="Copy the plan" /></div></>
+            : t.input != null && !open && <CopyLine text={toolText(t.input)} line={toolLine(t.input)} label="Copy" />}
           <div className="mt">
             {t.files?.slice(0, 3).map((f) => <button key={f} type="button" className="fchip" onClick={() => showFile(f)} title={`${f}\nShow in Files`}>{f.split(/[\\/]/).pop()}</button>)}
             {(t.input != null || t.output) && <button className="tog" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'hide' : 'input · output'}</button>}
@@ -217,11 +232,11 @@ const Step = memo(function Step({ item, n, subs, live = false, inner = false }: 
           <Attachments list={t.images} />
           {open && (
             <>
-              {t.input != null && <pre className="io">{typeof t.input === 'string' ? t.input : JSON.stringify(t.input, null, 2)}</pre>}
-              {t.output && <pre className={cx('io', t.status === 'error' && 'err')}>{t.output.length > 20000 ? `${t.output.slice(0, 20000)}\n…` : t.output}</pre>}
+              {t.input != null && <CopyBlock text={toolText(t.input)} shown={typeof t.input === 'string' ? t.input : JSON.stringify(t.input, null, 2)} label="Copy" />}
+              {t.output && <CopyBlock text={t.output} shown={t.output.length > 20000 ? `${t.output.slice(0, 20000)}\n…` : undefined} label={outputLabel(t.output)} bad={t.status === 'error'} />}
             </>
           )}
-          {!open && t.output && <div className="tl mu">{short(t.output.split('\n').filter(Boolean).pop(), 140)}</div>}
+          {!open && t.output && <CopyLine text={t.output} line={short(t.output.split('\n').filter(Boolean).pop(), 140)} label={outputLabel(t.output)} dim />}
           {sub && <Subagent s={sub} subs={subs!} />}
         </>
       );
@@ -235,12 +250,14 @@ const Step = memo(function Step({ item, n, subs, live = false, inner = false }: 
     case 'error':
       cls = 's-error'; lane = 'var(--color-bad)';
       title = <>Error <span className="st bad">ERROR</span></>;
-      body = <div className="body bad">{item.text}</div>;
+      body = <><div className="body bad">{item.text}</div>{item.text && <div className="macts"><CopyAction text={item.text} /></div>}</>;
       break;
     case 'result':
       lane = 'var(--color-ok)';
       title = <>Result <span className="st done">DONE</span></>;
       body = <div className="body"><Md text={(item.text ?? '').replace(/^Turn finished:/, 'Task finished:')} /></div>;
+      // "Task finished: 12 steps" is nothing to go on with
+      if (item.text && !/^(Task|Turn) finished: \d+ steps/.test(item.text)) body = <>{body}<div className="macts"><CopyAction text={item.text} /></div></>;
       {
         // the agent ended its turn while subagents it started before go on in the background
         const going = /^(Task|Turn) finished: \d+ steps/.test(item.text ?? '') && subs ? [...subs.values()].filter((x) => x.state === 'running' && x.start.ts <= item.ts) : [];
@@ -250,7 +267,7 @@ const Step = memo(function Step({ item, n, subs, live = false, inner = false }: 
     default:
       cls = 's-done';
       title = item.type === 'system' ? 'System' : item.type;
-      body = <div className="tl">{item.text}</div>;
+      body = <div className="tl whole">{item.text}</div>;
   }
   return (
     <div className={cx('step', cls)} style={{ '--lane': lane } as React.CSSProperties}>
@@ -337,7 +354,10 @@ function Steer({ s, bare, away, jump, reading }: { s: Session; bare: boolean; aw
         picker={{ value: { provider: s.provider, model: s.model }, stayWith: s.provider, blocked: live ? 'Interrupt or end this run first.' : undefined, think, effort, onPick: (c) => void changeModel(s, c).catch(() => undefined) }}
         tools={<>
           {s.provider === 'claude' && <SlashButton s={s} draft={draft} field={field} plan={plan} />}
-          {live && <Btn sm kind="ghost" onClick={() => call('agent.stop', { session: s.id }, 'Run ended')} title="End the run. Writing to it resumes it">End run</Btn>}
+          {live ? <>
+            <PauseButton s={s} />
+            <Btn sm kind="ghost" onClick={() => call('agent.stop', { session: s.id }, 'Run ended')} title="End the run. Writing to it resumes it">End run</Btn>
+          </> : !s.closed && <Btn sm kind="ghost" onClick={() => fire('agent.close', { session: s.id }, `${sessionName(s)} is closed. It stands under Closed`)} title="Done with this agent: it leaves the map and stands under Closed. Nothing is deleted">Close</Btn>}
         </>} />
     </div>
   );
@@ -461,7 +481,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
             <div style={{ minWidth: 0 }}>
               <div className="ti">{a.title.replace(/`/g, '')} {levelOf(a) <= 2 && <span className="st wait">NEEDS YOU</span>}</div>
               {ask ? <AskBody item={a} ask={ask} /> : <>
-              {a.detail && <div className="tl">{a.detail}</div>}
+              {a.detail && <div className="body lines"><CodeText text={a.detail} /></div>}
               <div className="acts" style={{ marginTop: 6 }}>
                 {a.options.map((o, i) => <Btn key={o.id} sm kind={o.style === 'primary' || (!o.style && i === 0 && a.options.length > 1) ? 'pri' : o.style === 'danger' ? 'danger' : 'plain'} onClick={() => fire('attention.resolve', { id: a.id, option: o.id })}>{o.label}</Btn>)}
               </div>

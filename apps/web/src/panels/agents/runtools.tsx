@@ -16,13 +16,20 @@ export function PauseBar({ s }: { s: Session }) {
   const asked = useAtlas((st) => st.attention.some((a) => a.state === 'open' && a.key === `run-pause:${s.id}`));
   if (!s.paused || isLive(s) || asked) return null;
   const waits = s.paused.why === 'subscription' && !!s.paused.until && s.paused.until > Date.now();
-  const text = s.step?.startsWith('paused') ? `P${s.step.slice(1)}` : s.paused.why === 'subscription' ? 'Paused: the subscription limit is reached' : 'Paused: a limit of this run is reached';
+  const text = s.paused.why === 'owner' ? 'Paused by you' : s.step?.startsWith('paused') ? `P${s.step.slice(1)}` : s.paused.why === 'subscription' ? 'Paused: the subscription limit is reached' : 'Paused: a limit of this run is reached';
   return (
     <div className="pausebar" role="status">
       <span>{text}.{s.paused.auto ? ' It then goes on by itself.' : ''}</span>
-      <Btn sm kind={waits ? 'plain' : 'pri'} onClick={() => fire('agent.goOn', { session: s.id })} title={waits ? 'The limit may not have reset yet' : 'It goes on where it stopped, with another portion of the same size'}>{waits ? 'Try now' : 'Continue'}</Btn>
+      <Btn sm kind={waits ? 'plain' : 'pri'} onClick={() => fire('agent.goOn', { session: s.id })} title={waits ? 'The limit may not have reset yet' : s.paused.why === 'owner' ? 'It goes on where it stopped' : 'It goes on where it stopped, with another portion of the same size'}>{waits ? 'Try now' : 'Continue'}</Btn>
     </div>
   );
+}
+
+/** Lets the run stand still. Interrupt cuts off what runs; this lets the step end first. */
+export function PauseButton({ s }: { s: Session }) {
+  if (s.mandate || s.paused || !has('agent.pause')) return null;
+  const pause = () => call<{ now: boolean }>('agent.pause', { session: s.id }).then((r) => useAtlas.getState().toast(r.now ? 'Paused. "Continue" lets it go on' : 'It pauses when the step that runs now is done. Press again to stop it at once'));
+  return <Btn sm kind="ghost" onClick={pause} title="Let the step that runs now end, then stand still until you continue">Pause</Btn>;
 }
 
 /** How full the model's context window is. */

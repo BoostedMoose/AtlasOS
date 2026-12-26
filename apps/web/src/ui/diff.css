@@ -31,6 +31,8 @@
 .dv-l.head { background: var(--c2); color: var(--mu); font-size: 11px; } .dv-l.head span { position: sticky; left: 0; padding: 0 12px; }
 .dv .hc { color: var(--mu); } .dv .hs { color: color-mix(in srgb, var(--color-ok) 55%, var(--color-text)); } .dv .hn { color: var(--hot); } .dv .hk { color: var(--tealT); }
 
+.dv-code.prose .dv-l { height: auto; min-height: var(--dvh); white-space: pre-wrap; } .dv-code.prose code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
 .dv.edit { border: 1px solid var(--l1); border-radius: 8px; margin-top: 6px; overflow: hidden; }
 .dv.edit .dv-body { border-radius: 0; } .dv.edit .dv-m { padding: 2px 10px; min-height: 26px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
 @media (pointer: coarse) { .dv { --dvh: 20px; } .dv-h > button:first-child { min-height: 48px; } .dv-top .lnk, .dv-m .lnk { min-height: 40px; } }

@@ -68,6 +68,7 @@ export function ApprovalCard({ item, nav, pop = false, inRun = false }: { item: 
       <div className="ab">
         {yes && button(yes, 'pri')}
         {more.slice(0, inRow).map((o) => button(o, 'plain', 'mid'))}
+        {!open && more.length > inRow && <Btn sm kind="ghost" className="few" onClick={() => setOpen(true)} title={more.slice(inRow).map((o) => o.label).join('\n')} aria-label={`${more.length - inRow} more answers`}>+{more.length - inRow}</Btn>}
         {no && button(no, 'danger')}
       </div>
     </div>

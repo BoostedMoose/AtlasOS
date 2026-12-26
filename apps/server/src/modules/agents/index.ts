@@ -78,6 +78,8 @@ interface Running {
   busy: Set<string>;
   /** a limit is reached since then, but a tool still runs */
   due?: number;
+  /** the owner wants it to pause */
+  hold?: boolean;
   /** up to when its working time is counted */
   counted: number;
 }
@@ -167,7 +169,7 @@ function create(ctx: ModuleContext) {
 
   /** The agent stopped working: tell the owner when it failed, asks something or cannot go on; a long run that is done is a push only. */
   function turnOver(s: Session, r: Running) {
-    if (r.refused) return;
+    if (r.refused || s.paused?.why === 'owner') return;
     const end = s.paused ? { outcome: 'stuck' as const, reason: pauseText(s.paused, runLimits(s)) } : turnEnd(s, store.items(s.id).filter((i) => i.turn === r.turn));
     if (!end) return;
     const ms = Date.now() - r.since;
@@ -198,15 +200,31 @@ function create(ctx: ModuleContext) {
   /** Stop the turn where nothing is cut off: tools that run may end, new ones are refused meanwhile (see permit). */
   function watchLimit(s: Session, r: Running) {
     if (s.paused || !LIVE.has(s.state)) return;
-    const why = atLimit(s);
+    const why = r.hold ? 'owner' : atLimit(s);
     if (!why) return;
     r.due ??= Date.now();
     if (!r.handle || (r.busy.size > 0 && Date.now() - r.due < GRACE_MS)) return;
     delete r.due;
+    delete r.hold;
     s.paused = { why, at: Date.now() };
-    store.saveItem({ id: newId('i'), session: s.id, turn: r.turn, ts: Date.now(), type: 'system', text: `Paused. ${pauseText(s.paused, runLimits(s))}` });
+    store.saveItem({ id: newId('i'), session: s.id, turn: r.turn, ts: Date.now(), type: 'system', text: why === 'owner' ? 'You paused the run. "Continue" lets it go on where it stopped.' : `Paused. ${pauseText(s.paused, runLimits(s))}` });
     save(s);
     void runtime.interrupt(s.id).catch((e) => ctx.log.warn(`pausing ${s.id} failed:`, (e as Error).message));
+  }
+
+  /** The owner lets a run stand still. The tool that runs may end; asked a second time, it is cut off. Returns whether it paused at once. */
+  function pause(id: string): boolean {
+    const s = store.sessions.get(id), r = running.get(id);
+    if (!s) throw new ActionError(`Session ${id} does not exist.`);
+    if (!r || !LIVE.has(s.state)) throw new ActionError(s.controllable ? 'This run is not working, so there is nothing to pause.' : 'This session was started elsewhere; pause it there.');
+    if (ctx.use('policy')?.mandateOf(id)) throw new ActionError('This run works under a mandate, whose time does not wait. End the run instead.');
+    if ([...r.open].some((x) => agentAskOf(store.attention.get(x) ?? {}))) throw new ActionError('This run waits for your answer and does nothing until then.');
+    if (r.hold) r.due = 0;
+    r.hold = true;
+    // what waits for an approval is refused now, see permit
+    for (const go of [...r.again.values()]) go();
+    watchLimit(s, r);
+    return !!s.paused;
   }
 
   /** Tell the owner why the run stands still, with one tap to let it go on. */
@@ -236,7 +254,7 @@ function create(ctx: ModuleContext) {
     const s = store.sessions.get(id);
     if (!s) throw new ActionError(`Session ${id} does not exist.`);
     if (!s.paused || LIVE.has(s.state)) throw new ActionError('This run is not paused.');
-    await send(id, s.paused.why === 'subscription' ? 'The subscription limit has reset. Go on where you stopped.' : 'Go on where you stopped.', by);
+    await send(id, s.paused.why === 'subscription' ? 'The subscription limit has reset. Go on where you stopped.' : s.paused.why === 'owner' ? 'The pause is over. Go on where you stopped; a step that was refused because of the pause may be tried again.' : 'Go on where you stopped.', by);
   }
 
   /** The subscription limit has reset: the run goes on, or the owner is asked. */
@@ -272,6 +290,8 @@ function create(ctx: ModuleContext) {
   function renew(s: Session, by: Author) {
     refusePaused(s, by);
     if (by === 'owner' || !s.portion) s.portion = newPortion(s);
+    const r = running.get(s.id);
+    if (r && by === 'owner') { delete r.hold; delete r.due; }
     delete s.paused;
     store.clear(pauseKey(s.id));
   }
@@ -458,6 +478,7 @@ function create(ctx: ModuleContext) {
 
   async function permit(s: Session, r: Running, tool: ToolRequest, cwd: string): Promise<{ allow: boolean; reason?: string }> {
     // subagents in the background may still ask when the run is paused already
+    if (r.hold || s.paused?.why === 'owner') return { allow: false, reason: 'Not run: the owner pauses this run. Stop here; you hear from the owner when it goes on.' };
     if (s.paused || atLimit(s)) return { allow: false, reason: 'Not run: AtlasOS pauses this run, a limit is reached. Stop here; the owner decides whether it goes on.' };
     const no = s.plan ? planRefuses(tool, cwd) : undefined;
     if (no) return { allow: false, reason: no };
@@ -796,8 +817,9 @@ function create(ctx: ModuleContext) {
         ].join('\n\n'),
         options: [
           ...(loopFirst ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop', style: 'primary' as const }] : [{ id: 'steps', label: 'Allow', style: 'primary' as const }]),
-          ...(idle && idleLoop ? [{ id: `usefree:${idle.id}`, label: `Give it to ${idle.title}, Autonomous Loop` }, { id: `use:${idle.id}`, label: `Give it to ${idle.title}, ask each step` }] : idle ? [{ id: `use:${idle.id}`, label: `Give it to ${idle.title}` }] : []),
+          // how freely it works comes before who does it: the card shows only the first ones
           ...(loopFirst ? [{ id: 'steps', label: 'Ask each step' }] : []),
+          ...(idle && idleLoop ? [{ id: `usefree:${idle.id}`, label: `Give it to ${idle.title}, Autonomous Loop` }, { id: `use:${idle.id}`, label: `Give it to ${idle.title}, ask each step` }] : idle ? [{ id: `use:${idle.id}`, label: `Give it to ${idle.title}` }] : []),
           ...(offer.ok && !loopFirst ? [{ id: 'free', label: offer.copy ? 'Autonomous Loop in a copy' : 'Autonomous Loop' }] : []),
           ...(always ? [{ id: 'always', label: 'Always allow' }] : []),
           { id: 'deny', label: 'Deny', style: 'danger' as const },
@@ -893,6 +915,7 @@ function create(ctx: ModuleContext) {
           // what a mandate cannot go on with ends as a failure: its time does not wait
           if (fields.paused && ctx.use('policy')?.mandateOf(s.id)) { delete s.paused; s.state = 'failed'; }
           if (s.paused && !LIVE.has(s.state) && worked) { s.state = 'idle'; s.step = pauseStep(s.paused, runLimits(s)); }
+          if (!LIVE.has(s.state)) { delete r.hold; delete r.due; } // done before it had to pause
           save(s);
           if (worked && !LIVE.has(s.state)) turnOver(s, r);
           else if (fields.usage) watchLimit(s, r);
@@ -1075,7 +1098,7 @@ function create(ctx: ModuleContext) {
   /** After a restart nobody listens to the buttons of the questions about paused runs any more: they are asked again. */
   const pausedAgain = () => { for (const s of store.sessions.values()) if (s.paused && !s.closed && [...store.attention.values()].some((a) => a.key === pauseKey(s.id))) offerGoOn(s); };
 
-  return { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, goOn, answerAsk, extrasOf, compact, pausedAgain, settled: (id: string) => { store.clear(turnKey(id)); store.clear(pauseKey(id)); const s = store.sessions.get(id); if (s?.paused) { delete s.paused; save(s); } } };
+  return { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs: send, setModel, takeOver, showAll, pause, goOn, answerAsk, extrasOf, compact, pausedAgain, settled: (id: string) => { store.clear(turnKey(id)); store.clear(pauseKey(id)); const s = store.sessions.get(id); if (s?.paused) { delete s.paused; save(s); } } };
 }
 
 const refresh = new WeakMap<ModuleContext, () => void>();
@@ -1086,7 +1109,7 @@ export default defineModule({
   description: 'Sessions, dispatch, steering and approvals for every agent provider.',
   order: 10,
   setup(ctx) {
-    const { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, goOn, answerAsk, extrasOf, compact, pausedAgain, settled } = create(ctx);
+    const { runtime, erase, close, begin, fitted, settle, setFree, steerFree, freeOffer, sendAs, setModel, takeOver, showAll, pause, goOn, answerAsk, extrasOf, compact, pausedAgain, settled } = create(ctx);
     ctx.provide('agents', runtime);
     refresh.set(ctx, showAll);
     pausedAgain();
@@ -1119,7 +1142,7 @@ export default defineModule({
       params: {
         type: 'object',
         properties: {
-          project: { type: 'string', description: 'project id, slug, name or alias, exactly; a name that only resembles one is refused' },
+          project: { type: 'string', description: 'project id, slug, name or alias, exactly; a name that only resembles one is refused. The agent works in that project\'s folder. atlasos is only for work on AtlasOS itself, never a stand-in when no project fits' },
           provider: { type: 'string', description: 'which agent: claude, codex, local, or auto (the project\'s own default, else the first available)', enum: ['claude', 'codex', 'local', 'auto'] },
           task: { type: 'string', description: 'the task for the agent, in full sentences' },
           attachments,
@@ -1194,8 +1217,15 @@ export default defineModule({
       },
     });
     ctx.action({
+      name: 'agent.pause',
+      description: 'Pause a working run: the step that runs may end, then it stands still until the owner lets it go on. Asked again meanwhile, it stops at once. now: whether it stands still already.',
+      audience: 'owner',
+      params: { type: 'object', properties: sessionParam, required: ['session'] },
+      handler: (p) => ({ now: pause(String(p.session)) }),
+    });
+    ctx.action({
       name: 'agent.goOn',
-      description: 'Let a run go on that paused at one of its limits or at the subscription limit. It gets another portion of the same size.',
+      description: 'Let a paused run go on where it stopped: paused by the owner, at one of its limits or at the subscription limit. It gets another portion of the same size.',
       audience: 'owner',
       handover: false,
       params: { type: 'object', properties: sessionParam, required: ['session'] },

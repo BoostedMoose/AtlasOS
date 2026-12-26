@@ -2,6 +2,7 @@
 // tool requests and limit gauges. No I/O here, so it can be tested without a Codex process.
 import { isAbsolute, resolve } from 'node:path';
 import type { Item, ItemType, Json, LimitGauge } from '@atlas/protocol';
+import { clip as clipTo } from '../../kernel/clip.ts';
 import type { ToolRequest } from '../../kernel/services.ts';
 import { countLines, patchLines } from '../agents/act.ts';
 import { imagesIn } from '../attachments/seen.ts';
@@ -9,10 +10,7 @@ import type { SeenImage } from '../attachments/seen.ts';
 
 export const OUTPUT_MAX = 4000;
 
-export const clip = (s: string | null | undefined, max = OUTPUT_MAX) => {
-  if (!s) return '';
-  return s.length > max ? s.slice(0, max) + `\n… (${s.length - max} more characters)` : s;
-};
+export const clip = (s: string | null | undefined, max = OUTPUT_MAX) => clipTo(s ?? '', max);
 
 const abs = (p: string, cwd: string) => (isAbsolute(p) ? p : resolve(cwd, p));
 

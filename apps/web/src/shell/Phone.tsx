@@ -20,7 +20,7 @@ import { WHEN } from '../map/links-rules.ts';
 import { useCrew } from './crew.ts';
 import type { Mate } from './crew.ts';
 import { MapMenu } from './MapMenu.tsx';
-import { MapTrail } from './MapTrail.tsx';
+import { MapPath, MapTrail } from './MapTrail.tsx';
 import { follow, mapHome, setCovered, setInsets, useMapView } from './mapview.ts';
 import { flyTo, goOut } from './nav.ts';
 import { useThing } from './overlay.ts';
@@ -178,6 +178,7 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
       </button>
       <LaunchButton />
       <button type="button" className={cx('player', layer !== 'all' && 'on')} onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="What the map shows"><Icon d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5" size={20} /></button>
+      {away && !tile && <MapPath />}
       {menu && <LayerMenu layer={layer} setLayer={setLayer} close={() => setMenu(false)} />}
     </header>
   );

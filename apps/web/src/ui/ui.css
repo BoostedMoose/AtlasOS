@@ -276,9 +276,13 @@ span.appsym { display: grid; place-items: center; background: var(--c3); color: 
 .step .ti { font-size: 12.5px; color: var(--tx); font-weight: 600; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
 .step .mt { font: 11px var(--mono); color: var(--mu); margin-top: 2px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .step .tl { font: 11px var(--mono); color: var(--tx2); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step .tl.whole { white-space: pre-wrap; overflow-wrap: anywhere; }
+.step .cprow { display: flex; align-items: center; gap: 4px; min-width: 0; } .step .cprow .tl { flex: 0 1 auto; min-width: 0; }
+.phone .step .cprow .mact { margin: -11px 0; }
+.step .iobox { position: relative; } .step .iobox .mact { position: absolute; top: 9px; right: 12px; background: var(--c2); }
 .step .rt { font: 11px var(--mono); color: var(--mu); text-align: right; white-space: nowrap; line-height: 1.5; }
 .step .body { font-size: 12.5px; color: var(--tx2); margin-top: 3px; overflow-wrap: anywhere; }
-.step .body.user { color: var(--tx); white-space: pre-wrap; }
+.step .body.user { color: var(--tx); white-space: pre-wrap; } .step .body.lines { white-space: pre-line; }
 .step pre.io { margin-top: 5px; font: 11.5px/1.5 var(--mono); color: var(--tx2); background: var(--page); border: 1px solid var(--l1); border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 .step pre.io.err { color: var(--bad); }
 .step .tog { font: 11px var(--mono); color: var(--tealT); }

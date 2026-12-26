@@ -45,13 +45,16 @@ const EXTRAS: RunExtras = {
 };
 let hooks = false;
 
-export const RUN_ACTIONS = ['agent.goOn', 'agent.answer', 'agent.compact', 'agent.extras', 'agent.hooks'];
+export const RUN_ACTIONS = ['agent.pause', 'agent.goOn', 'agent.answer', 'agent.compact', 'agent.extras', 'agent.hooks'];
 
 /** undefined: not one of these */
 export function runAction(name: string, p: Record<string, Json>, session: (id: string) => Session | undefined, put: (s: Session) => void, resolve: (id: string, option: string) => void, says: (session: string, text: string) => void): Json | undefined {
   const s = session(String(p.session));
   const work = (id: string, patch: Partial<Session> = {}) => { const x = session(id); if (x) { const { paused: _, ...rest } = x; put({ ...rest, state: 'running', step: 'goes on', updatedAt: Date.now(), ...patch }); } };
   switch (name) {
+    case 'agent.pause':
+      if (s) put({ ...s, state: 'idle', step: 'paused by you', paused: { why: 'owner', at: Date.now() }, updatedAt: Date.now() });
+      return { now: true };
     case 'agent.goOn':
       work(String(p.session));
       resolve('at-pause', 'go');

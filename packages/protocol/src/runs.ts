@@ -19,10 +19,10 @@ export const LIMIT_KINDS: LimitKind[] = ['steps', 'minutes', 'costUsd', 'tokens'
 /** The portion a run works on: steps and time used so far, and where cost and tokens stood when it began. */
 export interface RunPortion { steps: number; ms: number; costUsd: number; tokens: number }
 
-/** AtlasOS stopped the run before it was done; it goes on where it stopped. */
+/** The run was stopped before it was done; it goes on where it stopped. */
 export interface RunPause {
-  /** the limit it reached; subscription: the provider's own limit for the account */
-  why: LimitKind | 'subscription';
+  /** the limit it reached; subscription: the provider's own limit for the account; owner: the owner paused it */
+  why: LimitKind | 'subscription' | 'owner';
   at: number;
   /** subscription: when that limit resets, where the provider said so */
   until?: number;

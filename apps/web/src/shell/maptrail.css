@@ -16,3 +16,14 @@
 .phone .maptrail .mtx-st { flex: none; }
 .phone .maptrail button { height: 40px; }
 .phone .maptrail button:is(.home, .mtx-pin) { min-width: 40px; justify-content: center; }
+
+/* the whole path under it. rtl cuts the beginning where it is too long: the end says where one is */
+.mapwhere { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.mapwhere .maptrail { flex: none; }
+.mapwhere:has(.mappath) .maptrail button { height: 26px; }
+.mappath { direction: rtl; text-align: left; min-width: 0; max-width: 100%; align-self: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/14px var(--mono); color: var(--mu); padding: 0 8px; }
+.mappath bdi { direction: ltr; }
+.mappath:hover { color: var(--tx); }
+.mappath.live { color: var(--tealT); }
+.phone .mappath { position: absolute; top: 48px; left: 0; height: 24px; padding: 0 11px; border-radius: 12px; background: var(--glass); border: 1px solid var(--l1); color: var(--tx2); }
+.phone .mappath.live { color: var(--tealT); }

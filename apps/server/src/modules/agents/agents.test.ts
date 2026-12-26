@@ -867,7 +867,7 @@ test('without a standing choice the owner says once per task how freely Atlas\'s
     rest(w, b.session);
     w.owner.says = (i) => i.options!.find((o) => o.id.startsWith('usefree:'))?.id;
     const c = await start(w, core, { task: 'now test the parser' });
-    assert.deepEqual(w.owner.asked.at(-1)!.options!.map((o) => o.id), ['free', `usefree:${b.session}`, `use:${b.session}`, 'steps', 'deny']);
+    assert.deepEqual(w.owner.asked.at(-1)!.options!.map((o) => o.id), ['free', 'steps', `usefree:${b.session}`, `use:${b.session}`, 'deny']);
     assert.equal(c.session, b.session);
     assert.ok(w.store.sessions.get(b.session)!.free, 'the owner chose the loop for this task');
     // a new task for an agent that asks each step: once again the owner's choice

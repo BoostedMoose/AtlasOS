@@ -19,7 +19,7 @@ interface Entry { label: string; icon: string; run: () => unknown; /** asks once
 const I = {
   go: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8v.01', files: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   agent: 'M12 5v14M5 12h14', edit: 'M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16', out: 'M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5',
-  copy: 'M9 9h11v11H9zM5 15H4V4h11v1', follow: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4', talk: 'M4 5h16v11H9l-5 4z', stop: 'M6 6h12v12H6z', start: 'M7 5l12 7-12 7z', plus: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1', follow: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4', talk: 'M4 5h16v11H9l-5 4z', stop: 'M6 6h12v12H6z', pause: 'M8 5v14M16 5v14', close: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4', start: 'M7 5l12 7-12 7z', plus: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5',
 };
 
 const KIND: Record<string, string> = { pin: 'Pinned folder', place: 'Folder', area: 'Folder', core: 'Atlas', knowledge: 'Knowledge', subagent: 'Subagent' };
@@ -48,7 +48,10 @@ function entriesFor(t: Thing, startAgent: () => void): Entry[] {
       ...(following === agent.id ? [{ label: 'Stop following', icon: I.follow, run: () => follow(null) }] : !s || LIVE.has(s.state) ? [{ label: 'Follow', icon: I.follow, run: () => follow(agent.id) }] : []),
       ...(s ? [{ label: 'Open conversation', icon: I.talk, run: () => openRun(id) }] : []),
       ...(agent.parent && things[agent.parent] ? [{ label: `Go to ${things[agent.parent].name}`, icon: I.go, run: () => flyTo(agent.parent!) }] : []),
-      ...(s?.controllable && LIVE.has(s.state) && can('agent.stop') ? [{ label: 'Stop', sure: 'Stop it now?', icon: I.stop, part: true, run: () => fire('agent.stop', { session: id }, 'Run ended') }] : []),
+      ...(s?.controllable && LIVE.has(s.state) && !s.paused && !s.mandate && can('agent.pause') ? [{ label: 'Pause', icon: I.pause, part: true, run: () => fire('agent.pause', { session: id }, 'It pauses when the step that runs now is done') }] : []),
+      ...(s?.paused && !LIVE.has(s.state) ? [{ label: 'Continue', icon: I.start, part: true, run: () => fire('agent.goOn', { session: id }) }] : []),
+      ...(s && !LIVE.has(s.state) && !s.closed ? [{ label: 'Close', icon: I.close, part: !s.paused, run: () => fire('agent.close', { session: id }, 'Closed. It stands under Closed in History') }] : []),
+      ...(s?.controllable && LIVE.has(s.state) && can('agent.stop') ? [{ label: 'Stop', sure: 'Stop it now?', icon: I.stop, part: !!s.paused || !!s.mandate || !can('agent.pause'), run: () => fire('agent.stop', { session: id }, 'Run ended') }] : []),
     ];
   }
   if (t.kind === 'core') return [{ label: 'Open conversation', icon: I.talk, run: () => openConversation({ kind: 'core' }) }];

@@ -226,10 +226,10 @@ export const JumpToEnd = ({ onClick, writing }: { onClick: () => void; writing?:
 );
 
 /** Copies a message; says so for a moment. */
-export function CopyAction({ text }: { text: string }) {
+export function CopyAction({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   return (
-    <button type="button" className="mact" title="Copy" aria-label="Copy" onClick={() => void copyText(text).then((ok) => { setDone(ok); setTimeout(() => setDone(false), 1500); })}>
+    <button type="button" className="mact" title={label} aria-label={label} onClick={() => void copyText(text).then((ok) => { setDone(ok); setTimeout(() => setDone(false), 1500); })}>
       <Icon size={14} d={done ? 'M5 12.5l4.5 4.5L19 7' : 'M9 9h11v11H9zM5 15H4V4h11v1'} />
     </button>
   );

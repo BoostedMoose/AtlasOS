@@ -97,6 +97,9 @@ export function shows(c: Cam, r: Rect, area: Frame, o: { w: number; h: number })
   return Math.min(tl.x, bl.x) >= area.l - 1 && Math.max(tr.x, br.x) <= area.r + 1 && tl.y >= area.t - 1 && bl.y <= area.b + 1;
 }
 
+/** a point of the screen lies in the area */
+export const within = (p: { x: number; y: number }, area: Frame) => p.x >= area.l && p.x <= area.r && p.y >= area.t && p.y <= area.b;
+
 /**
  * The camera that shows the place of an agent together with those of its subagents. own: how the agent alone is framed; it
  * stays that way as long as this shows all of them. The place of the agent keeps `least` px along its longer side: the

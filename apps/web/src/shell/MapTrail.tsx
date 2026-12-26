@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Thing } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
-import { cx, go, Icon } from '../ui/index.tsx';
+import { attr, copyText, cx, go, Icon } from '../ui/index.tsx';
 import type { Crumb } from '../map/api.ts';
 import { useMapView } from './mapview.ts';
 import { flyTo, folderOf, goHome, pinAt, togglePin, useCan } from './nav.ts';
@@ -25,6 +25,18 @@ function useTrail(): Crumb[] {
     for (let t = selected ? things[selected] : undefined; t && out.length < 12; t = t.parent ? things[t.parent] : undefined) out.unshift(t);
     return out;
   }, [map, selected, things]);
+}
+
+/** The whole path of where one is: the file the followed agent is at, else the innermost folder in view. Its end stays readable. */
+export function MapPath() {
+  const following = useMapView((s) => s.following);
+  const trail = useMapView((s) => s.trail);
+  const agent = useAtlas((s) => (following ? s.things[following] : undefined));
+  useOverlay((s) => s.version);
+  const path = agent ? attr(agent, 'file') ?? attr(agent, 'cwd') : trail?.map((c) => { const t = thingOf(c.id); return folderOf(t) ?? (t?.kind === 'file' ? attr(t, 'path') : undefined); }).findLast((p) => !!p);
+  if (!path) return null;
+  const copy = () => copyText(path).then((ok) => useAtlas.getState().toast(ok ? 'Path copied' : 'The browser did not let AtlasOS copy that', ok ? 'ok' : 'warn'));
+  return <button type="button" className={cx('mappath', !!agent && 'live')} onClick={copy} title={`${agent ? `${agent.name} is at\n` : ''}${path}\nClick to copy`} aria-label={`${agent ? `${agent.name} is at` : 'You are in'} ${path}. Copy the path`}><bdi>{path}</bdi></button>;
 }
 
 export function MapTrail() {
