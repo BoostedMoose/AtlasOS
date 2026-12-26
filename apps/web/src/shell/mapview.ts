@@ -7,6 +7,7 @@ import { usePrefs } from '../prefs.ts';
 let view: MapView | null = null;
 let insets = { top: 0, right: 0, bottom: 0, left: 0 };
 let layers: Partial<Record<Layer, boolean>> | null = null;
+const covers = new Set<string>();
 let covered = false;
 
 interface MapState {
@@ -42,8 +43,10 @@ export function setLayers(next: Partial<Record<Layer, boolean>>) {
   view?.setLayers(next);
 }
 
-/** a sheet, a workspace or the file tile hides the whole map: it rests until it is seen again */
-export function setCovered(next: boolean) {
+/** a sheet, a workspace, the file tile or an app hides the whole map: it rests until it is seen again */
+export function setCovered(on: boolean, by: 'shell' | 'app' = 'shell') {
+  if (on) covers.add(by); else covers.delete(by);
+  const next = covers.size > 0;
   if (next === covered) return;
   covered = next;
   view?.setCovered(next);

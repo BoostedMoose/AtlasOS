@@ -9,7 +9,7 @@ import { generate } from 'selfsigned';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Access } from '../../kernel/services.ts';
 import { split } from '../../kernel/bothways.ts';
-import { Through } from './through.ts';
+import { Through, headersOut } from './through.ts';
 import type { GuestApp } from './through.ts';
 
 const port = (s: Server) => (s.address() as AddressInfo).port;
@@ -120,6 +120,19 @@ test('the answer carries nothing that reaches beyond the app', async () => {
   for (const h of ['strict-transport-security', 'clear-site-data', 'last-modified']) assert.equal(r.headers[h], undefined, h);
   assert.equal((await ask('/moved', { cookie: jar })).headers.location, `https://127.0.0.1:${port(atlas)}/there?x=1`);
   assert.equal((await ask('/sw.js', { cookie: jar, 'service-worker': 'script' })).status, 403);
+});
+
+test('an app may be framed by AtlasOS and by itself only, whatever it says about frames; its other rules stay', async () => {
+  const frames = `frame-ancestors 'self' http://127.0.0.1:${port(atlas)}`;
+  assert.equal((await ask('/', { cookie: jar })).headers['content-security-policy'], frames);
+  // the pages AtlasOS writes itself, too
+  assert.ok((await ask('/', { cookie: 'atlas_session=good' })).headers['content-security-policy']!.includes(frames));
+  const out = (csp: string) => headersOut({ 'x-frame-options': 'DENY', 'content-security-policy': csp }, apps[0], 'http://pc:4781', 'http://pc:4780');
+  assert.equal(out('')['x-frame-options'], undefined);
+  const mine = "frame-ancestors 'self' http://pc:4780";
+  assert.equal(out("default-src 'self'; frame-ancestors 'none'; img-src *")['content-security-policy'], `default-src 'self';; img-src *, ${mine}`);
+  assert.equal(out("frame-ancestors 'none'")['content-security-policy'], mine);
+  assert.equal(out("frame-ancestors 'none', script-src 'self'")['content-security-policy'], `, script-src 'self', ${mine}`);
 });
 
 test('files in the browser cache belong to one app', async () => {

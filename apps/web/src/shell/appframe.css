@@ -1,0 +1,22 @@
+/* An app over the map (AppFrame.tsx): above everything but the note about a restart. --vvt, --vvh: what the keyboard
+   leaves of the screen, see useVisualViewport (common.tsx). */
+.appframe { position: fixed; z-index: 25; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh); display: flex; flex-direction: column; background: var(--c1); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); outline: none !important; animation: frombelow .22s var(--ease); }
+.appframe[data-kb] { padding-bottom: 0; }
+.appframe.away { visibility: hidden; animation: none; }
+.appframe > header { flex: none; display: flex; align-items: center; height: 48px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--l1); }
+.appframe > header b { flex: 1; min-width: 0; margin-left: 10px; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.appframe > header .ib { position: relative; width: 44px; height: 44px; display: grid; place-items: center; color: var(--tx2); }
+.appframe > header .ib .dot { position: absolute; right: 9px; top: 10px; }
+/* a page that sets no colours of its own counts on black on white */
+.af-page { position: relative; flex: 1; min-height: 0; color-scheme: light; background: Canvas; }
+.af-page iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; color-scheme: normal; }
+.af-say { position: absolute; inset: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: max(24px, 16vh) 24px 24px; background: var(--c1); text-align: center; color-scheme: normal; }
+.af-say > b { font-size: 17px; font-weight: 600; } .af-say p { max-width: 420px; margin: 0; font-size: 14px; color: var(--tx2); }
+.af-say .acts { justify-content: center; }
+.af-say > div:not(.acts) { align-self: stretch; text-align: left; margin-top: 12px; }
+
+.miniapp { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; background: var(--glass); border: 1px solid var(--tealL); }
+.phone .miniapp { width: 44px; height: 44px; border-radius: 50%; }
+.miniapp .appsym { width: 24px; height: 24px; }
+
+@media (prefers-reduced-motion: reduce) { .appframe { animation: none; } }

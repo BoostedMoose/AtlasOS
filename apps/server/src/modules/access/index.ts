@@ -8,7 +8,7 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import type { Access } from '../../kernel/services.ts';
 import { cookieValue, guestTokens, sessionTokens } from './cookie.ts';
-import { HostList, guestProblem, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
+import { HostList, guestOrigin, guestProblem, hostRefusal, originProblem, parseHost, securityHeaders } from './guard.ts';
 import type { HostPart } from './guard.ts';
 import { Lockout, lockoutKey, waitText } from './lockout.ts';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
@@ -144,7 +144,7 @@ function create(ctx: ModuleContext) {
 
     headers(req) {
       const s = inspect(req);
-      const out = securityHeaders(s.hostOk ? s.host : null);
+      const out = securityHeaders(s.hostOk ? s.host : null, s.hostOk ? guestOrigin(s.host, req.protocol === 'https', ctx.http.ports()) : undefined);
       const path = req.url.split('?')[0];
       if (path.startsWith('/api/')) out['Cache-Control'] = 'no-store';
       if (s.hostOk && s.session && s.token && !path.startsWith('/api/access/') && store.cookieDue(s.session.hash)) {

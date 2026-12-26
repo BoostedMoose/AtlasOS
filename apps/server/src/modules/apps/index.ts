@@ -8,6 +8,7 @@ import type { Supervisor } from '../../kernel/services.ts';
 import { AppSupervisor } from './supervisor.ts';
 import { detectApps } from './detect.ts';
 import { Through } from './through.ts';
+import { sendFile } from '../files/content.ts';
 
 const instances = new WeakMap<ModuleContext, { apps: AppSupervisor; settle: () => void }>();
 
@@ -67,7 +68,7 @@ export default defineModule({
       name: 'app.open',
       description: 'Open a hosted app in the browser.',
       params: { type: 'object', properties: appParam, required: ['app'] },
-      handler: (p) => apps.open(String(p.app)),
+      handler: (p, caller) => apps.open(String(p.app), caller.kind !== 'owner'),
     });
     ctx.action({
       name: 'app.logs',
@@ -114,6 +115,13 @@ export default defineModule({
       name: 'limits.get',
       description: 'Usage limits of the agent providers (Claude, Codex) and the local model.',
       handler: () => ctx.store.limits as unknown as Json,
+    });
+
+    ctx.http.route('GET', '/api/apps/icon', async (req, reply) => {
+      const { app } = req.query as { app?: string };
+      const file = app ? apps.icons.file(app.replace(/^app:/, '')) : undefined;
+      if (!file) return reply.code(404).send({ ok: false, error: 'This app has no symbol.' });
+      return sendFile(req, reply, file);
     });
 
     ctx.config.onChange((_c, changed) => apps.onConfig(changed));

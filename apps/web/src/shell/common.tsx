@@ -6,7 +6,7 @@ import type { Layer } from '../map/api.ts';
 import { LINE_TYPES, OPEN_DASH, STYLE, WHEN } from '../map/links-rules.ts';
 import type { LineType } from '../map/links-rules.ts';
 import type { PanelDef } from '../panels.ts';
-import { smallScreen, usePrefs } from '../prefs.ts';
+import { PHONE, smallScreen, usePrefs } from '../prefs.ts';
 import { useAtlas } from '../state.ts';
 import { Btn, CloseIcon, cx, Icon, SlotContext } from '../ui/index.tsx';
 import type { Slot } from '../ui/index.tsx';
@@ -37,7 +37,7 @@ export function useMedia(q: string) {
 }
 
 export function usePhoneLayout() {
-  return useMedia('(max-width: 760px)') || smallScreen();
+  return useMedia(PHONE) || smallScreen();
 }
 /** a phone held sideways: the sheet stands beside the map. The width tells it from an upright one with its keyboard up. */
 export const SIDEWAYS = '(min-width: 561px) and (max-height: 500px) and (orientation: landscape)';
@@ -84,7 +84,7 @@ export function useInsets(root: React.RefObject<HTMLDivElement | null>, deps: un
  * iOS lays the keyboard over the page instead of making the page shorter (Android does, see index.html). Tell the CSS
  * what is still visible: --vvt from the top, --vvh tall, --kb covered below; `data-kb` while the keyboard is up.
  */
-export function useVisualViewport(root: React.RefObject<HTMLDivElement | null>) {
+export function useVisualViewport(root: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     const vv = window.visualViewport;
     const el = root.current;

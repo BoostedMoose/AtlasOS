@@ -64,8 +64,11 @@ export function headersIn(req: IncomingMessage, app: GuestApp): OutgoingHttpHead
   return out;
 }
 
-/** What the browser gets: the app's answer without anything that reaches beyond the app. */
-export function headersOut(h: IncomingHttpHeaders, app: GuestApp, origin: string): OutgoingHttpHeaders {
+/** Who may show a page of an app in a frame: the app itself, and AtlasOS (shell/AppFrame.tsx). Nobody else. */
+const framers = (atlas: string) => `frame-ancestors 'self' ${atlas}`;
+
+/** What the browser gets: the app's answer without anything that reaches beyond the app. `atlas` is AtlasOS's own origin. */
+export function headersOut(h: IncomingHttpHeaders, app: GuestApp, origin: string, atlas: string): OutgoingHttpHeaders {
   const own = new URL(app.url).origin;
   const out: OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(h)) if (!HOP.includes(k) && !HOSTWIDE.includes(k)) out[k] = v;
@@ -79,16 +82,20 @@ export function headersOut(h: IncomingHttpHeaders, app: GuestApp, origin: string
     const jar = h['set-cookie'].filter((c) => !ours(c)).map((c) => c.replace(/;\s*domain=[^;]*/gi, ''));
     if (jar.length) out['set-cookie'] = jar; else delete out['set-cookie'];
   }
+  // what the app says about frames is meant for its own address; its other rules stay
+  delete out['x-frame-options'];
+  const rules = one(h['content-security-policy'])?.replace(/(^|[;,])\s*frame-ancestors[^;,]*/gi, '$1');
+  out['content-security-policy'] = [...(rules?.replace(/[;,\s]/g, '') ? [rules] : []), framers(atlas)].join(', ');
   delete out['last-modified'];
   if (typeof out.etag === 'string') out.etag = tagOut(app.id, out.etag);
   if (!/no-store/i.test(h['cache-control'] ?? '')) out['cache-control'] = 'private, no-cache';
   return out;
 }
 
-function page(res: ServerResponse, status: number, title: string, html: string, headers: OutgoingHttpHeaders = {}) {
+function page(res: ServerResponse, status: number, title: string, html: string, frames: string) {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...headers,
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; " + frames,
   });
   res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>`
     + '<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px}a{color:inherit}li{margin:8px 0}</style>'
@@ -101,12 +108,21 @@ export class Through implements Guests {
   private live = new Map<Duplex | ServerResponse, string>();
   constructor(o: ThroughOptions) { this.o = o; }
 
-  /** AtlasOS's own address, seen from the browser that asks */
+  /** AtlasOS's own address (an origin), seen from the browser that asks */
   private atlas(req: IncomingMessage): string {
     const { port, httpsPort } = this.o.ports();
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
     // the other kind on the same port; without https there is only the http port
-    return isSecure(req) ? (httpsPort ? `https://${host}:${httpsPort}/` : `http://${host}:${port}/`) : `http://${host}:${port}/`;
+    return isSecure(req) ? (httpsPort ? `https://${host}:${httpsPort}` : `http://${host}:${port}`) : `http://${host}:${port}`;
+  }
+
+  /** The way back to AtlasOS on a page of our own */
+  private back(req: IncomingMessage, text: string): string {
+    return `<a href="${esc(this.atlas(req))}/">${esc(text)}</a>`;
+  }
+
+  private page(req: IncomingMessage, res: ServerResponse, status: number, title: string, html: string) {
+    page(res, status, title, html, framers(this.atlas(req)));
   }
 
   private chosen(req: IncomingMessage): GuestApp | undefined {
@@ -120,8 +136,8 @@ export class Through implements Guests {
     const who = access?.visitor?.(req) ?? { status: 503, message: 'Access control did not start, so AtlasOS answers nothing.' };
     if (!('device' in who)) {
       req.resume();
-      return page(res, who.status, who.status === 401 ? 'Sign in to Atlas first' : 'Not available',
-        who.status === 401 ? `<p>Apps open only for signed-in devices. <a href="${esc(this.atlas(req))}">Go to Atlas</a>, sign in, and open the app from there.</p>` : `<p>${esc(who.message)}</p>`);
+      return this.page(req, res, who.status, who.status === 401 ? 'Sign in to Atlas first' : 'Not available',
+        who.status === 401 ? `<p>Apps open only for signed-in devices. ${this.back(req, 'Go to Atlas')}, sign in, and open the app from there.</p>` : `<p>${esc(who.message)}</p>`);
     }
     const path = (req.url ?? '/').split('?')[0];
     if (path.startsWith(OPEN)) {
@@ -140,20 +156,20 @@ export class Through implements Guests {
     if (!app) {
       req.resume();
       const list = this.o.apps().map((a) => `<li><a href="${OPEN}${esc(a.id)}">${esc(a.name)}</a>${a.running ? '' : ' (not running)'}</li>`).join('');
-      return page(res, path === '/' || path.startsWith(APPS) ? 200 : 404, 'Apps', `${list ? `<ul>${list}</ul>` : '<p>No app with an address on this machine is set up. Add one in Atlas under Settings, Apps.</p>'}<p><a href="${esc(this.atlas(req))}">Back to Atlas</a></p>`);
+      return this.page(req, res, path === '/' || path.startsWith(APPS) ? 200 : 404, 'Apps', `${list ? `<ul>${list}</ul>` : '<p>No app with an address on this machine is set up. Add one in Atlas under Settings, Apps.</p>'}<p>${this.back(req, 'Back to Atlas')}</p>`);
     }
     // a service worker would stay and answer for every app opened here later
     if (req.headers['service-worker']) { req.resume(); res.writeHead(403); return void res.end(); }
 
     const up = this.ask(req, app, headersIn(req, app));
     up.on('response', (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.statusMessage, headersOut(answer.headers, app, originOf(req)));
+      res.writeHead(answer.statusCode ?? 502, answer.statusMessage, headersOut(answer.headers, app, originOf(req), this.atlas(req)));
       answer.pipe(res);
       answer.on('error', () => res.destroy());
     });
     up.on('error', () => {
       if (res.headersSent) return void res.destroy();
-      page(res, 502, `${app.name} does not answer`, `<p>It is probably not running. Start it in <a href="${esc(this.atlas(req))}">Atlas</a>, then load this page again.</p>`);
+      this.page(req, res, 502, `${app.name} does not answer`, `<p>It is probably not running. Start it in ${this.back(req, 'Atlas')}, then load this page again.</p>`);
     });
     this.live.set(res, who.device);
     res.on('close', () => { this.live.delete(res); up.destroy(); });
@@ -172,7 +188,7 @@ export class Through implements Guests {
     up.on('error', () => refuse('502 Bad Gateway'));
     up.on('response', (answer) => { answer.resume(); refuse(`${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}`); });
     up.on('upgrade', (answer, far, first) => {
-      const lines = Object.entries({ ...headersOut(answer.headers, app, originOf(req)), connection: 'Upgrade', upgrade: answer.headers.upgrade })
+      const lines = Object.entries({ ...headersOut(answer.headers, app, originOf(req), this.atlas(req)), connection: 'Upgrade', upgrade: answer.headers.upgrade })
         .flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).filter((x) => x !== undefined).map((x) => `${k}: ${x}`));
       socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join('\r\n')}\r\n\r\n`);
       if (first.length) socket.write(first);

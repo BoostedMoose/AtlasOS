@@ -15,7 +15,7 @@ import { tempDir } from '../../testing/temp.ts';
 
 test('app.test: url and health are the owner\'s; Atlas may test a configured app', async () => {
   let hits = 0;
-  const server = createServer((_req, res) => { hits++; res.end('ok'); });
+  const server = createServer((req, res) => { if (req.headers['user-agent'] !== 'AtlasOS symbols') hits++; res.end('ok'); }); // asking for its symbol is no check
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const base = tempDir('atlas-apptest-');
@@ -30,7 +30,7 @@ test('app.test: url and health are the owner\'s; Atlas may test a configured app
     action: (def: Parameters<Actions['register']>[1]) => actions.register('apps', def),
     call: actions.call.bind(actions),
     provide: () => {},
-    http: { ports: () => ({ port: 4780, httpsPort: null }) },
+    http: { ports: () => ({ port: 4780, httpsPort: null }), route: () => {} },
     use: () => undefined,
     dataDir: () => { const d = join(base, 'data'); mkdirSync(d, { recursive: true }); return d; },
     onStop: (fn: () => void | Promise<void>) => { stops.push(fn); },

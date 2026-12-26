@@ -163,6 +163,9 @@ button.dmini:hover .nm { color: var(--tealT); }
 .dk.net { border-style: dashed; }
 
 /* launchpad */
+/* the symbol of an app: its own picture, or the first letters of its name */
+.appsym { flex: none; width: 28px; height: 28px; border-radius: 24%; object-fit: contain; overflow: hidden; }
+span.appsym { display: grid; place-items: center; background: var(--c3); color: var(--tx2); font: 600 12px var(--sans); letter-spacing: .02em; }
 .app { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--l1); }
 .app:last-child { border-bottom: 0; }
 .app .n { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; min-width: 0; }

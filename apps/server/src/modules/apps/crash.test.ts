@@ -24,7 +24,7 @@ function world(script: string, keepRunning = false) {
     apps: [{ id: 'demo', name: 'Demo', start: `${quote(process.execPath)} ${quote(file)}`, cwd: dir, keepRunning }],
   };
   const log = { info() {}, warn() {}, error() {}, debug() {} };
-  const ctx = { store, config: { value }, log, dataDir: () => dir, use: () => undefined } as unknown as ModuleContext;
+  const ctx = { store, config: { value }, log, dataDir: () => dir, use: () => undefined, http: { ports: () => ({ port: 4780, httpsPort: null }) } } as unknown as ModuleContext;
   const apps = new AppSupervisor(ctx);
   const until = async (type: string) => {
     for (let i = 0; i < 150; i++) { if (events.some((e) => e.type === type)) return; await new Promise((r) => setTimeout(r, 100)); }
@@ -127,4 +127,15 @@ test('an app that needs the GPU takes turns with the local model: no question wh
     await w.apps.stop('demo', 'owner');
     await w.apps.shutdown();
   }
+});
+
+test('an app the owner opens is shown by the browser that asked, one Atlas opens by every open browser', () => {
+  const w = world('');
+  const told: string[] = [];
+  w.store.ui = (c) => { told.push(c.c); };
+  w.apps.defs.get('demo')!.url = 'http://127.0.0.1:1/ui';
+  assert.deepEqual(w.apps.open('demo', false), { url: 'http://127.0.0.1:1/ui', local: true, through: { path: '/__atlas/open/demo', port: 4780, httpsPort: null } });
+  assert.deepEqual(told, []);
+  w.apps.open('demo');
+  assert.deepEqual(told, ['open']);
 });

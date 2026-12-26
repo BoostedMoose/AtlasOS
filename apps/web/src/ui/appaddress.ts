@@ -21,3 +21,19 @@ export function appAddress(url: string, page: { hostname: string; protocol: stri
     return url;
   }
 }
+
+/**
+ * May a page show this address of an app in a frame over the map: only through AtlasOS, on the same host and by the same
+ * scheme. A page over http never frames https, where a certificate the browser does not trust leaves the frame blank.
+ */
+export function canFrame(address: string, page: { hostname: string; protocol: string }): boolean {
+  try {
+    const u = new URL(address);
+    return u.protocol === page.protocol && u.hostname === page.hostname && u.pathname.startsWith('/__atlas/open/');
+  } catch {
+    return false;
+  }
+}
+
+/** on AtlasOS's own machine */
+export const isLocal = (hostname: string) => LOCAL.includes(hostname);

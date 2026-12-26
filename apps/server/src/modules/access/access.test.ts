@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { hashPassword, passwordProblem, verifyPassword } from './password.ts';
 import { FAILS_PER_LOCK, LOCK_BASE_MS, LOCK_MAX_MS, Lockout, QUEUE_MAX, lockoutKey } from './lockout.ts';
-import { HostList, guestProblem, originProblem, parseHost, sameOrigin, securityHeaders } from './guard.ts';
+import { HostList, guestOrigin, guestProblem, originProblem, parseHost, sameOrigin, securityHeaders } from './guard.ts';
 import { AccessStore, SESSION_MS, deviceLabel } from './sessions.ts';
 import { cookieValue, guestTokens, sessionTokens } from './cookie.ts';
 import { tempDir } from '../../testing/temp.ts';
@@ -292,6 +292,17 @@ test('a request to an app comes from the app itself or from a page the owner ope
   assert.ok(guestProblem({ ...g, origin: 'null' }));
   assert.ok(guestProblem({ ...g, secFetchSite: 'cross-site', secFetchMode: 'no-cors' }));
   assert.equal(guestProblem({ ...g, secFetchSite: 'cross-site', secFetchMode: 'navigate' }), null);
+});
+
+test('AtlasOS may frame its apps by the scheme it was opened with, and nothing else', () => {
+  const at = parseHost('192.168.1.20:4780'), ports = { port: 4780, httpsPort: 4781 };
+  assert.equal(guestOrigin(at, false, ports), 'http://192.168.1.20:4781');
+  assert.equal(guestOrigin(parseHost('192.168.1.20:4781'), true, ports), 'https://192.168.1.20:4780');
+  assert.equal(guestOrigin(parseHost('[::1]:4780'), false, ports), 'http://[::1]:4781');
+  assert.equal(guestOrigin(at, false, { port: 4780, httpsPort: null }), undefined, 'over http never https');
+  assert.equal(guestOrigin(null, false, ports), undefined);
+  assert.match(securityHeaders(at, 'http://192.168.1.20:4781')['Content-Security-Policy'], /frame-src 'self' http:\/\/192\.168\.1\.20:4781;/);
+  assert.match(securityHeaders(at)['Content-Security-Policy'], /frame-src 'self';/);
 });
 
 test('the sessions a browser sends to an app', () => {

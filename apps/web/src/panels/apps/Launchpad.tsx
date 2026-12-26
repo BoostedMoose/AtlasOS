@@ -1,0 +1,66 @@
+// The launchpad: every app as a symbol. A tap starts and opens it, a long press or a right click has the rest (MapMenu).
+import { useMemo, useRef } from 'react';
+import type { Thing } from '@atlas/protocol';
+import { useMapView } from '../../shell/mapview.ts';
+import { useAtlas } from '../../state.ts';
+import { attr, Btn, cx, Empty, openApp, toneOf } from '../../ui/index.tsx';
+import type { Tone } from '../../ui/index.tsx';
+import { AppSymbol, stateOf } from '../../ui/things.tsx';
+import { openSettings } from '../settings/nav.ts';
+import './launchpad.css';
+
+export const GRID = 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z';
+const PRESS_MS = 480;
+
+/** The hosted apps: what is wrong first, then those of this machine. */
+export function useApps() {
+  const things = useAtlas((s) => s.things);
+  const attention = useAtlas((s) => s.attention);
+  return useMemo(() => {
+    const apps = Object.values(things).filter((t) => t.kind === 'app');
+    const crashed = new Set(attention.filter((a) => a.key?.startsWith('app-crash:')).map((a) => a.thing));
+    const ill = (a: Thing) => (toneOfApp(a, crashed) === 'bad' ? 0 : 1);
+    const rank = (a: Thing) => (a.parent && things[a.parent]?.attrs.local ? 0 : 1);
+    return { things, crashed, apps: apps.sort((a, b) => ill(a) - ill(b) || rank(a) - rank(b) || a.name.localeCompare(b.name)) };
+  }, [things, attention]);
+}
+
+export function toneOfApp(a: Thing, crashed: Set<string | undefined>): Tone {
+  return crashed.has(a.id) || (stateOf(a) === 'running' && attr(a, 'health') === 'down') ? 'bad' : toneOf(stateOf(a));
+}
+
+export const noApps = (
+  <Empty action={<Btn sm kind="ghost" onClick={() => openSettings('apps')}>Open Settings</Btn>}>
+    No apps yet. Add apps in Settings, or let AtlasOS detect the ones running on this machine.
+  </Empty>
+);
+
+export function Launchpad({ done }: { done: () => void }) {
+  const all = useApps();
+  // in the order of the alphabet: a symbol keeps its place whatever state its app is in
+  const apps = [...all.apps].filter((a) => a.id !== 'app:atlasos').sort((a, b) => a.name.localeCompare(b.name));
+  if (!apps.length) return <div className="pb">{noApps}</div>;
+  return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} done={done} />)}</div>;
+}
+
+function Tile({ app, tone, done }: { app: Thing; tone: Tone; done: () => void }) {
+  // iOS knows no context menu event: a long press is measured here
+  const press = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; held: boolean }>({ x: 0, y: 0, held: false }).current;
+  const menu = (x: number, y: number) => { clearTimeout(press.timer); useMapView.setState({ menu: { thing: app.id, x, y } }); };
+  const end = () => clearTimeout(press.timer);
+  const state = stateOf(app), says = tone === 'bad' ? (state === 'running' ? 'does not answer' : 'crashed') : state;
+  return (
+    <button type="button" title={`${app.name}: ${says}`} aria-label={`${app.name}, ${says}`}
+      onPointerDown={(e) => {
+        Object.assign(press, { x: e.clientX, y: e.clientY, held: false });
+        if (e.pointerType !== 'mouse') press.timer = setTimeout(() => { press.held = true; menu(press.x, press.y); }, PRESS_MS);
+      }}
+      onPointerMove={(e) => { if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) end(); }}
+      onPointerUp={end} onPointerCancel={end} onPointerLeave={end}
+      onContextMenu={(e) => { e.preventDefault(); if (!press.held) { press.held = e.nativeEvent instanceof PointerEvent && e.nativeEvent.pointerType === 'touch'; menu(e.clientX, e.clientY); } }}
+      onClick={() => { if (press.held) { press.held = false; return; } openApp(app); done(); }}>
+      <span className="lpi"><AppSymbol app={app} /><i className={cx('dot', tone !== 'ok' && tone, state === 'starting' && 'busy')} /></span>
+      <span className="lpn">{app.name}</span>
+    </button>
+  );
+}

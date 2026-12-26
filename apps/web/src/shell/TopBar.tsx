@@ -3,7 +3,6 @@ import type { LimitGauge, Provider } from '@atlas/protocol';
 import { useAtlas } from '../state.ts';
 import { Chevron, cx, Icon, openPanel, useNow } from '../ui/index.tsx';
 import { PROVIDER_NAMES } from '../ui/marks.tsx';
-import type { PanelDef } from '../panels.ts';
 import { byId, dockPanels } from './registry.ts';
 import { useTile } from '../artifact/store.ts';
 import { Mount, Pop } from './common.tsx';
@@ -23,18 +22,6 @@ export const Brand = () => (
   </div>
 );
 
-/** panels that open as a small window at their button first; the whole panel is one step further */
-const SMALL: Record<string, string> = { apps: 'Details and logs', status: 'Drives and details' };
-
-function SmallPanel({ panel, close }: { panel: PanelDef; close: () => void }) {
-  return (
-    <>
-      <Mount panel={panel} slot="rail" />
-      <button type="button" className="popall" onClick={() => { close(); openPanel(panel.id); }}>{SMALL[panel.id]}<Chevron dir="right" /></button>
-    </>
-  );
-}
-
 const OVERVIEW = 'M4 5h7v6H4zM4 14h7v5H4zM14 5h6M14 9h6M14 15h6M14 19h6';
 
 export function Dock() {
@@ -51,9 +38,7 @@ export function Dock() {
   return (
     <nav className="dock" aria-label="Panels">
       {entry('context', 'Overview', OVERVIEW)}
-      {dockPanels().filter((p) => p.id !== 'status').map((p) => (SMALL[p.id]
-        ? <Pop key={p.id} label={p.title} className={cx(panel === p.id && 'cur')} button={() => <Icon d={p.icon ?? ''} />}>{(close) => <SmallPanel panel={p} close={close} />}</Pop>
-        : entry(p.id, p.title, p.icon, p.badge?.() ?? 0, p.main)))}
+      {dockPanels().filter((p) => p.id !== 'status').map((p) => entry(p.id, p.title, p.icon, p.badge?.() ?? 0, p.main))}
     </nav>
   );
 }
@@ -76,7 +61,12 @@ function Limits() {
       const pct = Math.round(l.usedPct!);
       return <span key={l.provider} className={cx('lg', pct >= 95 ? 'bad' : pct >= 80 && 'high')}><span>{PROVIDER_NAMES[l.provider] ?? l.provider}</span><i><b style={{ width: `${Math.min(100, pct)}%` }} /></i><em>{pct}%</em></span>;
     }) : <Icon d={panel.icon ?? ''} />)}>
-      {(close) => <SmallPanel panel={panel} close={close} />}
+      {(close) => (
+        <>
+          <Mount panel={panel} slot="rail" />
+          <button type="button" className="popall" onClick={() => { close(); openPanel(panel.id); }}>Drives and details<Chevron dir="right" /></button>
+        </>
+      )}
     </Pop>
   );
 }

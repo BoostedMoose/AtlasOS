@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAtlas } from '../state.ts';
 import { cx, Icon } from '../ui/index.tsx';
 import { AtlasMap } from './AtlasMap.tsx';
-import { LayersMenu, Mount, SideArea, useInsets, useLayer, useMedia } from './common.tsx';
+import { LayersMenu, Mount, Pop, SideArea, useInsets, useLayer, useMedia } from './common.tsx';
 import { Crew } from './Crew.tsx';
 import { MapMenu } from './MapMenu.tsx';
 import { mapZoom, setCovered, useMapView } from './mapview.ts';
@@ -12,6 +12,8 @@ import { goHome, sideOpen } from './nav.ts';
 import { Needs, useNeeds } from './Needs.tsx';
 import { byId, overlayPanels } from './registry.ts';
 import { TopBar } from './TopBar.tsx';
+import { MinimizedApp } from './AppFrame.tsx';
+import { GRID, Launchpad } from '../panels/apps/Launchpad.tsx';
 import { Toasts } from './Toasts.tsx';
 import { ArtifactTile } from '../artifact/Tile.tsx';
 import { useTile } from '../artifact/store.ts';
@@ -24,6 +26,8 @@ const SLIDE_MS = 200;
 function MapControls({ layer, setLayer }: { layer: Layer | 'all'; setLayer: (l: Layer | 'all') => void }) {
   return (
     <div className="mapctl" role="group" aria-label="Map">
+      <MinimizedApp />
+      <Pop up className="launchpop" label="Launchpad" button={() => <Icon d={GRID} size={16} />}>{(close) => <Launchpad done={close} />}</Pop>
       <LayersMenu layer={layer} setLayer={setLayer} />
       <span className="zooms">
         <button type="button" onClick={() => mapZoom(-1)} aria-label="Zoom out" title="Zoom out (−)"><Icon d="M5 12h14" size={16} /></button>

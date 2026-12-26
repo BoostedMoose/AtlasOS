@@ -18,6 +18,7 @@ import type { ProcRecord, ProcessRunner } from './runner.ts';
 import { MachineSampler } from './stats.ts';
 import { OPEN } from './through.ts';
 import type { GuestApp } from './through.ts';
+import { AppIcons } from './icons.ts';
 
 export const LOCAL_MODEL_ID = 'local-model';
 const SOURCE = 'apps';
@@ -115,12 +116,14 @@ export class AppSupervisor {
   private closing = false;
   private refreshing?: Promise<void>;
   private recordsFile: string;
+  readonly icons: AppIcons;
   private logDir: string;
 
   constructor(ctx: ModuleContext) {
     this.ctx = ctx;
     this.recordsFile = join(ctx.dataDir(), 'processes.json');
     this.logDir = join(ctx.dataDir(), 'logs');
+    this.icons = new AppIcons(join(ctx.dataDir(), 'icons'));
     mkdirSync(this.logDir, { recursive: true });
     this.loadRecords();
     this.loadDefs();
@@ -311,7 +314,7 @@ export class AppSupervisor {
       attrs: {
         url: d.url ?? null, startable: !!d.start && !d.remote, gpu: d.gpu, health: l.health, pid: this.appPid(rec),
         startedAt: rec?.startedAt ?? null, keepRunning: d.keepRunning, machine: d.machine, managed: !!rec,
-        local: !d.remote, holdsGpu: holds, ...(d.builtin ? { builtin: d.builtin } : {}),
+        local: !d.remote, holdsGpu: holds, inside: this.isGuest(d), icon: this.icons.version(d.id), ...(d.builtin ? { builtin: d.builtin } : {}),
       },
     };
   }
@@ -339,6 +342,7 @@ export class AppSupervisor {
     const answers = !!d.url && !!l.probe?.answered;
     if (health === 'up') l.everUp = true;
     if (answers) l.seen = true;
+    if (health === 'up' && !d.builtin) void this.icons.look(d.id, d.url!).then((fresh) => { if (fresh && this.defs.get(d.id) === d) this.show(d); }).catch((e) => this.ctx.log.warn(`the symbol of ${d.name} could not be kept:`, (e as Error).message));
     let state: AppState;
     if (l.phase === 'stopping') state = 'stopping';
     else if (l.phase === 'starting') state = 'starting';
@@ -695,21 +699,25 @@ export class AppSupervisor {
     });
   }
 
-  open(ref: string) {
+  /** `tell`: the open browsers are asked to show it. Not when the owner opens it: the browser that asks does so itself. */
+  open(ref: string, tell = true) {
     const d = this.resolve(ref);
     if (!d.url) throw new ActionError(`${d.name} has no address. Add its URL in Settings → Apps.`);
     // from another device an app that listens on this machine only is reached through AtlasOS
-    const through = this.guests().some((g) => g.id === d.id) ? { path: OPEN + d.id, ...this.ctx.http.ports() } : undefined;
-    this.store.ui({ c: 'open', url: d.url, ...(through && { through }) });
+    const through = this.isGuest(d) ? { path: OPEN + d.id, ...this.ctx.http.ports() } : undefined;
+    if (tell) this.store.ui({ c: 'open', url: d.url, ...(through && { through }) });
     return { url: d.url, local: !d.remote && isLoopbackUrl(d.url), ...(through && { through }) };
   }
 
   /** The apps other devices reach through AtlasOS: those with an address on this machine only. */
   guests(): GuestApp[] {
-    const { port, httpsPort } = this.ctx.http.ports();
-    return [...this.defs.values()]
-      .filter((d) => d.url && !d.remote && isLoopbackUrl(d.url) && ![port, httpsPort].includes(portOf(d.url) ?? 0))
+    return [...this.defs.values()].filter((d) => this.isGuest(d))
       .map((d) => ({ id: d.id, name: d.name, url: d.url!, running: this.liveOf(d).state === 'running' }));
+  }
+
+  private isGuest(d: AppDef): boolean {
+    const { port, httpsPort } = this.ctx.http.ports();
+    return !!d.url && !d.remote && isLoopbackUrl(d.url) && ![port, httpsPort].includes(portOf(d.url) ?? 0);
   }
 
   logs(ref: string, lines = 200) {

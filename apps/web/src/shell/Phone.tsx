@@ -31,6 +31,8 @@ import type { SheetView, Snap } from './Sheet.tsx';
 import { Toasts } from './Toasts.tsx';
 import { TABS } from './tabs.ts';
 import { mainLimit, useVitals } from './TopBar.tsx';
+import { MinimizedApp } from './AppFrame.tsx';
+import { GRID } from '../panels/apps/Launchpad.tsx';
 
 const TAB_ICONS = {
   map: 'M9 4L3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20',
@@ -165,6 +167,10 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
         <LimitRing pct={used} online={online} />{!away && used != null && <span className="pused"><small>Claude</small>{Math.round(used)}%</span>}
       </button>
       <button type="button" className={cx('player', layer !== 'all' && 'on')} onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="What the map shows"><Icon d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5" size={20} /></button>
+      {!tile && <div className="plaunch">
+        <button type="button" className="player" onClick={() => openPanel('apps')} aria-label="Launchpad"><Icon d={GRID} size={20} /></button>
+        <MinimizedApp />
+      </div>}
       {menu && <LayerMenu layer={layer} setLayer={setLayer} close={() => setMenu(false)} />}
     </header>
   );
@@ -242,7 +248,7 @@ export function Phone() {
   const isThing = !!key?.startsWith('thing:');
   // where it stops, for as long as the same thing lies in it
   const [stop, setStop] = useState<{ key: string | null; snap: Snap }>({ key: null, snap: 'closed' });
-  const first: Snap = isThing ? 'peek' : key === 'core' || key === 'more' ? 'half' : 'full';
+  const first: Snap = isThing ? 'peek' : key === 'core' || key === 'more' || key === 'apps' ? 'half' : 'full';
   const place = isThing ? 'thing' : key; // the card goes along from folder to folder at the height it has
   useEffect(() => { if (!place) setStop({ key: null, snap: 'closed' }); }, [place]);
   const rests: Snap = !key ? 'closed' : stop.key === place ? stop.snap : first;

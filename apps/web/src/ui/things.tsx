@@ -14,6 +14,15 @@ export function where(app: Thing, things: Record<string, Thing>) {
   return host || machine?.name || '';
 }
 
+/** The symbol of an app (server: modules/apps/icons.ts), or the first letters of its name. */
+export function AppSymbol({ app }: { app: Thing }) {
+  const version = attr(app, 'icon');
+  const [broken, setBroken] = useState<string>();
+  if (version && version !== broken) return <img className="appsym" src={`/api/apps/icon?app=${encodeURIComponent(app.id)}&v=${version}`} alt="" draggable={false} onError={() => setBroken(version)} />;
+  const words = app.name.split(/[\s_-]+/).filter(Boolean);
+  return <span className="appsym" aria-hidden="true">{(words[1] ? words[0][0] + words[1][0] : app.name.slice(0, 2)).toUpperCase()}</span>;
+}
+
 export const stateOf = (a: Thing) => a.state ?? (attr<string>(a, 'health') === 'up' ? 'running' : 'stopped');
 
 /** Start / Open / Stop for one app, as the state allows. */
@@ -50,8 +59,8 @@ export function ThingLog({ thing, limit = 30 }: { thing: string; limit?: number 
     let off = false;
     api<AtlasEvent[]>(`/api/events?thing=${encodeURIComponent(thing)}&limit=${limit}${detail ? '&all=1' : ''}`).then((e) => { if (!off) setPast(e); }).catch((e) => { if (!off) { setPast([]); setError(message(e)); } });
     if (hasLogs && thing.startsWith('app:')) {
-      act<string[] | string>('app.logs', { app: thing }).then((r) => {
-        if (!off) setLines(Array.isArray(r) ? r : String(r ?? '').split('\n'));
+      act<{ lines: string[]; note: string | null }>('app.logs', { app: thing }).then((r) => {
+        if (!off) setLines(r.lines.length || !r.note ? r.lines : [r.note]);
       }).catch((e) => { if (!off) setError(message(e)); });
     }
     return () => { off = true; };
@@ -65,7 +74,7 @@ export function ThingLog({ thing, limit = 30 }: { thing: string; limit?: number 
   return (
     <div>
       {error && <div className="empty bad">{error}</div>}
-      {lines && <pre className="mono" style={{ font: '11px/1.5 var(--font-mono)', color: 'var(--color-text-2)', background: 'var(--color-ground)', border: '1px solid var(--color-line)', borderRadius: 8, padding: '6px 8px', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{lines.slice(-200).join('\n') || 'No output yet.'}</pre>}
+      {lines && <pre ref={(el) => { if (el) el.scrollTop = el.scrollHeight; }} className="mono" style={{ font: '11px/1.5 var(--font-mono)', color: 'var(--color-text-2)', background: 'var(--color-ground)', border: '1px solid var(--color-line)', borderRadius: 8, padding: '6px 8px', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{lines.slice(-200).join('\n') || 'No output yet.'}</pre>}
       {events.map((e) => (
         <div key={e.id} className="evrow"><span className="ts">{hms(e.ts)}</span><span className="tx"><span className="ty">{e.type}</span>{e.text}</span></div>
       ))}

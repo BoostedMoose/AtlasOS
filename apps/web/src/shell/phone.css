@@ -31,6 +31,8 @@
 @media (max-width: 374px) { .pused small { display: none; } }
 .player { flex: none; width: 44px; display: grid; place-items: center; color: var(--tx2); }
 .player.on, .player[aria-expanded=true] { color: var(--tealT); border-color: var(--tealL); }
+/* the launchpad, and the app that was put away */
+.plaunch { position: absolute; top: calc(100% + 8px); right: 0; display: grid; gap: 8px; }
 .pscrim { position: fixed; inset: 0; z-index: 0; }
 .plmenu { position: absolute; z-index: 1; top: 52px; right: 0; width: min(300px, calc(100vw - 16px)); max-height: calc(100dvh - 130px); overflow-y: auto; padding: 12px; display: grid; gap: 8px; background: var(--c1); border: 1px solid var(--l2); border-radius: 18px; box-shadow: 0 16px 44px color-mix(in srgb, var(--color-ground) 70%, transparent); animation: pin .16s ease-out; transform-origin: 90% 0; }
 @keyframes pin { from { opacity: 0; transform: scale(.94); } }

@@ -228,8 +228,18 @@ export function guestProblem(h: { origin?: string; secFetchSite?: string; secFet
   return null;
 }
 
-/** Headers for every response. `host` is the validated host the request came in under (for ws/wss in connect-src). */
-export function securityHeaders(host: HostPart | null): Record<string, string> {
+/**
+ * Where the apps behind AtlasOS are for a page opened at this host: the other port, by the same scheme (kernel/bothways.ts).
+ * undefined without that port: a page over http never frames one over https, whose certificate the browser may refuse.
+ */
+export function guestOrigin(host: HostPart | null, secure: boolean, ports: { port: number; httpsPort: number | null }): string | undefined {
+  if (!host || !ports.httpsPort) return undefined;
+  return `${secure ? 'https' : 'http'}://${urlHost({ host: host.host, port: String(secure ? ports.port : ports.httpsPort) })}`;
+}
+
+/** Headers for every response. `host` is the validated host the request came in under (for ws/wss in connect-src), `apps`
+ *  the origin of the apps, which may be shown in a frame over the map. */
+export function securityHeaders(host: HostPart | null, apps?: string): Record<string, string> {
   const sockets = host ? ` ws://${urlHost(host)} wss://${urlHost(host)}` : '';
   const csp = [
     "default-src 'self'",
@@ -239,6 +249,7 @@ export function securityHeaders(host: HostPart | null): Record<string, string> {
     "media-src 'self' data: blob:",
     "font-src 'self' data:",
     `connect-src 'self'${sockets}`,
+    `frame-src 'self'${apps ? ` ${apps}` : ''}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",
