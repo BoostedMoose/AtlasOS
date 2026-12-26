@@ -110,6 +110,17 @@ export const atWork = (steps: Item[]): Item | undefined => {
   return steps.find((i) => i.turn === turn && i.type === 'tool' && i.tool?.status === 'running');
 };
 
+/** The line below a run at work, for as long as it works: there is no gap in which it says nothing. After a text the agent
+ *  is already writing its next call, which can take a while and arrives only when it is whole. `reasons`: the model thinks
+ *  before it goes on. */
+export function pulse(steps: Item[], reasons: boolean): { key: string; since?: number; thinking: boolean } | undefined {
+  const doing = atWork(steps), last = steps.at(-1);
+  if (doing) return { key: doing.id, since: doing.ts, thinking: false };
+  if (!last) return undefined;
+  // a step that ended says when it began, not when it ended: counted from when the line comes up
+  return { key: `${last.id}${last.tool?.status ?? ''}`, since: last.type === 'tool' ? undefined : last.ts, thinking: last.type === 'thinking' || (reasons && last.type !== 'assistant') };
+}
+
 /** For the overview: who works first, then the newest. */
 export const inOrder = (subs: Iterable<Sub>): Sub[] =>
   [...subs].sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || b.start.ts - a.start.ts);

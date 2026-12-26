@@ -20,7 +20,7 @@ import { showRunChanges } from '../git/store.ts';
 import { readFileOf, showFile, ToolFileCard } from './toolfile.tsx';
 import { ContextRow, PauseBar, PauseButton, PlanChip, SlashButton } from './runtools.tsx';
 import { Where } from './where.tsx';
-import { atWork, inOrder, splitRun, SUB_STATES } from './subagents.ts';
+import { inOrder, pulse, splitRun, SUB_STATES } from './subagents.ts';
 import type { Sub } from './subagents.ts';
 
 const WINDOW = 150;
@@ -119,7 +119,7 @@ function SubView({ s, subs, show }: { s: Sub; subs: Subs; show: Show }) {
   const [shown, setShown] = useState(WINDOW);
   const from = Math.max(0, s.steps.length - shown);
   const last = s.steps.at(-1);
-  const doing = running ? atWork(s.steps) : undefined;
+  const beat = running ? pulse(s.steps, false) : undefined;
   const parent = s.parent ? subs.get(s.parent) : undefined;
   return (
     <>
@@ -136,7 +136,7 @@ function SubView({ s, subs, show }: { s: Sub; subs: Subs; show: Show }) {
       {from > 0 && <button className="more" onClick={() => setShown(shown + WINDOW)}>Show {Math.min(WINDOW, from)} earlier steps ({from} hidden)</button>}
       {s.steps.slice(from).map((it, i) => <Step key={it.id} item={it} n={from + i + 1} subs={subs.has(it.id) ? subs : undefined} live={running && it === last} inner />)}
       {s.answer && <Answer s={s} n={s.steps.length + 1} />}
-      {running && !!last && <Typing key={doing?.id ?? `${last.id}${last.tool?.status ?? ''}`} label="The subagent is working" since={doing?.ts ?? (last.type === 'tool' ? undefined : last.ts)} />}
+      {beat && <Typing key={beat.key} label="The subagent is working" since={beat.since} thinking={beat.thinking} />}
     </>
   );
 }
@@ -424,9 +424,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
   const elapsed = (live || s.state === 'idle' ? now : s.updatedAt) - s.startedAt;
   const reasons = s.provider !== 'local' || !!s.think;
   const last = list.at(-1);
-  // a command may run for minutes, and between two steps nothing arrives either: say so, and for how long
-  const doing = live && s.state !== 'waiting' ? atWork(list) : undefined;
-  const quiet = live && s.state !== 'waiting' && !!last && (!!doing || last.type === 'user' || last.type === 'system' || last.type === 'tool');
+  const beat = live && s.state !== 'waiting' ? pulse(list, reasons) : undefined;
   const noReasoning = !live && reasons && list.some((i) => i.type === 'assistant') && !list.some((i) => i.type === 'thinking');
   const state = s.state === 'waiting' ? ['WAITING ON YOU', 'warn'] : live ? [s.state.toUpperCase(), 'teal'] : [s.state.toUpperCase(), s.state === 'failed' ? 'bad' : undefined];
 
@@ -492,7 +490,7 @@ export function RunView({ session, bare = false, at = null }: { session: string;
             <span className="rt" />
           </div>
         ); })}
-        {quiet && <Typing key={doing?.id ?? `${last.id}${last.tool?.status ?? ''}`} label="The agent is working" since={doing?.ts ?? (last.type === 'tool' ? undefined : last.ts)} thinking={!doing && reasons} />}
+        {beat && <Typing key={beat.key} label="The agent is working" since={beat.since} thinking={beat.thinking} />}
         {noReasoning && <div className="noreason">The model gave no reasoning in this run.</div>}
         </>}
         <div ref={end} />

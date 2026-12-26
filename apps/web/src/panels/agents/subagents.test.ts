@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Item, ItemType } from '@atlas/protocol';
-import { atWork, inOrder, splitRun, SUB_STATES } from './subagents.ts';
+import { atWork, inOrder, pulse, splitRun, SUB_STATES } from './subagents.ts';
 
 let n = 0;
 const item = (id: string, type: ItemType, more: Partial<Item> = {}): Item => ({ id, session: 's', turn: 1, ts: ++n * 1000, type, ...more });
@@ -72,4 +72,15 @@ test('what is at work is the oldest step of this turn that still runs, also behi
   assert.equal(atWork([bash('a', 'ok'), item('t', 'thinking', { turn: 2 })]), undefined);
   assert.equal(atWork([bash('a', 'ok'), bash('b', 'running'), bash('c', 'running'), bash('d', 'ok')])?.id, 'b');
   assert.equal(atWork([bash('old', 'running', 1), item('u', 'user', { turn: 2 })]), undefined, 'cut off in an earlier turn');
+});
+
+test('a run at work always says so, also between a text and the next call', () => {
+  const step = (id: string, type: Item['type'], tool?: 'ok' | 'running') => item(id, type, { ts: 5, ...(tool ? { tool: { name: 'Bash', status: tool } } : {}) });
+  assert.equal(pulse([], true), undefined);
+  assert.deepEqual(pulse([step('u', 'user')], true), { key: 'u', since: 5, thinking: true });
+  assert.deepEqual(pulse([step('u', 'user')], false), { key: 'u', since: 5, thinking: false });
+  assert.deepEqual(pulse([step('t', 'thinking')], true), { key: 't', since: 5, thinking: true });
+  assert.deepEqual(pulse([step('a', 'assistant')], true), { key: 'a', since: 5, thinking: false });
+  assert.deepEqual(pulse([step('b', 'tool', 'running')], true), { key: 'b', since: 5, thinking: false });
+  assert.deepEqual(pulse([step('b', 'tool', 'ok')], true), { key: 'bok', since: undefined, thinking: true });
 });
