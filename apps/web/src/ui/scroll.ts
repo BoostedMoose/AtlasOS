@@ -1,7 +1,9 @@
 // Keep the newest entry of a growing conversation in view, but only while the reader is at the end of it. Following
 // ends only when the reader moves up (wheel, finger, keys, scrollbar) and starts again once they are back at the end.
+// A tap into the field under a conversation starts it as well: whoever writes sees what they answer, above the keyboard.
 // While following, whatever changes a height pins the end again: new entries, late images, the text field, the keyboard.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { onKeyboard } from './keyboard.ts';
 
 /** The element that scrolls `el`. */
 export function scrollParent(el: HTMLElement | null): HTMLElement | null {
@@ -24,6 +26,13 @@ function innerScrolls(t: EventTarget | null, box: HTMLElement) {
     if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight + 1) return true;
   }
   return false;
+}
+
+/** The field that writes into the conversation in `box`: the one below it, not one that edits an older message. A named
+ *  conversation has its field elsewhere (Composer: data-talk). */
+function writesInto(el: Element | null, box: HTMLElement | null, name?: string) {
+  if (!el || !box) return false;
+  return name ? el.closest<HTMLElement>('[data-talk]')?.dataset.talk === name : box.contains(el) && !!el.closest('.runbar');
 }
 
 /** Jumps of named conversations, for a text field that lives elsewhere on the screen (Atlas's). */
@@ -127,6 +136,15 @@ export function useStickToEnd(growth: unknown, startAtEnd = true, name?: string)
     if (box) { box.scrollTop = box.scrollHeight; delete box.dataset.unseen; }
     setAway(false);
   }, [node]);
+  // the keyboard takes half of the conversation: its end comes up with it, also when the reader had left it before
+  useEffect(() => {
+    let writing = false;
+    return onKeyboard((up) => {
+      const was = writing;
+      writing = up && writesInto(document.activeElement, scrollParent(node), name);
+      if (writing && !was) jump();
+    });
+  }, [node, name, jump]);
   /** Back to a place the reader had left; it stays there until they are at the end again. */
   const to = useCallback((top: number) => {
     stick.current = false;

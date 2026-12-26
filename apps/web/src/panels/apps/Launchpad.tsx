@@ -1,4 +1,4 @@
-// The launchpad: every app as a symbol. A tap starts and opens it, a long press or a right click has the rest (MapMenu).
+// The launchpad: every app as a symbol, those of a project with a ring around it. A tap starts and opens it, a long press or a right click has the rest (MapMenu).
 import { useMemo, useRef } from 'react';
 import type { Thing } from '@atlas/protocol';
 import { useMapView } from '../../shell/mapview.ts';
@@ -7,6 +7,7 @@ import { attr, Btn, cx, Empty, openApp, toneOf } from '../../ui/index.tsx';
 import type { Tone } from '../../ui/index.tsx';
 import { AppSymbol, stateOf } from '../../ui/things.tsx';
 import { openSettings } from '../settings/nav.ts';
+import { projectOf } from './project.ts';
 import './launchpad.css';
 
 export const GRID = 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z';
@@ -37,10 +38,11 @@ export const noApps = (
 
 export function Launchpad({ done }: { done: () => void }) {
   const all = useApps();
+  const relations = useAtlas((s) => s.relations);
   // in the order of the alphabet: a symbol keeps its place whatever state its app is in
   const apps = [...all.apps].filter((a) => a.id !== 'app:atlasos').sort((a, b) => a.name.localeCompare(b.name));
   if (!apps.length) return <div className="pb">{noApps}</div>;
-  return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} done={done} />)}</div>;
+  return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} project={projectOf(a, all.things, relations)?.name} done={done} />)}</div>;
 }
 
 /** A tap, and a long press or right click. iOS knows no context menu event: the press is measured here. */
@@ -65,12 +67,12 @@ export function usePress(tap: () => void, hold: (x: number, y: number) => void) 
   };
 }
 
-function Tile({ app, tone, done }: { app: Thing; tone: Tone; done: () => void }) {
+function Tile({ app, tone, project, done }: { app: Thing; tone: Tone; /** the project it belongs to */ project?: string; done: () => void }) {
   const press = usePress(() => { openApp(app); done(); }, (x, y) => useMapView.setState({ menu: { thing: app.id, x, y } }));
   const state = stateOf(app), says = tone === 'bad' ? (state === 'running' ? 'does not answer' : 'crashed') : state;
   return (
-    <button type="button" title={`${app.name}: ${says}`} aria-label={`${app.name}, ${says}`} {...press}>
-      <span className="lpi"><AppSymbol app={app} /><i className={cx('dot', tone !== 'ok' && tone, state === 'starting' && 'busy')} /></span>
+    <button type="button" title={`${app.name}: ${says}${project ? `\nProject ${project}` : ''}`} aria-label={`${app.name}, ${says}${project ? `, project ${project}` : ''}`} {...press}>
+      <span className={cx('lpi', project && 'own')}><AppSymbol app={app} /><i className={cx('dot', tone !== 'ok' && tone, state === 'starting' && 'busy')} /></span>
       <span className="lpn">{app.name}</span>
     </button>
   );

@@ -8,6 +8,7 @@ import { useAtlas } from '../state.ts';
 import { useTight, useUncovered } from '../ui/approval.tsx';
 import { DispatchForm } from '../ui/dispatch.tsx';
 import { Chevron, cx, go, Icon, openPanel } from '../ui/index.tsx';
+import { onKeyboard } from '../ui/keyboard.ts';
 import { ProviderMark } from '../ui/marks.tsx';
 import { jumpToEnd } from '../ui/scroll.ts';
 import { leaveTranscript, useTalk } from '../ui/talk.ts';
@@ -40,28 +41,9 @@ const TAB_ICONS = {
   more: 'M5 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8M12 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8M19 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8',
 };
 
-/** The keyboard is up. iOS lays it over the page, Android makes the page shorter: the field has the focus and the room is gone. */
 function useKeyboard(): boolean {
   const [up, setUp] = useState(false);
-  useEffect(() => {
-    const vv = window.visualViewport;
-    const tallest = new Map<number, number>(); // by width: turning the phone is no keyboard
-    const look = () => {
-      if (vv && vv.scale > 1.01) return;
-      const h = vv?.height ?? innerHeight;
-      tallest.set(innerWidth, Math.max(tallest.get(innerWidth) ?? 0, innerHeight, h));
-      const el = document.activeElement;
-      const field = el instanceof HTMLElement && el.matches('textarea, input:not([type=checkbox], [type=radio], [type=range], [type=button]), [contenteditable=true]');
-      setUp(field && tallest.get(innerWidth)! - h > 120);
-    };
-    const late = () => setTimeout(look, 60);
-    look();
-    vv?.addEventListener('resize', look);
-    addEventListener('resize', look);
-    addEventListener('focusin', look);
-    addEventListener('focusout', late);
-    return () => { vv?.removeEventListener('resize', look); removeEventListener('resize', look); removeEventListener('focusin', look); removeEventListener('focusout', late); };
-  }, []);
+  useEffect(() => onKeyboard(setUp), []);
   return up;
 }
 

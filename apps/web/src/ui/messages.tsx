@@ -189,7 +189,7 @@ export function Composer({ draft, placeholder, label, onSend, onStop, stopLabel 
     }
   };
   return (
-    <form className={cx('composer', className, text.length > 30 && 'long')} autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+    <form data-talk={draft} className={cx('composer', className, text.length > 30 && 'long')} autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <DraftFiles draft={draft} />
       <DictationLine draft={draft} />
       {picker && pictures && <ImageHint {...picker} />}
