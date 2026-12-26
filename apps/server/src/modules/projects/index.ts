@@ -13,6 +13,7 @@ import {
   updateAtlasFile, writeAtomic, writeBriefing,
 } from './atlasdir.ts';
 import type { AtlasLink } from './atlasdir.ts';
+import { createProject } from './create.ts';
 import { Engine } from './engine.ts';
 import type { ProjectState } from './engine.ts';
 import { plain, withTimeout } from './util.ts';
@@ -114,6 +115,8 @@ export default defineModule({
         };
       },
     });
+
+    ctx.action(createProject(ctx, engine));
 
     // ── briefings ──
 

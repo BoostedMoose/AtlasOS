@@ -270,6 +270,7 @@ export const HANDOVER_WARN: Record<string, string> = {
   'mandate.grant': 'Atlas can then give agents standing permissions on its own.',
   'proposal.accept': 'Atlas can then accept module proposals itself, which installs new code in AtlasOS.',
   'file.delete': 'Atlas can then delete files without asking you.',
+  'project.create': 'Atlas can then make new project folders without asking you.',
   'hooks.install': 'Atlas can then install hooks, which run commands on your computer.',
   'git.push': 'Atlas can then send commits to a remote such as GitHub, where others may see them.',
   'git.discard': 'Atlas can then throw away changes that are not committed; most cannot be brought back.',

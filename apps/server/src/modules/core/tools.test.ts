@@ -153,4 +153,6 @@ test('one tool for what is the owner\'s alone, understood however a model writes
   const said = systemPrompt({ language: 'de', knowledge: false, timeZone: 'UTC', once: true });
   assert.match(said, /call owner_request right away/);
   assert.match(said, /cannot approve/);
+  assert.match(said, /project\.create \(through owner_request/);
+  assert.match(systemPrompt({ language: 'de', knowledge: false, timeZone: 'UTC' }), /cannot create a project/);
 });
