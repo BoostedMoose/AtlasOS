@@ -2,11 +2,7 @@
 // with the tool list); the live digest changes every turn and is put in front of the owner's latest message.
 import type { AttentionItem, Json, Session, Thing } from '@atlas/protocol';
 import { isFree, levelOf, rankAttention } from '@atlas/protocol';
-
-const LANGUAGES: Record<string, string> = {
-  de: 'German', en: 'English', fr: 'French', es: 'Spanish', it: 'Italian', nl: 'Dutch', pl: 'Polish', pt: 'Portuguese', sv: 'Swedish', da: 'Danish',
-};
-export const languageName = (code: string) => LANGUAGES[code.slice(0, 2).toLowerCase()] ?? code;
+import { languageName } from '../../kernel/language.ts';
 
 export function systemPrompt(opts: { language: string; knowledge: boolean; web?: boolean; timeZone: string; engine?: 'local' | 'claude'; handed?: { name: string; grant: 'ask' | 'yes' }[]; asked?: string[]; once?: boolean }): string {
   const lang = languageName(opts.language);
@@ -41,6 +37,9 @@ export function systemPrompt(opts: { language: string; knowledge: boolean; web?:
           `- You cannot approve or deny agent requests, answer items in the attention list, grant mandates or change the harness. When asked to, say briefly that this is the owner's decision, and show what is waiting (from the digest or attention_list) so the owner can decide in the attention panel.`,
         ]
       : [`- You cannot approve or deny agent requests, answer items in the attention list, grant or revoke mandates, change settings, the harness or memory, or delete, move or rename files. When asked to, say briefly that this is the owner's decision, and show what is waiting (from the digest or attention_list) so the owner can decide in the attention panel.`]),
+    ...(opts.handed?.some((h) => h.name === 'settings.show') ? [
+      `- The settings of AtlasOS, yours included: ${tool('settings.show')} lists them, and explains the one you name. Use it for every question about a setting, never your memory.${opts.once ? ` To change one for the owner, look it up there first, then call owner_request with action "config.set" and only what changes, for example {"section": "core", "value": {"language": "en"}}; the owner sees the old and the new value and decides. Afterwards say what is different now. The language the owner wants you or the agents to use for good is such a setting too.` : ''}`,
+    ] : []),
     ...(opts.asked?.length ? [
       `- AtlasOS shows the owner every call of these tools and waits for their yes, which can take minutes: ${opts.asked.map(tool).join(', ')}. So do not ask for permission in your reply first: when the owner wants it, call the tool. If they said no or did not answer, say so and leave it; do not reach the same thing another way.`,
       `- Whether an agent asks for each step or works as an Autonomous Loop (without asking for each step) is the owner's choice when it starts. The result says which; never promise or claim one yourself.`,
@@ -70,7 +69,7 @@ export function systemPrompt(opts: { language: string; knowledge: boolean; web?:
         ]
       : []),
     ``,
-    `Style: reply in ${lang} unless the owner's message says otherwise${lang === 'German' ? ' (say du, never Sie)' : ''}, briefly: one to three sentences for most answers. Plain text, no headings or tables. After acting, say what you did and how it went.`,
+    `Style: reply in ${lang}${lang === 'German' ? ' (say du, never Sie)' : ''}, also when the owner's message, a file or an agent's report is in another language; only when the owner asks for another language, use that. Reply briefly: one to three sentences for most answers. Plain text, no headings or tables. After acting, say what you did and how it went.`,
   ].join('\n');
 }
 
@@ -176,20 +175,4 @@ export function digest(d: DigestInput): string {
   if (d.reminders?.length) lines.push(`Next reminders: ${d.reminders.slice(0, 4).map((r) => `${r.when.replace('T', ' ')} "${short(r.text, 50)}"`).join('; ')}`);
   if (d.model && !d.model.ok) lines.push(`Local model: not available (${d.model.reason ?? 'unknown'})`);
   return lines.join('\n');
-}
-
-const DE = new Set(('der die das und ist nicht ich mir mich mein meine du dir dich bitte was wie welche welcher welches mit für auf ein eine einen den dem zu von wieder noch mal hast habe gibt zeig zeige starte stopp stoppe lass erinnere sind auch oder aber kannst wer wann warum heute morgen gerade läuft laufen alle neue neuen danke').split(' '));
-const EN = new Set(('the and is not i me my you your please what how which with for on a an to of again still have has show start stop let remind are also or but can who when why today tomorrow do does it this that running all new thanks there any'.split(' ')));
-
-/** de or en from the words of a message; undefined when it cannot tell. */
-export function guessLanguage(text: string): 'de' | 'en' | undefined {
-  const words = text.toLowerCase().match(/[a-zäöüß]+/g) ?? [];
-  let de = /[äöüß]/i.test(text) ? 2 : 0;
-  let en = 0;
-  for (const w of words) {
-    if (DE.has(w)) de++;
-    if (EN.has(w)) en++;
-  }
-  if (de === en) return undefined;
-  return de > en ? 'de' : 'en';
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownerWish, requestTool, tighten, toolFor, ToolNames, trimResult } from './tools.ts';
 import type { ActionInfo } from '@atlas/protocol';
-import { digest, guessLanguage, systemPrompt } from './prompt.ts';
+import { digest, systemPrompt } from './prompt.ts';
 
 test('action names map to valid tool names and back', () => {
   const names = new ToolNames(['agent.dispatch', 'app.start', 'todo.add', 'knowledge.search', 'modules.list']);
@@ -123,12 +123,12 @@ test('digest: most urgent first with session and age; only what ended counts as 
   assert.doesNotMatch(d.split('Free agents')[0], /s-idle/);
 });
 
-test('language of a message', () => {
-  assert.equal(guessLanguage('Which reminders do I have?'), 'en');
-  assert.equal(guessLanguage('Cancel the water reminder'), 'en');
-  assert.equal(guessLanguage('Welche Agenten laufen gerade?'), 'de');
-  assert.equal(guessLanguage('Hak die Pinbelegung ab'), 'de');
-  assert.equal(guessLanguage('ok'), undefined);
+test('Atlas keeps to the language of the settings, and knows where its settings are', () => {
+  const said = (language: string, more = {}) => systemPrompt({ language, knowledge: false, timeZone: 'UTC', ...more });
+  assert.match(said('de'), /reply in German \(say du, never Sie\), also when the owner's message/);
+  assert.match(said('en'), /reply in English, also when/);
+  assert.doesNotMatch(said('de', { once: true }), /settings_show/);
+  assert.match(said('de', { once: true, handed: [{ name: 'settings.show', grant: 'yes' }] }), /settings_show lists them[\s\S]*action "config\.set"/);
 });
 
 test('questions about the present get the hint to search, questions about this computer do not', async () => {

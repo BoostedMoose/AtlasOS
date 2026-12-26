@@ -9,6 +9,7 @@ import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import { CONFIG_FILE, ROOT } from '../../kernel/config.ts';
+import { languageRules } from '../../kernel/language.ts';
 import { slug } from '../../kernel/store.ts';
 import type { FreeOffer, Policy, StartContext } from '../../kernel/services.ts';
 import { TaskAuthors } from './authors.ts';
@@ -501,6 +502,7 @@ Answer {"entries":[]} when nothing qualifies.`;
       } else {
         ws.push('The owner chose "ask each step" for this run: edits and commands that change things are asked for; read-only commands run without asking. The owner can answer a question for the whole session.');
       }
+      ws.push(languageRules(config.value.core?.language || 'de', config.value.agents?.filesLanguage ?? ''));
       return assemble({
         charter, memory: memory.forAgents((id) => thingOf(id)?.name), projectName: info?.name,
         briefing, instructions, reports, workspace: ws.join('\n'), task,
@@ -721,4 +723,3 @@ export default defineModule({
     h.syncMemory(true);
   },
 });
-

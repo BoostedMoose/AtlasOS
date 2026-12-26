@@ -30,3 +30,10 @@ export const ago = (ms: number | undefined) => {
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
   return `${Math.round(s / 86400)} d ago`;
 };
+
+const LANGUAGES = [
+  { value: 'de', label: 'Deutsch' }, { value: 'en', label: 'English' }, { value: 'fr', label: 'Français' },
+  { value: 'es', label: 'Español' }, { value: 'it', label: 'Italiano' }, { value: 'nl', label: 'Nederlands' },
+];
+/** the languages to choose from, and the one the file names if it is another */
+export const languagesWith = (own: string | undefined) => (own && !LANGUAGES.some((l) => l.value === own) ? [...LANGUAGES, { value: own, label: own }] : LANGUAGES);

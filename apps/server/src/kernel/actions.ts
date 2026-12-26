@@ -40,7 +40,7 @@ const ALWAYS_ASK = (name: string) => name === 'config.set' || name === 'harness.
  *  makes sense from the owner's own screen. The settings can still hand most of them over. */
 const NOT_ONCE = new Set(['attention.resolve', 'mandate.grant', 'harness.set', 'sheet.decide', 'access.changePassword', 'attachment.fromFile', 'push.subscribe', 'push.unsubscribe']);
 /** Settings Atlas cannot change even when the owner would say yes: who reaches AtlasOS and what AtlasOS connects to. */
-const OWNER_SECTIONS = new Set(['gateway', 'connections']);
+export const OWNER_SECTIONS = new Set(['gateway', 'connections']);
 const ASK_TIMEOUT_MS = 5 * 60_000;
 const ONCE_WEB_WHY = 'Atlas has read text from the web in this conversation, which could have asked for this. Make sure it is what you want.';
 /** why Atlas asks although the owner always allows it */

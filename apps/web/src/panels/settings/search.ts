@@ -34,6 +34,7 @@ export const SETTINGS: Setting[] = [
 
   s('Follow new agents', 'agents', 'agents.device', 'live view open automatically chat behaviour agenten'),
   s('Show reasoning unfolded', 'agents', 'agents.device', 'thinking collapsed chat agents denken'),
+  s('Language of agents and of the files they write', 'agents', 'agents.language', 'deutsch english german comments code commit project sprache dateien kommentare projektsprache systemsprache'),
   s('Limits for each run', 'agents', 'agents.limits', 'maximum steps turns minutes time cost dollars tokens budget pause loop stop grenze kosten laufzeit schritte'),
   s('Go on by itself after the subscription limit', 'agents', 'agents.reset', 'continue resume reset usage claude codex waiting automatisch weitermachen abo'),
 

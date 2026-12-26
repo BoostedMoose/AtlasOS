@@ -13,7 +13,8 @@ import type { ChatMessage, ChatResult, ChatTool, LocalModel } from '../../kernel
 import { claudeRefuses } from '../attachments/image.ts';
 import { IMAGE_TOKENS } from '../attachments/render.ts';
 import { createGuests } from './guests.ts';
-import { digest, guessLanguage, languageName, systemPrompt, viewLine, wantsWeb } from './prompt.ts';
+import { languageName } from '../../kernel/language.ts';
+import { digest, systemPrompt, viewLine, wantsWeb } from './prompt.ts';
 import { agentReport, REPORT_HEAD } from './report.ts';
 import type { AgentReport, Outcome } from './report.ts';
 import { estimateTokens, ownerWish, requestTool, toolFor, ToolNames, trimResult } from './tools.ts';
@@ -449,12 +450,6 @@ function createCore(ctx: ModuleContext) {
   /** what lay in front of the owner when they wrote a message, by message id, until it is answered */
   const views = new Map<string, string>();
 
-  /** the language the owner wrote in last, for a message they did not ask for in words */
-  function ownerLanguage() {
-    const r = db.get<{ json: string }>("SELECT json FROM core_messages WHERE json_extract(json, '$.role') = 'owner' ORDER BY ts DESC, rowid DESC LIMIT 1");
-    return r ? guessLanguage((JSON.parse(r.json) as CoreMessage).text) : undefined;
-  }
-
   async function run(job: Job, gen: number) {
     const report = 'report' in job ? job.report : undefined;
     const owner = 'owner' in job ? job.owner : undefined;
@@ -504,14 +499,13 @@ function createCore(ctx: ModuleContext) {
       const userSeq = addTurn({ role: 'user', content: report ? report.prompt : files ? said : text, ...pictures });
       const view = owner && views.get(owner.id);
       const live = report ? '' : [buildDigest(), news()].filter(Boolean).join('\n\n');
-      const lang = report ? ownerLanguage() : guessLanguage(text);
+      const lang = languageName(ctx.config.value.core.language || 'de');
       // said again right at the question: far above, in the system prompt, a local model overlooks it
       const hint = ts.names.tool('web.search') && wantsWeb(text) ? '\n(If this is about the world outside this computer, call web_search before you answer. Do not answer from memory.)' : '';
-      const replyIn = lang ? ` — reply in ${languageName(lang)}` : '';
       const done = new Map<string, string>();
       let retried = false;
 
-      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: report ? `${report.prompt}${lang ? ` Reply in ${languageName(lang)}.` : ''}` : `[Live state]\n${live}\n\n[Owner${replyIn}]\n${files ? said : text}${view ? `\n(${view})` : ''}${hint}`, ...pictures } });
+      const messages = () => conversation(onClaude ? ts.systemClaude : ts.system, sees, { seq: userSeq, msg: { role: 'user', content: report ? `${report.prompt} Reply in ${lang}.` : `[Live state]\n${live}\n\n[Owner]\n${files ? said : text}${view ? `\n(${view})` : ''}${hint}\n(Language of your reply: if the message above names one to reply in, that one; otherwise ${lang}, also when the message itself is in another language.)`, ...pictures } });
 
       for (let step = 0; ; step++) {
         if (abort.signal.aborted) break;

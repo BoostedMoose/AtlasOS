@@ -12,6 +12,7 @@ import { Http } from './kernel/http.ts';
 import { ModuleHost } from './kernel/module.ts';
 import { atWork, endedBy, endedText } from './kernel/atwork.ts';
 import { changes, sectionsWith, withChanges } from './kernel/changes.ts';
+import { explain, type Setting } from './kernel/explain.ts';
 import type { Json, Session, Thing } from '@atlas/protocol';
 
 /** Exit code for a new start; the keeper (keeper.ts) answers it at once. */
@@ -53,10 +54,12 @@ actions.saveAlways = (name) => {
   config.set('core', { ...core, allow: { ...core.allow, [name]: 'yes' } } as Json);
 };
 
+const settingsSchema = () => JSON.parse(readFileSync(join(ROOT, 'harness', 'config.schema.json'), 'utf8')) as Setting;
+
 /** what a call of config.set would write: the whole section from the owner, only the changes from Atlas */
 function newSection({ section, value }: Params, caller: Caller): Json {
   if (caller.via !== 'core') return value;
-  const schema = JSON.parse(readFileSync(join(ROOT, 'harness', 'config.schema.json'), 'utf8')) as Parameters<typeof withChanges>[0];
+  const schema = settingsSchema() as Parameters<typeof withChanges>[0];
   const name = String(section);
   if (!schema?.properties?.[name]) throw new ActionError(`There is no section "${name}". Sections: ${Object.keys(schema?.properties ?? {}).filter((k) => !k.startsWith('$')).join(', ')}.`);
   try {
@@ -73,7 +76,18 @@ actions.register('kernel', {
   name: 'config.get',
   description: 'Read the settings: the effective values, what the file says, what was detected on this machine, and problems found in it.',
   audience: 'owner',
+  // Atlas has settings.show instead, which leaves out what is nobody's business
+  handover: false,
   handler: () => ({ value: config.value, file: config.file, problems: config.problems, detected: detect(), path: CONFIG_FILE } as unknown as Json),
+});
+actions.register('kernel', {
+  name: 'settings.show',
+  description: 'Show and explain the settings of AtlasOS: without a name all of them with their values, with one what it does, what it can be and where the owner finds it.',
+  params: { type: 'object', properties: { name: { type: 'string', description: 'a section (core), a setting (core.language) or English words to look for (quiet hours)' } } },
+  // Atlas looks them up without asking; services with a key do not get to see them
+  audience: 'owner',
+  grant: () => 'yes',
+  handler: ({ name }) => [explain(settingsSchema(), config.value, config.file, typeof name === 'string' ? name : ''), ...config.problems.map((p) => `Problem: ${p}`)].join('\n'),
 });
 actions.register('kernel', {
   name: 'config.set',

@@ -8,7 +8,7 @@ import type { ModuleContext } from '../../kernel/module.ts';
 import { serviceRule } from '../../kernel/servicerights.ts';
 import type { ChatMessage, ChatResult, CoreService, CoreServiceRequest, LocalModel } from '../../kernel/services.ts';
 import { Handed } from './handed.ts';
-import { languageName } from './prompt.ts';
+import { languageName } from '../../kernel/language.ts';
 import { estimateTokens, toolFor, ToolNames, trimResult } from './tools.ts';
 
 const MAX_STEPS = 6;

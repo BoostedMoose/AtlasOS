@@ -130,7 +130,9 @@ export interface Config {
   };
   /** fallbackModel: the Claude model (alias or id) Atlas and opted-in utility jobs use on Claude */
   core: {
-    provider: 'local' | 'claude'; fallback: 'claude' | 'none'; language: string; fallbackModel: string;
+    provider: 'local' | 'claude'; fallback: 'claude' | 'none';
+    /** what Atlas and the agents write to the owner in, e.g. de */
+    language: string; fallbackModel: string;
     /** let the model reason before it answers, and show the reasoning in the conversation (slower) */
     think: boolean;
     /** what Atlas may do, by action name: 'ask' = each call waits for the owner's yes, 'yes' = Atlas just does it, 'no' = not at all.
@@ -171,6 +173,8 @@ export interface Config {
     continueAfterReset: boolean;
     /** projects (thing ids) whose Claude Code runs start with hooks and with the MCP servers of the project's .mcp.json; all others start without */
     withHooks: string[];
+    /** language agents write files, comments and commit messages in, e.g. en; empty: the one the project already uses */
+    filesLanguage: string;
   };
   /** the owner's terminal in the web app; anything but true switches it off */
   terminal: { enabled: boolean };
@@ -247,7 +251,7 @@ export function detect(): Config {
     map: {},
     storage: { observedDays: 30, ownDays: 90 },
     // far above a normal task: they end a loop or a run nobody looks at, not long work
-    agents: { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withHooks: [] },
+    agents: { limits: { steps: 1000, minutes: 240, costUsd: 0, tokens: 0 }, continueAfterReset: false, withHooks: [], filesLanguage: '' },
     terminal: { enabled: true },
     limits: { memoryChars: 6000, briefingSectionChars: 8000, startContextChars: 24000 },
   };
@@ -358,6 +362,8 @@ export function checkAgents(a: unknown, defaults: Config['agents']): { value: Co
   else if (given.continueAfterReset !== undefined) wrong.push(`continueAfterReset must be true or false, not ${JSON.stringify(given.continueAfterReset)}`);
   if (Array.isArray(given.withHooks)) value.withHooks = given.withHooks.filter((x): x is string => typeof x === 'string');
   else if (given.withHooks !== undefined) wrong.push('withHooks must be a list of projects');
+  if (typeof given.filesLanguage === 'string') value.filesLanguage = given.filesLanguage.trim();
+  else if (given.filesLanguage !== undefined) wrong.push(`filesLanguage must be a language such as en, not ${JSON.stringify(given.filesLanguage)}`);
   return { value, issues: wrong.length ? [{ key: 'settings:agents', title: 'Agent settings are not valid', text: `Agents: ${wrong.join('; ')}. The default is used instead.`, level: 2 }] : [] };
 }
 
