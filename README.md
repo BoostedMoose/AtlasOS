@@ -43,7 +43,7 @@ AtlasOS puts this in one place, under rules that you set.
 
 **What it is not:** a team tool with several users, a hosted service, or a sandbox that locks a hostile program in. See [Known limits](#known-limits).
 
-The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md).
+The rules for code are in [docs/BUILD.md](docs/BUILD.md); how to add a module or panel is in [docs/MODULES.md](docs/MODULES.md); how a project of yours becomes an app is in [docs/APPS.md](docs/APPS.md).
 
 ## Start
 
