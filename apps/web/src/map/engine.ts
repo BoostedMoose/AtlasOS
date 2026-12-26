@@ -197,6 +197,8 @@ export class Engine implements MapView {
     this.ensure(); this.agents.voice(v); this.kick();
   }
   focus(thing: string | null) {
+    // the camera goes along with it already: only its details open
+    if (thing && thing === this.follows) { this.wanted = null; this.mark(thing); return; }
     this.unfollow();
     this.selected = thing;
     this.wanted = null;
@@ -447,12 +449,14 @@ export class Engine implements MapView {
     this.kick();
   }
   /** the goal moved (data, panels, size of the window): go along */
-  private reaim() {
+  private reaim(calm = false) {
     const aim = this.aim;
     if (!aim) return;
     const n = 'key' in aim ? this.world!.byKey.get(aim.key) : null;
     if ('key' in aim && !n) { this.aim = null; return; }
     const to = n ? this.groupOf(n, 'key' in aim ? this.nodesOf(aim.with ?? []) : []).cam : this.homeCam, now = this.flight?.to ?? this.cam;
+    // the details of the agent it follows open or close: what is in view all the same stays as it is
+    if (calm && n && this.follows && !this.flight && shows(this.cam, n.rect, this.stage.area, { w: this.w, h: this.h })) return;
     if (apart(to, now) > 1.5) this.flyCam(to);
   }
 
@@ -782,6 +786,8 @@ export class Engine implements MapView {
 
   private pick(hit: { id: string | null; n: Node | null }) {
     const n = hit.n;
+    // the agent it follows: its details open, the camera stays with it
+    if (hit.id && hit.id === this.follows) { this.mark(hit.id); this.emit('select', hit.id); return; }
     this.unfollow();
     if (n?.kind === 'more') {
       const up = n.parent;
@@ -1031,10 +1037,11 @@ export class Engine implements MapView {
     this.w = w; this.h = h; this.dpr = dpr;
     this.phone = this.stage.phone = phone;
     a.l = l; a.t = t; a.r = r; a.b = b;
-    const tall = r - l < (b - t) * 0.95;
+    // on a phone the sheet comes and goes all the time: the layout goes by the screen and does not change with it
+    const tall = phone ? w < h * 0.95 : r - l < (b - t) * 0.95;
     if (tall !== this.tall || first) { this.tall = tall; if (this.world || this.things.length) this.dirty = true; }
     if (first || !same) this.cx = -1;
-    if (this.world && !this.dirty) { this.aimHome(); if (first) this.snapTo(this.homeCam); else this.reaim(); }
+    if (this.world && !this.dirty) { this.aimHome(); if (first) this.snapTo(this.homeCam); else this.reaim(same); }
     return true;
   }
 
