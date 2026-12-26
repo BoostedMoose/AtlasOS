@@ -26,7 +26,7 @@ export function AppFrame({ phone }: { phone: boolean }) {
   return app ? <Frame key={app} id={app} phone={phone} /> : null;
 }
 
-/** On the map: the app that was put away, one tap brings it back. */
+/** On the map of a wide window: the app that was put away, one click brings it back. The phone has it in its top row. */
 export function MinimizedApp() {
   const { app: id, shown } = useAppFrame();
   const app = useAtlas((s) => (id ? s.things[id] : undefined));

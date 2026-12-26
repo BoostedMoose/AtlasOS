@@ -102,7 +102,7 @@ function stage(things: Thing[]): { s: Stage; go: (dt?: number) => { busy: number
   const anchors = new Map([['agent:one', { x: 80, y: 280, r: 14 }], ['agent:two', { x: 760, y: 300, r: 14 }], ['core:atlas', { x: 500, y: 40, r: 16 }]]);
   const s: Stage = {
     ctx, view, world, t: 0, dt: 0, frame: 1, phone: false, reduced: false, area: { l: 0, t: 0, r: 1000, b: 600 }, selected: null, hover: null,
-    layers: { projects: true, agents: true, apps: true, memory: true, links: true, files: true },
+    layers: { projects: true, agents: true, links: true, files: true },
     at: () => null, box: nodeOf, anchor: (id) => anchors.get(id) ?? null, claim: () => true, busy: () => count.busy++, ambient: () => count.ambient++, later: () => {},
   };
   return { s, anchors, go: (dt = 1 / 60) => { s.dt = dt; s.t += dt; s.frame++; for (const n of world.byKey.values()) n.frame = s.frame; count.busy = count.ambient = count.strokes = 0; layer.draw(s); return { ...count }; } };
@@ -150,7 +150,7 @@ test('overview: agents are linked, data relations rest until somebody looks', ()
 
 test('only the links asked for: all of them are seen, whatever they join', () => {
   const w = setup([rel('sent', 'core:atlas', 'agent:one', 'dispatched'), rel('uses', 'project:a', 'project:b', 'uses'), rel('mem', 'project:b', 'project:c', 'memory')]);
-  Object.assign(w.s.layers, { projects: false, agents: false, apps: false, memory: false, files: false });
+  Object.assign(w.s.layers, { projects: false, agents: false, files: false });
   run(w);
   assert.deepEqual(lines().map((l) => l.r.id).sort(), ['mem', 'sent', 'uses']);
 });
@@ -244,8 +244,8 @@ test('200 relations: under a millisecond per frame', () => {
 
 // ── the rules: which, when, how, why (links-rules.ts) ──
 const CASE: Case = {
-  look: 'data', open: false, app: false, passing: false, hover: 0, chosen: 0, wide: false, looking: false, room: 0, weight: 0.6, warm: 0,
-  layers: { links: true, projects: true, agents: true, apps: true }, types: ALL_LINES,
+  look: 'data', open: false, passing: false, hover: 0, chosen: 0, wide: false, looking: false, room: 0, weight: 0.6, warm: 0,
+  layers: { links: true, projects: true, agents: true }, types: ALL_LINES,
 };
 const rule = (c: Partial<Case>) => decide({ ...CASE, ...c });
 const why = (c: Partial<Case>) => rule(c).why;
@@ -275,7 +275,7 @@ test('rules: a relation between projects rests in the overview, and each way of 
   assert.equal(why({ hover: 1, chosen: 0.7, looking: true }), 'hover');
   assert.equal(why({ room: 1 }), 'inside');
   assert.equal(why({ warm: 1 }), 'happened');
-  assert.equal(why({ layers: { links: true, projects: false, agents: true, apps: false } }), 'alone');
+  assert.equal(why({ layers: { links: true, projects: false, agents: true } }), 'alone');
   assert.equal(why({ passing: true }), 'passing');
   // the order of clearness: looked at > happened > alone > inside
   const levels = [rule({ hover: 1 }), rule({ warm: 1 }), rule({ layers: { ...CASE.layers, projects: false } }), rule({ room: 1 })].map((v) => v.level);
@@ -296,16 +296,15 @@ test('rules: an agent line is always there, as awake as its agent', () => {
 });
 
 test('rules: what hides a line, in this order: the layer, the legend, the layers of its ends', () => {
-  const off = { links: false, projects: true, agents: true, apps: true };
+  const off = { links: false, projects: true, agents: true };
   assert.equal(why({ layers: off, hover: 1, types: { ...ALL_LINES, data: false } }), 'off');
   assert.equal(why({ types: { ...ALL_LINES, data: false }, hover: 1, warm: 1 }), 'type', 'switched off in the legend: not even when pointed at');
   assert.equal(why({ types: { ...ALL_LINES, open: false }, open: true, chosen: 1 }), 'type');
   assert.equal(why({ types: { ...ALL_LINES, open: false }, open: false, chosen: 1 }), 'chosen');
   assert.equal(why({ types: { ...ALL_LINES, agent: false }, look: 'agent', passing: true }), 'type', 'a passing flow is a line of its kind too');
   assert.equal(why({ look: 'agent', state: 'running', layers: { ...CASE.layers, agents: false } }), 'agents');
-  assert.equal(why({ app: true, chosen: 1, layers: { ...CASE.layers, apps: false } }), 'apps');
   // the layer Links alone shows them whatever they join
-  assert.equal(why({ look: 'agent', layers: { links: true, projects: false, agents: false, apps: false } }), 'alone');
+  assert.equal(why({ look: 'agent', layers: { links: true, projects: false, agents: false } }), 'alone');
   for (const v of [rule({ layers: off }), rule({ types: { ...ALL_LINES, data: false } }), rule({})]) assert.ok(v.level === 0 && !isShown(v.why));
 });
 
@@ -327,7 +326,7 @@ test('rules: numbers and words', () => {
   // the four looks can be told apart without colour: by width, dashes or the arrow
   const seen = new Set(Object.values(STYLE).map((s) => `${s.width}|${s.dash.join()}|${s.arrow}`));
   assert.equal(seen.size, 4);
-  const all: Why[] = ['hover', 'chosen', 'working', 'waiting', 'happened', 'alone', 'inside', 'trace', 'passing', 'off', 'type', 'agents', 'apps', 'rests', 'crowded', 'away', 'together', 'dismissed', 'self', 'unknown', 'within'];
+  const all: Why[] = ['hover', 'chosen', 'working', 'waiting', 'happened', 'alone', 'inside', 'trace', 'passing', 'off', 'type', 'agents', 'rests', 'crowded', 'away', 'together', 'dismissed', 'self', 'unknown', 'within'];
   // a reason is one line on the card of a line: "Shown because …."
   for (const w of all) assert.ok(because(w).length > 8 && (!isShown(w) || because(w).length <= 45), w);
 });

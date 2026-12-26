@@ -71,7 +71,7 @@ map.on('need', (id, path, what) => {
 const inset = (q.get('insets') ?? '').split(',').map(Number);
 if (inset.length === 4 && inset.every(Number.isFinite)) map.setInsets({ top: inset[0], right: inset[1], bottom: inset[2], left: inset[3] });
 const layers = q.get('layers')?.split(',');
-if (layers) map.setLayers(Object.fromEntries((['projects', 'agents', 'apps', 'memory', 'links', 'files'] as Layer[]).map((l) => [l, layers.includes(l)])));
+if (layers) map.setLayers(Object.fromEntries((['projects', 'agents', 'links', 'files'] as Layer[]).map((l) => [l, layers.includes(l)])));
 map.setData([...things.values()], relations);
 const focus = q.get('focus');
 if (focus) map.focus(focus);

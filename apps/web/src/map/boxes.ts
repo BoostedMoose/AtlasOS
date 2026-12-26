@@ -38,7 +38,7 @@ export interface Look {
   /** the camera is not flying: contents may be asked for */
   calm: boolean;
   /** weight of every layer, 0..1, on its way when it was switched */
-  weight: Record<'projects' | 'apps' | 'memory' | 'files', number>;
+  weight: Record<'projects' | 'files', number>;
   highlight: string | null;
   ghosts: Ghost[];
   /** chips the agents and links put on the map in the last frame: names make room for them */
@@ -88,9 +88,6 @@ const GLYPH: Record<string, Pen[]> = {
   pin: [line(5.6, 1.8, 10.4, 1.8), line(6.4, 1.8, 6.4, 6.6, 4.2, 9.2, 11.8, 9.2, 9.6, 6.6, 9.6, 1.8), line(8, 9.2, 8, 14.2)],
   project: [ring(4.6, 3.6, 1.7), ring(4.6, 12.4, 1.7), ring(11.4, 5.6, 1.7), line(4.6, 5.3, 4.6, 10.7), (c) => { c.moveTo(11.4, 7.3); c.quadraticCurveTo(11.2, 9.6, 4.8, 9.8); }],
   folder: [line(1.8, 12.6, 1.8, 3.4, 6.2, 3.4, 7.8, 5.2, 14.2, 5.2, 14.2, 12.6, 1.8, 12.6)],
-  app: [rect(1.8, 2.6, 12.4, 10.8, 2), line(1.8, 5.8, 14.2, 5.8), ring(4.1, 4.2, 0.35)],
-  model: [rect(4, 4, 8, 8), line(6, 1.6, 6, 4), line(10, 1.6, 10, 4), line(6, 12, 6, 14.4), line(10, 12, 10, 14.4), line(1.6, 6, 4, 6), line(1.6, 10, 4, 10), line(12, 6, 14.4, 6), line(12, 10, 14.4, 10)],
-  book: [line(8, 3.6, 8, 13.4), (c) => { c.moveTo(8, 3.6); c.quadraticCurveTo(5, 1.8, 1.8, 2.8); c.lineTo(1.8, 12.4); c.quadraticCurveTo(5, 11.6, 8, 13.4); c.quadraticCurveTo(11, 11.6, 14.2, 12.4); c.lineTo(14.2, 2.8); c.quadraticCurveTo(11, 1.8, 8, 3.6); }],
   text: [PAGE, line(5.6, 8, 10.4, 8), line(5.6, 10.8, 9, 10.8)],
   code: [line(5.4, 4.4, 1.8, 8, 5.4, 11.6), line(10.6, 4.4, 14.2, 8, 10.6, 11.6), line(9, 3, 7, 13)],
   data: [(c) => { c.moveTo(6, 2.4); c.quadraticCurveTo(4, 2.4, 4, 4.4); c.lineTo(4, 6.4); c.quadraticCurveTo(4, 8, 2.2, 8); c.quadraticCurveTo(4, 8, 4, 9.6); c.lineTo(4, 11.6); c.quadraticCurveTo(4, 13.6, 6, 13.6); c.moveTo(10, 2.4); c.quadraticCurveTo(12, 2.4, 12, 4.4); c.lineTo(12, 6.4); c.quadraticCurveTo(12, 8, 13.8, 8); c.quadraticCurveTo(12, 8, 12, 9.6); c.lineTo(12, 11.6); c.quadraticCurveTo(12, 13.6, 10, 13.6); }],
@@ -114,7 +111,6 @@ function glyphOf(n: Node): string {
     case 'drive': return n.thing?.attrs.network || n.thing?.attrs.type === 'network' ? 'net' : 'drive';
     case 'project': return 'project';
     case 'place': case 'area': return 'folder';
-    case 'app': return n.thing?.kind === 'model' ? 'model' : n.thing?.kind === 'knowledge' || n.thing?.kind === 'memory' ? 'book' : 'app';
     case 'file': {
       const ext = n.name.slice(n.name.lastIndexOf('.'));
       let g = fileGlyphs.get(ext);
@@ -282,8 +278,8 @@ export class Boxes {
   private opening(n: Node, a: Life, px: number) {
     const s = this.s, had = a.want, k = had ? 0.86 : 1, headPx = n.head * px * Math.cos(s.view.cam.tilt);
     let want = false;
-    if (n.kind === 'machine' || n.kind === 'dock') want = true;
-    else if (n.kind === 'app' || n.kind === 'more') want = false;
+    if (n.kind === 'machine') want = true;
+    else if (n.kind === 'more') want = false;
     else if (n.kind === 'file') want = n.pw > (s.phone ? 200 : 300) * k && n.ph > (s.phone ? 120 : 155) * k;
     else if (n.kids.length) {
       const [mw, mh] = n.kind === 'drive' && s.phone ? [46, 24] : n.kind === 'pin' || n.kind === 'drive' || n.kind === 'place' ? [26, 14] : s.phone ? [38, 20] : [32, 16];
@@ -316,7 +312,6 @@ export class Boxes {
   private weight(n: Node): number {
     const w = this.k.weight;
     switch (n.kind) {
-      case 'app': return n.thing?.kind === 'knowledge' || n.thing?.kind === 'memory' ? w.memory : w.apps;
       case 'project': case 'area': return w.projects;
       case 'folder': case 'file': case 'more': return Math.max(w.files, n.parent?.kind === 'project' || n.parent?.kind === 'area' ? w.projects : 0);
       default: return 1;
@@ -326,7 +321,7 @@ export class Boxes {
   /** the slab itself: its shadow, its sides, its surface and its edges. Returns the lightness of the ground it gives its contents. */
   private surface(n: Node, a: Life, q: Quad, alpha: number, under: number, on: number, foot: number): number {
     const s = this.s, ctx = s.ctx, w = this.weight(n);
-    if (n.kind === 'dock' || n.kind === 'more') return under;
+    if (n.kind === 'more') return under;
     // open: a step up from what it lies on, by turns so that deep nesting does not run into the light
     const well = n.kind === 'machine' ? 0.1 : n.kind === 'drive' ? 0.24 : n.kind === 'pin' ? 0.27 : n.kind === 'file' ? 0.22 : under > 0.4 ? under - 0.13 : under + 0.14;
     const heat = n.kind === 'machine' || n.kind === 'drive' || n.kind === 'pin' ? 0 : heatOf(n.last, this.k.now);
@@ -419,7 +414,7 @@ export class Boxes {
 
   private head(n: Node, a: Life, q: Quad, alpha: number, px: number) {
     const s = this.s, ctx = s.ctx;
-    if (n.kind === 'dock' || n.pw < 34 || n.ph < 13) return;
+    if (n.pw < 34 || n.ph < 13) return;
     const { fs, y } = this.headline(n, q, px);
     const high = n.ph, w = 0.3 + 0.7 * this.weight(n), pad = clamp(n.pw * 0.03, 5, 14);
     const f = (y - q.y0) / Math.max(1, q.y1 - q.y0), l = q.x0 + (q.x3 - q.x0) * f, r = q.x1 + (q.x2 - q.x1) * f;
@@ -472,7 +467,6 @@ export class Boxes {
       if (mount && mount !== n.name) { const both = text ? `${mount}  ·  ${text}` : mount; if (end - textW(ctx, both, small) > least) text = both; }
     } else if (n.kind === 'machine') text = t?.state === 'offline' ? 'offline' : t?.summary ?? '';
     else if (n.kind === 'file') text = fmtSize(bytesOf(t!));
-    else if (n.kind === 'app') text = '';
     else if (n.open > 0.5) {
       const count = num(t?.attrs.files);
       text = n.kind === 'pin' ? '' : [str(t?.attrs.branch), count ? `${count} files` : '', n.last ? agoShort(this.k.now - n.last) : ''].filter(Boolean).join('  ·  ');
@@ -502,7 +496,7 @@ export class Boxes {
   private face(n: Node, a: Life, q: Quad, alpha: number, px: number) {
     const s = this.s, ctx = s.ctx, w = this.weight(n), t = n.thing;
     alpha *= 0.25 + 0.75 * w;
-    if (alpha < 0.02 || n.pw < 46 || n.ph < 34 || n.kind === 'more' || n.kind === 'dock' || n.kind === 'machine') return;
+    if (alpha < 0.02 || n.pw < 46 || n.ph < 34 || n.kind === 'more' || n.kind === 'machine') return;
     const { fs, y } = this.headline(n, q, px), pad = clamp(n.pw * 0.03, 5, 14), low = q.y1 - pad;
     const f = (y - q.y0) / Math.max(1, q.y1 - q.y0), x0 = q.x0 + (q.x3 - q.x0) * f + pad, x1 = q.x1 + (q.x2 - q.x1) * f - pad;
     const second = y + fs * 0.7 + 8;
@@ -510,14 +504,12 @@ export class Boxes {
     if (n.kind === 'file') { this.preview(n, a, q, x0, x1, y + fs * 0.75 + 4, low, alpha); return; }
     const small = font(clamp(fs - 2, 10, 12), 400);
     let text = '';
-    if (n.kind === 'app') text = t?.state === 'running' ? 'running' : t?.state ?? '';
-    else if (n.kind === 'drive') { if (x1 - x0 <= 170) { const u = num(t?.attrs.usedGb), g = num(t?.attrs.totalGb); text = u !== undefined && g ? `${fmtDisk(Math.max(0, g - u))} free` : str(t?.attrs.mount) ?? ''; } }
+    if (n.kind === 'drive') { if (x1 - x0 <= 170) { const u = num(t?.attrs.usedGb), g = num(t?.attrs.totalGb); text = u !== undefined && g ? `${fmtDisk(Math.max(0, g - u))} free` : str(t?.attrs.mount) ?? ''; } }
     else { const c = num(t?.attrs.files), k = n.kids.reduce((m, x) => m + (x.kind === 'more' ? x.more : 1), 0), what = n.kind === 'pin' ? 'project' : 'part'; text = [c ? `${c} files` : k ? `${k} ${what}${k > 1 ? 's' : ''}` : '', n.last ? agoShort(this.k.now - n.last) : ''].filter(Boolean).join(' · '); }
     if (text && second + 6 < low) {
       const says = fit(ctx, text, x1 - x0, small);
-      if (says) { ctx.fillStyle = heatOf(n.last, this.k.now) > 0.5 && n.kind !== 'app' && n.kind !== 'drive' ? C.text2 : C.muted; if (ctx.font !== small) ctx.font = small; ctx.fillText(says, x0, second); }
+      if (says) { ctx.fillStyle = heatOf(n.last, this.k.now) > 0.5 && n.kind !== 'drive' ? C.text2 : C.muted; if (ctx.font !== small) ctx.font = small; ctx.fillText(says, x0, second); }
     }
-    if (n.kind === 'app') { if (t?.state === 'running' && x1 - x0 > 40) { ctx.fillStyle = C.ok; ctx.globalAlpha = alpha * 0.8; ctx.beginPath(); ctx.arc(x1 - 2, y, 2.5, 0, 7); ctx.fill(); } return; }
     if (low - second < 18) return;
     if (n.kind === 'drive') {
       const used = num(t?.attrs.usedGb), total = num(t?.attrs.totalGb);
@@ -781,9 +773,8 @@ export class Boxes {
         if (d < near && Math.max(c.pw, c.ph) < 160) { near = d; next = c; }
       }
       if (!next) break;
-      if (Math.min(next.pw, next.ph) < least && next.kind !== 'app') break;
-      if (next.kind !== 'dock') found = next;
-      n = next;
+      if (Math.min(next.pw, next.ph) < least) break;
+      found = n = next;
       if (next.open < 0.5) break;
     }
     return found && this.meant(found, y);

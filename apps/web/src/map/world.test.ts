@@ -66,13 +66,13 @@ for (const [name, things] of [['mock', fixture.things], ['real', realFixture.thi
   }
   test(`${name}: everything has a box or lies in one`, () => {
     const w = buildWorld(things.slice(), opts());
-    const own = new Set(['machine', 'drive', 'pin', 'place', 'project', 'area', 'folder', 'file', 'app', 'model', 'knowledge', 'service']);
+    const own = new Set(['machine', 'drive', 'pin', 'place', 'project', 'area', 'folder', 'file']);
     for (const t of things) {
       if (own.has(t.kind)) assert.ok(w.byId.has(t.id), `${t.id} has a box`);
       else if (t.parent) assert.ok(w.nodeOf(t.id), `${t.id} lies somewhere`);
-      if (own.has(t.kind) && typeof t.attrs.path === 'string' && !['knowledge', 'app', 'model'].includes(t.kind)) assert.equal(w.around(t.attrs.path)[0]?.path, w.byId.get(t.id)!.path, `${t.id} is found by its path`);
+      if (own.has(t.kind) && typeof t.attrs.path === 'string') assert.equal(w.around(t.attrs.path)[0]?.path, w.byId.get(t.id)!.path, `${t.id} is found by its path`);
     }
-    assert.ok(!boxes(w).some((n) => ['agent', 'subagent', 'core'].includes(n.thing?.kind ?? '')), 'who works on the map is no box');
+    assert.ok(!boxes(w).some((n) => ['agent', 'subagent', 'core', 'app', 'model', 'knowledge'].includes(n.thing?.kind ?? '')), 'who works on the map is no box, nor are apps and models');
   });
 }
 
@@ -133,10 +133,21 @@ test('a project in a project, and one no place holds', () => {
   sound(w, 'nested');
 });
 
+test('an app stands for its machine or its project; a drive without a path keeps its card', () => {
+  const w = buildWorld([
+    thing('machine:m', 'machine', 'm', undefined, { local: true }), thing('drive:x', 'drive', 'x', 'machine:m', {}), thing('app:one', 'app', 'one', 'machine:m'),
+    thing('place:a', 'place', 'a', 'machine:m', { path: '/a', kind: 'projects' }), thing('project:b', 'project', 'b', 'place:a', { path: '/a/b' }), thing('app:two', 'app', 'two', 'project:b'),
+  ], opts());
+  assert.equal(w.nodeOf('app:one')?.id, 'machine:m');
+  assert.equal(w.nodeOf('app:two')?.id, 'project:b');
+  assert.equal(w.byId.get('drive:x')?.kind, 'drive');
+  sound(w, 'apps');
+});
+
 test('an estate without machines, drives or pins, and none at all', () => {
   sound(buildWorld([], opts()), 'empty');
   const w = buildWorld([thing('place:a', 'place', 'a', undefined, { path: '/a', kind: 'projects' }), thing('project:b', 'project', 'b', 'place:a', { path: '/a/b' }), thing('app:x', 'app', 'x')], opts());
-  for (const id of ['place:a', 'project:b', 'app:x']) assert.ok(w.byId.has(id), id);
+  for (const id of ['place:a', 'project:b']) assert.ok(w.byId.has(id), id);
   sound(w, 'bare');
 });
 

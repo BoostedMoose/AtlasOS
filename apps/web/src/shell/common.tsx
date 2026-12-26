@@ -110,14 +110,14 @@ export function useVisualViewport(root: React.RefObject<HTMLElement | null>) {
   }, [root]);
 }
 
-export const LAYERS: [Layer | 'all', string, string][] = [['all', 'All', ''], ['projects', 'Projects', '1'], ['agents', 'Agents', '2'], ['apps', 'Apps', '3'], ['links', 'Links', '4']];
-const ALL: Layer[] = ['projects', 'agents', 'apps', 'memory', 'links', 'files'];
+export const LAYERS: [Layer | 'all', string, string][] = [['all', 'All', ''], ['projects', 'Projects', '1'], ['agents', 'Agents', '2'], ['links', 'Links', '3']];
+const ALL: Layer[] = ['projects', 'agents', 'links', 'files'];
 
 export function useLayer() {
   const [layer, setLayer] = useState<Layer | 'all'>('all');
   useEffect(() => {
     // a line needs the agents it leads to
-    setLayers(Object.fromEntries(ALL.map((l) => [l, layer === 'all' || l === layer || (layer === 'projects' && l === 'files') || (layer === 'apps' && l === 'memory') || (layer === 'links' && l === 'agents')])));
+    setLayers(Object.fromEntries(ALL.map((l) => [l, layer === 'all' || l === layer || (layer === 'projects' && l === 'files') || (layer === 'links' && l === 'agents')])));
   }, [layer]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {

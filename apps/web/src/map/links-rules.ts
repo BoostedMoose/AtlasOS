@@ -16,8 +16,7 @@
 // WHEN (decide): the first rule that applies hides a line, the strongest one that applies shows it.
 //   hidden   off       the layer Links is off
 //            type      the owner switched this kind of line off in the legend
-//            agents    it is an agent's line and the agents are hidden (layer Projects or Apps alone)
-//            apps      it leads to an app and the apps are hidden
+//            agents    it is an agent's line and the agents are hidden (layer Projects alone)
 //   shown    hover     the owner points at one of its ends                                 bright
 //            chosen    one of its ends is selected, or lies in what is selected            bright
 //            working   its agent is at work                                                clear
@@ -71,7 +70,7 @@ export const PASSING = 2.6;
 export const most = (looking: boolean, phone: boolean) => (looking ? 30 : 20) >> +phone;
 
 export type Shown = 'hover' | 'chosen' | 'working' | 'waiting' | 'happened' | 'alone' | 'inside' | 'trace' | 'passing';
-export type Hidden = 'off' | 'type' | 'agents' | 'apps' | 'rests' | 'crowded' | 'away' | 'together' | 'dismissed' | 'self' | 'unknown' | 'within';
+export type Hidden = 'off' | 'type' | 'agents' | 'rests' | 'crowded' | 'away' | 'together' | 'dismissed' | 'self' | 'unknown' | 'within';
 export type Why = Shown | Hidden;
 const SHOWN = new Set<Why>(['hover', 'chosen', 'working', 'waiting', 'happened', 'alone', 'inside', 'trace', 'passing']);
 export const isShown = (why: Why): why is Shown => SHOWN.has(why);
@@ -89,8 +88,6 @@ export interface Case {
   look: Look;
   /** only suggested */
   open: boolean;
-  /** one end is an app */
-  app: boolean;
   /** no relation: a flow that passes */
   passing: boolean;
   /** state of the agent the line belongs to: the one that was sent, or the one that works somewhere */
@@ -108,7 +105,7 @@ export interface Case {
   weight: number;
   /** 1 when something just went along it, 0 after WARM seconds */
   warm: number;
-  layers: { links: boolean; projects: boolean; agents: boolean; apps: boolean };
+  layers: { links: boolean; projects: boolean; agents: boolean };
   types: Lines;
 }
 
@@ -137,7 +134,6 @@ export function decide(c: Case): Verdict {
   // the layer Links alone: all of them, whatever they join
   const alone = !c.layers.projects, agent = c.look === 'agent';
   if (!alone && agent && !c.layers.agents) return hide('agents');
-  if (!alone && c.app && !c.layers.apps) return hide('apps');
 
   const warm = c.warm > 0 ? 0.7 * smooth(Math.min(1, c.warm * 2.5)) : 0;
   const hover = c.hover * 0.92, chosen = c.chosen * (c.wide ? 0.45 : 1), eye = Math.max(hover, chosen);
@@ -170,7 +166,6 @@ const BECAUSE: Record<Why, string> = {
   off: 'the layer Links is off',
   type: 'this kind of line is switched off in the legend',
   agents: 'the agents are hidden',
-  apps: 'the apps are hidden',
   rests: 'it rests until you point at or select one of its ends, or something happens along it',
   crowded: 'there are more lines than can be read at once',
   away: 'neither end is in view',

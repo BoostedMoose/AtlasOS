@@ -13,7 +13,7 @@ const ASIDE = 0.35;
 
 /** kinds that rise; the large ones around them are the ground they rise from */
 const RISES = new Set<NodeKind>(['place', 'project', 'area', 'folder', 'file']);
-const FLAT = new Set<NodeKind>(['world', 'dock', 'app', 'more']);
+const FLAT = new Set<NodeKind>(['world', 'more']);
 
 export interface Area { l: number; t: number; r: number; b: number }
 
@@ -27,11 +27,10 @@ export const livelyOf = (last: number, now: number) => (last > 0 ? 1 / (1 + Math
 export function thickness(n: Node, now: number): number {
   let shut: number, plate = 0.02;
   switch (n.kind) {
-    case 'world': case 'dock': case 'more': return 0;
+    case 'world': case 'more': return 0;
     case 'machine': return side(n) * 0.012;
     case 'pin': shut = plate = 0.012; break;
     case 'drive': shut = 0.07; break;
-    case 'app': shut = 0.16; break;
     case 'file': shut = 0.07 + 0.13 * clamp((Math.log10(Math.max(10, (n.thing && bytesOf(n.thing)) || 10)) - 2) / 4, 0, 1); break;
     default: shut = 0.11 + 0.2 * livelyOf(n.last, now);
   }
@@ -57,7 +56,7 @@ export function reach(root: Node, zoom: number, a: Area): { x0: number; y0: numb
   const walk = (n: Node) => {
     for (const c of n.kids) {
       // what lies in a box is smaller than the box
-      if (FLAT.has(c.kind) && c.kind !== 'dock' || fills(c.live, zoom, a) < SEEN) continue;
+      if (FLAT.has(c.kind) || fills(c.live, zoom, a) < SEEN) continue;
       if (RISES.has(c.kind)) {
         const x = c.live.x + c.live.w / 2, y = c.live.y + c.live.h / 2;
         out.x0 = Math.min(out.x0, x); out.x1 = Math.max(out.x1, x); out.y0 = Math.min(out.y0, y); out.y1 = Math.max(out.y1, y);

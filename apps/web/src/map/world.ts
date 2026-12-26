@@ -7,7 +7,7 @@
 //
 // A box counts as listed when its thing says so (attrs.listed) or when files or listed folders hang on it.
 import type { Thing } from '@atlas/protocol';
-import { num, shortName, str } from '../atlas/util.ts';
+import { num, str } from '../atlas/util.ts';
 import { norm } from './paths.ts';
 import type { Node, NodeKind, Rect, World } from './types.ts';
 import { cellRects, cellsFor, shelves, shelvesHeight, type Cells, type Shelf } from './world-grid.ts';
@@ -143,7 +143,7 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
       continue;
     }
     const at = place(t);
-    if (!at) { adrift.push(t); continue; }
+    if (!at) { if (t.kind !== 'drive') adrift.push(t); continue; }
     const s = spotAt(at.p, at.raw);
     s.ids.push(t.id);
     if (!s.own || rank > RANK[s.own.kind]) s.own = t;
@@ -303,11 +303,11 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
 
   // ── what stands on which machine ──
   interface Region { spot: Spot | null; kids: Spot[]; key: string; kind: 'pin' | 'place'; name: string; pin: Thing | null }
-  interface Island { thing: Thing | null; id: string; regions: Region[]; drives: { t: Thing; s: Spot }[]; dock: Thing[] }
-  const islands = new Map<string, Island>(machines.map((t) => [t.id, { thing: t, id: t.id, regions: [], drives: [], dock: [] }]));
+  interface Island { thing: Thing | null; id: string; regions: Region[]; drives: { t: Thing; s: Spot }[] }
+  const islands = new Map<string, Island>(machines.map((t) => [t.id, { thing: t, id: t.id, regions: [], drives: [] }]));
   const island = (id: string): Island => {
     let m = islands.get(id);
-    if (!m) islands.set(id, (m = { thing: null, id, regions: [], drives: [], dock: [] }));
+    if (!m) islands.set(id, (m = { thing: null, id, regions: [], drives: [] }));
     return m;
   };
   const housed = new Set<Spot>();
@@ -326,10 +326,12 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
     const owner = things.get(str(t.attrs.target) ?? '') ?? s.own ?? undefined;
     island(machineOf(owner && owner.kind !== 'folder' ? owner : t)).regions.push({ spot: s, kids: s.kids, key: 'pin:' + s.path, kind: 'pin', name: t.name, pin: t });
   }
+  /** a thing without a path has a box of its own all the same */
+  const alone = (t: Thing): Spot => ({ path: '\u0001' + t.id, name: t.name, tok: t.id, raw: '', up: null, kids: [], own: t, ids: [t.id], listed: true, boxes: [], leads: t.kind === 'project' ? 1 : 0 });
   const mounts = new Set<string>();
   for (const t of drives) {
     const at = place(t);
-    if (!at) { island(machineOf(t)).dock.push(t); continue; }
+    if (!at) { island(machineOf(t)).drives.push({ t, s: alone(t) }); continue; }
     const s = spotAt(at.p, at.raw), m = machineOf(t);
     // the same mount on two machines: each has its card, the first one the contents
     const twice = mounts.has(s.path);
@@ -347,23 +349,14 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
     else { s.tok = s.path; loose.set(m, [...(loose.get(m) ?? []), s]); }
   }
   for (const t of adrift) {
-    const s: Spot = { path: '\u0001' + t.id, name: t.name, tok: t.id, raw: '', up: null, kids: [], own: t, ids: [t.id], listed: true, boxes: [], leads: t.kind === 'project' ? 1 : 0 };
     const m = machineOf(t);
-    loose.set(m, [...(loose.get(m) ?? []), s]);
+    loose.set(m, [...(loose.get(m) ?? []), alone(t)]);
   }
   for (const [m, kids] of loose) island(m).regions.push({ spot: null, kids, key: 'loose:' + m, kind: 'place', name: kids.some(leads) ? 'Other projects' : 'Other folders', pin: null });
 
-  // agents and what they do live on top of the boxes; notes belong to their project
-  for (const t of of) {
-    if (RANK[t.kind] || t.kind === 'machine' || t.kind === 'pin') continue;
-    const up = t.parent ? things.get(t.parent) : undefined;
-    if (up && up.kind !== 'machine' && !['app', 'model', 'knowledge', 'service'].includes(t.kind)) continue;
-    island(machineOf(t)).dock.push(t);
-  }
-  const DOCK = ['app', 'service', 'model', 'knowledge'];
-  const rank = (t: Thing) => (DOCK.indexOf(t.kind) + 9) % 9;
+  // agents and what they do live on top of the boxes. Apps, models and knowledge have no box: the launchpad and the details
+  // of their machine show them, and what leads to them ends at their project or machine (nodeOf)
   for (const m of islands.values()) {
-    m.dock.sort((a, b) => rank(a) - rank(b) || byName(a.name, b.name) || (a.id < b.id ? -1 : 1));
     m.drives.sort((a, b) => Number(a.t.attrs.network === true) - Number(b.t.attrs.network === true) || byName(str(a.t.attrs.mount) ?? '', str(b.t.attrs.mount) ?? ''));
   }
 
@@ -376,10 +369,6 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
     { n: m.regions.length, aspect: tall ? 1 : 1.6, area: 9, weights: m.regions.map(bulk), cols: 1 },
     { n: m.drives.length, aspect: Math.max(tall ? 1.25 : 1.45, (tall ? 4 : 5) / m.drives.length), area: 1, stiff: m.regions.length > 0, cols: Math.min(4, m.drives.length) },
   ];
-  const chips = (n: number, W: number) => {
-    const rows = Math.ceil(n / Math.max(1, Math.round(W / (tall ? 300 : 190)))), high = tall ? 74 : 44;
-    return { h: rows * (high + 8) - 8, shelf: { n, aspect: W / Math.ceil(n / rows) / high, area: 1, cols: Math.ceil(n / rows) } satisfies Shelf };
-  };
   const rootRect: Rect = { x: 0, y: 0, w: tall ? 1000 : 1600, h: 1060 };
   const HEAD = tall ? 62 : 46;
   /** region heights in a column: as much as their projects ask for */
@@ -399,7 +388,6 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
       let h = HEAD + G;
       for (const r of m.regions) h += columnHeight(r, W) + G * 0.7;
       if (m.drives.length) h += shelvesHeight([{ ...parts(m)[1] }], W, G * 0.6) + G * 0.7;
-      if (m.dock.length) h += chips(m.dock.length, W).h + G * 0.7;
       frames.push({ m, rect: { x: 0, y, w: 1000, h } });
       y += h + 34;
     }
@@ -420,18 +408,8 @@ export function buildWorld(list: Thing[], opts: WorldOpts): World {
     const n = make(m.id || 'machine:', m.id || null, m.thing, 'machine', m.thing?.name ?? 'This machine', root, rect);
     n.head = HEAD;
     const x = rect.x + G, W = rect.w - 2 * G, gap = G * 0.6;
-    let y = rect.y + HEAD, bottom = rect.y + rect.h - G;
-    // the strip is the last of all, along the front edge
-    if (m.dock.length) {
-      const c = chips(m.dock.length, W);
-      const d = make(n.key + '/dock', null, null, 'dock', 'Apps and models', n, { x, y: bottom - c.h, w: W, h: c.h });
-      bottom -= c.h + G * 0.7;
-      const chip = shelves([c.shelf], x, d.rect.y, W, c.h, 8)[0];
-      m.dock.forEach((t, i) => {
-        const a = make('dock:' + t.id, t.id, t, 'app', shortName(t.name, t.kind).name, d, chip[i]);
-        a.last = 0;
-      });
-    }
+    const bottom = rect.y + rect.h - G;
+    let y = rect.y + HEAD;
     let regionRects: Rect[], driveRects: Rect[];
     const [regions, cards] = parts(m);
     if (tall) {

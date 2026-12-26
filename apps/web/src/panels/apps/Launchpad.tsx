@@ -43,22 +43,33 @@ export function Launchpad({ done }: { done: () => void }) {
   return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} done={done} />)}</div>;
 }
 
-function Tile({ app, tone, done }: { app: Thing; tone: Tone; done: () => void }) {
-  // iOS knows no context menu event: a long press is measured here
+/** A tap, and a long press or right click. iOS knows no context menu event: the press is measured here. */
+export function usePress(tap: () => void, hold: (x: number, y: number) => void) {
   const press = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; held: boolean }>({ x: 0, y: 0, held: false }).current;
-  const menu = (x: number, y: number) => { clearTimeout(press.timer); useMapView.setState({ menu: { thing: app.id, x, y } }); };
   const end = () => clearTimeout(press.timer);
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      Object.assign(press, { x: e.clientX, y: e.clientY, held: false });
+      if (e.pointerType !== 'mouse') press.timer = setTimeout(() => { press.held = true; hold(press.x, press.y); }, PRESS_MS);
+    },
+    onPointerMove: (e: React.PointerEvent) => { if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) end(); },
+    onPointerUp: end, onPointerCancel: end, onPointerLeave: end,
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      end();
+      if (press.held) return;
+      press.held = e.nativeEvent instanceof PointerEvent && e.nativeEvent.pointerType === 'touch';
+      hold(e.clientX, e.clientY);
+    },
+    onClick: () => { if (press.held) press.held = false; else tap(); },
+  };
+}
+
+function Tile({ app, tone, done }: { app: Thing; tone: Tone; done: () => void }) {
+  const press = usePress(() => { openApp(app); done(); }, (x, y) => useMapView.setState({ menu: { thing: app.id, x, y } }));
   const state = stateOf(app), says = tone === 'bad' ? (state === 'running' ? 'does not answer' : 'crashed') : state;
   return (
-    <button type="button" title={`${app.name}: ${says}`} aria-label={`${app.name}, ${says}`}
-      onPointerDown={(e) => {
-        Object.assign(press, { x: e.clientX, y: e.clientY, held: false });
-        if (e.pointerType !== 'mouse') press.timer = setTimeout(() => { press.held = true; menu(press.x, press.y); }, PRESS_MS);
-      }}
-      onPointerMove={(e) => { if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) end(); }}
-      onPointerUp={end} onPointerCancel={end} onPointerLeave={end}
-      onContextMenu={(e) => { e.preventDefault(); if (!press.held) { press.held = e.nativeEvent instanceof PointerEvent && e.nativeEvent.pointerType === 'touch'; menu(e.clientX, e.clientY); } }}
-      onClick={() => { if (press.held) { press.held = false; return; } openApp(app); done(); }}>
+    <button type="button" title={`${app.name}: ${says}`} aria-label={`${app.name}, ${says}`} {...press}>
       <span className="lpi"><AppSymbol app={app} /><i className={cx('dot', tone !== 'ok' && tone, state === 'starting' && 'busy')} /></span>
       <span className="lpn">{app.name}</span>
     </button>

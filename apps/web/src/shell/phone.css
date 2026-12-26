@@ -15,7 +15,8 @@
 .pwhere, .pstat, .player { height: 44px; border-radius: 22px; background: var(--glass); border: 1px solid var(--l1); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
 .pwhere { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; overflow: hidden; }
 .pwhere.home { gap: 9px; padding: 0 16px 0 13px; font-size: 14px; white-space: nowrap; }
-.pwhere.home b { font-weight: 600; } .pwhere.home .mu { font-size: 12.5px; }
+.pwhere.home svg { flex: none; } .pwhere.home b { font-weight: 600; } .pwhere.home .mu { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+@media (max-width: 379px) { .pwhere.home { gap: 7px; padding: 0 11px 0 9px; } }
 .pback { flex: none; width: 44px; height: 44px; display: grid; place-items: center; color: var(--tx); }
 .pback svg { width: 17px; height: 17px; }
 .pwhere .maptrail { overflow-x: auto; scrollbar-width: none; overscroll-behavior: contain; padding-right: 10px; -webkit-mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent); }
@@ -28,11 +29,11 @@
 .pring.high .is { stroke: var(--tx); } .pring.bad .is { stroke: var(--bad); }
 .pring .on { fill: var(--tealT); } .pring .on.off { fill: var(--mu); }
 .pused { display: flex; align-items: baseline; gap: 5px; } .pused small { font: 500 11.5px var(--font-sans); color: var(--mu); }
-@media (max-width: 374px) { .pused small { display: none; } }
+/* the number alone, where the row has no room for more */
+@media (max-width: 419px) { .pused small { display: none; } }
 .player { flex: none; width: 44px; display: grid; place-items: center; color: var(--tx2); }
+.player .appsym { width: 26px; height: 26px; }
 .player.on, .player[aria-expanded=true] { color: var(--tealT); border-color: var(--tealL); }
-/* the launchpad, and the app that was put away */
-.plaunch { position: absolute; top: calc(100% + 8px); right: 0; display: grid; gap: 8px; }
 .pscrim { position: fixed; inset: 0; z-index: 0; }
 .plmenu { position: absolute; z-index: 1; top: 52px; right: 0; width: min(300px, calc(100vw - 16px)); max-height: calc(100dvh - 130px); overflow-y: auto; padding: 12px; display: grid; gap: 8px; background: var(--c1); border: 1px solid var(--l2); border-radius: 18px; box-shadow: 0 16px 44px color-mix(in srgb, var(--color-ground) 70%, transparent); animation: pin .16s ease-out; transform-origin: 90% 0; }
 @keyframes pin { from { opacity: 0; transform: scale(.94); } }

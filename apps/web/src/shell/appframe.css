@@ -16,7 +16,6 @@
 .af-say > div:not(.acts) { align-self: stretch; text-align: left; margin-top: 12px; }
 
 .miniapp { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; background: var(--glass); border: 1px solid var(--tealL); }
-.phone .miniapp { width: 44px; height: 44px; border-radius: 50%; }
 .miniapp .appsym { width: 24px; height: 24px; }
 
 @media (prefers-reduced-motion: reduce) { .appframe { animation: none; } }

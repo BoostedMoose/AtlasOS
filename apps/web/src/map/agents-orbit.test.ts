@@ -89,7 +89,7 @@ function map(...subs: Thing[]) {
   const ctx = new Proxy(fake, { get: (o, k) => (k in o ? o[k] : () => undefined), set: (o, k, v) => { o[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
   const s: Stage = {
     ctx, view, world, t: 0, dt: 0, frame: 1, phone: false, reduced: false, area: { l: 0, t: 0, r: 1000, b: 600 }, selected: null, hover: null,
-    layers: { projects: true, agents: true, apps: true, memory: true, links: true, files: true }, at: () => null, box: () => null, anchor: (id) => layer.anchor(id), claim: () => true,
+    layers: { projects: true, agents: true, links: true, files: true }, at: () => null, box: () => null, anchor: (id) => layer.anchor(id), claim: () => true,
     busy: () => { calls.busy++; }, ambient: () => { calls.ambient++; }, later: (ms) => { calls.later = Math.min(calls.later, ms); },
   };
   put(thing('agent:a', 'agent', 'project:p', { file: '/p/here/x', startedAt: 1 }), ...subs);

@@ -15,10 +15,10 @@ import { keep, type Keep } from './memory.ts';
 import { C, F_SANS, clamp, fit, lerp, smooth, str, textW } from './theme.ts';
 import type { Box, Hit, MapLayer, Node, Pt, Stage, World } from './types.ts';
 import { fills, reach, Relief } from './relief.ts';
-import { heightOf, surfaceOf, View, type Cam } from './view.ts';
+import { heightOf, View, type Cam } from './view.ts';
 import { buildWorld } from './world.ts';
 
-const LAYERS: Layer[] = ['projects', 'agents', 'apps', 'memory', 'links', 'files'];
+const LAYERS: Layer[] = ['projects', 'agents', 'links', 'files'];
 /** seconds a box takes to its new place */
 const GLIDE = 0.55;
 /** Tilt of the camera, radians: over everything, and once one has gone into a project. An opened file lies almost flat. */
@@ -117,7 +117,7 @@ export class Engine implements MapView {
   private claims: Box[] = [];
   /** claims of the layers in the last frame: names of boxes make room for them */
   private chips: Box[] = [];
-  private weight = { projects: 1, apps: 1, memory: 1, files: 1 };
+  private weight = { projects: 1, files: 1 };
   private look: Look;
   private off: (() => void)[] = [];
   private motion: MediaQueryList;
@@ -407,7 +407,7 @@ export class Engine implements MapView {
   private frameOf(n: Node): Cam {
     const a = this.stage.area, r = n.rect, aw = a.r - a.l, ah = a.b - a.t;
     const o = { w: this.w, h: this.h, pad: this.phone ? 10 : clamp(Math.min(aw, ah) * 0.05, 14, 44), tiltOf: (zoom: number) => this.tiltOf(zoom, n.kind === 'file' ? fills(r, zoom, a) : 0) };
-    if (n.kind === 'app' || n.kind === 'more') {
+    if (n.kind === 'more') {
       // nothing to look into: it is shown among its neighbours
       const k = this.phone ? 1.7 : 3;
       return fitCam({ x: r.x - r.w * (k - 1) / 2, y: r.y - r.h * (k - 1) / 2, w: r.w * k, h: r.h * k }, a, o);
@@ -465,11 +465,6 @@ export class Engine implements MapView {
     return true;
   }
   private go(n: Node) {
-    // what cannot be opened and is well in view already needs no journey
-    if (n.kind === 'app' && n.frame >= this.stage.frame - 1 && n.pw > (this.phone ? 70 : 90)) {
-      const q = this.view.quad(surfaceOf(n), n.up), a = this.stage.area;
-      if (q && q.x0 > a.l && q.x1 < a.r && q.y0 > a.t && q.y1 < a.b) { this.framed = false; this.kick(); return; }
-    }
     this.fly({ key: n.key });
   }
 
@@ -506,7 +501,7 @@ export class Engine implements MapView {
     if (!hit) return this.homeCam.zoom * 6;
     const a = lifeOf(hit), r = hit.rect;
     if (hit.kids.length) return Math.max((aw / Math.max(1e-9, a.kw)) * 1.2, (aw / r.w) * 2);
-    return (aw / r.w) * (hit.kind === 'file' ? 5 : hit.kind === 'app' ? 0.6 : 2);
+    return (aw / r.w) * (hit.kind === 'file' ? 5 : 2);
   }
 
   /** zoom so that what is held stays under a point of the screen */
@@ -694,7 +689,7 @@ export class Engine implements MapView {
         if (onCard) { onCard = false; this.kick(); return; }
         if (f?.n?.kind === 'file' && f.n.id) { this.emit('open', f.n.id); return; }
         this.unfollow();
-        const base = f?.n && f.n.kind !== 'app' ? this.frameOf(f.n) : this.cam, p = f?.p ?? this.grip(x, y).p;
+        const base = f?.n ? this.frameOf(f.n) : this.cam, p = f?.p ?? this.grip(x, y).p;
         this.aim = null;
         // around the point that was tapped, wherever the first tap has led meanwhile
         const z = Math.min(base.zoom * 2.1, Math.max(this.closest(x, y), base.zoom)), k = base.zoom / z;
@@ -811,7 +806,7 @@ export class Engine implements MapView {
     const cur = this.flight?.to.zoom ?? this.cam.zoom;
     const from = this.aim && 'key' in this.aim ? this.world?.byKey.get(this.aim.key) ?? this.fill : this.fill;
     for (let n = from?.parent ?? null; n && n.kind !== 'world'; n = n.parent) {
-      if (n.kind === 'dock' || !n.id) continue;
+      if (!n.id) continue;
       const z = this.frameOf(n).zoom;
       if (z > cur * 0.8 || z < this.homeCam.zoom * 1.25) continue;
       this.selected = n.id;
@@ -892,7 +887,7 @@ export class Engine implements MapView {
       for (let n: Node = w.root; ; ) {
         const c = n.kids.find((k) => k.frame === f && p.x >= k.live.x && p.x <= k.live.x + k.live.w && p.y >= k.live.y && p.y <= k.live.y + k.live.h);
         if (!c) break;
-        if (c.id && c.kind !== 'app' && ((c.pw > aw * 0.7 && c.ph > ah * 0.3) || (c.ph > ah * 0.7 && c.pw > aw * 0.3))) at = c;
+        if (c.id && ((c.pw > aw * 0.7 && c.ph > ah * 0.3) || (c.ph > ah * 0.7 && c.pw > aw * 0.3))) at = c;
         n = c;
       }
     }
@@ -903,7 +898,7 @@ export class Engine implements MapView {
     this.emit('enter', at?.id ?? null);
     this.emit('trail', this.crumbs);
   }
-  private crumbsOf(n: Node): Crumb[] { return this.line(n).filter((c) => c.id && c.kind !== 'world' && c.kind !== 'dock').map((c) => ({ id: c.id!, name: c.name, kind: c.kind })); }
+  private crumbsOf(n: Node): Crumb[] { return this.line(n).filter((c) => c.id && c.kind !== 'world').map((c) => ({ id: c.id!, name: c.name, kind: c.kind })); }
 
   /** the owner zoomed out of what was selected, or further into an open file */
   private afterZoom() {
@@ -937,7 +932,7 @@ export class Engine implements MapView {
     else if (!now.selected || now.fill !== was.fill) this.voice.textContent = 'Overview';
   }
   private describe(id: string | null, n: Node | null): string {
-    const t = (id ? this.world!.things.get(id) : null) ?? n?.thing, kind = n && n.kind !== 'app' ? n.kind : t?.kind ?? 'folder';
+    const t = (id ? this.world!.things.get(id) : null) ?? n?.thing, kind = n?.kind ?? t?.kind ?? 'folder';
     const word = kind === 'pin' ? 'pinned folder' : kind === 'place' || kind === 'area' ? 'folder' : kind === 'drive' && t?.attrs.network ? 'network drive' : kind;
     return [n?.name ?? t?.name ?? '', word, t?.state === 'waiting' ? 'waits for you' : ''].filter(Boolean).join(', ');
   }
@@ -1044,7 +1039,7 @@ export class Engine implements MapView {
     this.stepCamera(dt);
     for (const g of this.ghosts) g.age += dt;
     if (this.ghosts.length) { this.busy = true; for (let i = this.ghosts.length - 1; i >= 0; i--) if (this.ghosts[i].age > 0.34) this.ghosts.splice(i, 1); }
-    for (const k of ['projects', 'apps', 'memory', 'files'] as const) {
+    for (const k of ['projects', 'files'] as const) {
       const to = S.layers[k] ? 1 : 0;
       if (this.weight[k] !== to) { this.weight[k] = S.reduced ? to : clamp(this.weight[k] + Math.sign(to - this.weight[k]) * dt * 5, 0, 1); this.busy = true; }
     }

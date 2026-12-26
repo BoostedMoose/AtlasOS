@@ -31,8 +31,9 @@ import type { SheetView, Snap } from './Sheet.tsx';
 import { Toasts } from './Toasts.tsx';
 import { TABS } from './tabs.ts';
 import { mainLimit, useVitals } from './TopBar.tsx';
-import { MinimizedApp } from './AppFrame.tsx';
-import { GRID } from '../panels/apps/Launchpad.tsx';
+import { GRID, usePress } from '../panels/apps/Launchpad.tsx';
+import { showApp, useAppFrame } from '../ui/appframe.ts';
+import { AppSymbol } from '../ui/things.tsx';
 
 const TAB_ICONS = {
   map: 'M9 4L3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20',
@@ -131,6 +132,15 @@ function LimitRing({ pct, online }: { pct: number | null; online: boolean }) {
   );
 }
 
+/** The launchpad. While an app is put away it is that app's symbol: a tap goes back to it, a long press to the launchpad. */
+function LaunchButton() {
+  const { app: id, shown } = useAppFrame();
+  const app = useAtlas((s) => (id && !shown ? s.things[id] : undefined));
+  const all = () => openPanel('apps');
+  const press = usePress(() => (app ? showApp(app.id) : all()), all);
+  return <button type="button" className={cx('player', app && 'on')} aria-label={app ? `Back to ${app.name}. Hold for the launchpad` : 'Launchpad'} {...press}>{app ? <AppSymbol app={app} /> : <Icon d={GRID} size={20} />}</button>;
+}
+
 function Top({ working, menu, setMenu }: { working: number; /** what the map shows, being chosen */ menu: boolean; setMenu: (open: boolean) => void }) {
   const [layer, setLayer] = useLayer();
   const deep = useMapView((s) => !!s.trail?.length);
@@ -166,11 +176,8 @@ function Top({ working, menu, setMenu }: { working: number; /** what the map sho
       <button type="button" className="pstat" onClick={() => openPanel('status')} aria-label={`${online ? 'Connected' : 'Not connected'}${used != null ? `, Claude limit ${Math.round(used)}% used` : ''}. Open the usage`}>
         <LimitRing pct={used} online={online} />{!away && used != null && <span className="pused"><small>Claude</small>{Math.round(used)}%</span>}
       </button>
+      <LaunchButton />
       <button type="button" className={cx('player', layer !== 'all' && 'on')} onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="What the map shows"><Icon d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5" size={20} /></button>
-      {!tile && <div className="plaunch">
-        <button type="button" className="player" onClick={() => openPanel('apps')} aria-label="Launchpad"><Icon d={GRID} size={20} /></button>
-        <MinimizedApp />
-      </div>}
       {menu && <LayerMenu layer={layer} setLayer={setLayer} close={() => setMenu(false)} />}
     </header>
   );

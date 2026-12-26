@@ -163,7 +163,7 @@ Types: `packages/protocol/src/runs.ts`. Rules without side effects: `modules/age
 
 `apps/web/src/map` draws the whole map on one canvas and knows neither React nor the server. `shell/AtlasMap.tsx` pushes things, relations and events in and listens to what the owner does (`map/api.ts`). `shell/overlay.ts` answers `need` with `fs.list` and keeps those listings on the client only.
 
-- **World** (`world*.ts`, `paths.ts`): turns things into nested boxes. One machine holds its pins, then its drives, then a strip with apps and models. A pinned folder is drawn twice, large as a pin and at its place in the drive, so boxes have a key of their own.
+- **World** (`world*.ts`, `paths.ts`): turns things into nested boxes. One machine holds its pins, then its drives. Apps and models have no box: apps are in the launchpad, and what points at one leads to its project or machine. A pinned folder is drawn twice, large as a pin and at its place in the drive, so boxes have a key of their own.
 - **Engine** (`engine.ts`, `view.ts`, `flight.ts`, `input.ts`, `boxes.ts`): camera, frame, touch and mouse, and the boxes with their previews. The zoom is continuous; a box opens as soon as it is large enough on the screen. The map stops drawing when nothing moves or when it is covered (`setCovered`).
 - **Layers** (`agents*.ts`, `links*.ts`): agents, subagents, traces of edits, and the lines between them. A layer draws over the boxes and says what was hit. Add new living things as a layer, not in the engine.
 - **Memory** (`memory.ts`): the order of the boxes stays in this browser (localStorage `atlas.map`).

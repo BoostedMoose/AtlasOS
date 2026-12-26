@@ -302,7 +302,7 @@ export class Links implements MapLayer {
     // the agent the line belongs to: the one that was sent, or the one that works somewhere else
     const b = this.things.get(r.b), agent = b && AGENTISH.has(b.kind) ? b : this.things.get(r.a);
     const v = decide({
-      look: L.look, open: L.open, app: r.a.startsWith('app:') || r.b.startsWith('app:'), passing: L.life !== Infinity, state: agent?.state,
+      look: L.look, open: L.open, passing: L.life !== Infinity, state: agent?.state,
       hover: touch(r, hover), chosen: touch(r, selected), wide, looking: !!hover || (!!selected && !wide),
       room, weight: r.weight, warm: L.warm, layers: s.layers, types: s.lines ?? ALL_LINES,
     });

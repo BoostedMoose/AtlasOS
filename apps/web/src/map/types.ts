@@ -15,8 +15,6 @@ export type NodeKind =
   /** a pinned folder, large on its machine; its kids are the projects or folders in it */
   | 'pin'
   | 'drive' | 'place' | 'project' | 'area' | 'folder' | 'file'
-  /** the strip of apps, models and knowledge of a machine, and one entry of it */
-  | 'dock' | 'app'
   /** stands for entries that are not drawn */
   | 'more';
 
