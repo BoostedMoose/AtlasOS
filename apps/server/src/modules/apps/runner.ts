@@ -3,6 +3,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { withNode } from '../../kernel/nodepath.ts';
 import { splitCommand } from './cmdline.ts';
 
 const WIN = process.platform === 'win32';
@@ -30,6 +31,8 @@ export interface StartSpec {
   cwd: string;
   logFile: string;
   keepRunning: boolean;
+  /** added to the environment, e.g. PORT */
+  env?: Record<string, string>;
 }
 
 export interface Started {
@@ -58,12 +61,13 @@ const YOUNG_MS = 60_000;
 /** systeminformation gives the same list again for half a second */
 const LIST_AGE_MS = 600;
 
-const cleanEnv = () => {
+const cleanEnv = (more?: Record<string, string>) => {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('ATLAS_')) delete env[k];
   // output goes to a file, not a terminal: without this Python apps (ComfyUI) would hold their output back
   env.PYTHONUNBUFFERED ??= '1';
-  return env;
+  // `node …` works on a computer that has no Node but AtlasOS's
+  return { ...withNode(env), ...more };
 };
 
 export function pidAlive(pid: number): boolean {
@@ -200,7 +204,7 @@ export class ChildRunner implements ProcessRunner {
     const fd = openSync(spec.logFile, 'a');
     try {
       const child = spawn(argv[0], argv.slice(1), {
-        cwd: spec.cwd, detached: true, stdio: ['ignore', fd, fd], env: cleanEnv(), windowsHide: true,
+        cwd: spec.cwd, detached: true, stdio: ['ignore', fd, fd], env: cleanEnv(spec.env), windowsHide: true,
       });
       const exit = new Promise<number | null>((r) => child.on('exit', (code) => r(code)));
       const pid = await new Promise<number>((resolve, reject) => {
@@ -216,7 +220,7 @@ export class ChildRunner implements ProcessRunner {
 
   /** Windows: through the launcher, so the app gets a hidden console of its own (see launcher.ts). */
   private async startWindows(spec: StartSpec): Promise<Started> {
-    const env = cleanEnv();
+    const env: Record<string, string | undefined> = cleanEnv(spec.env);
     env.ATLAS_LAUNCH = JSON.stringify({ command: spec.command, cwd: spec.cwd, logFile: spec.logFile });
     const child = spawn(process.execPath, [join(import.meta.dirname, 'launcher.ts')], {
       cwd: spec.cwd, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env,

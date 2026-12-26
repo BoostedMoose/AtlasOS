@@ -64,7 +64,7 @@
     },
     "apps": {
       "type": "array",
-      "description": "Apps AtlasOS can open, start and stop. Apps that belong to a project can also be declared in its .atlas/atlas.json.",
+      "description": "Apps AtlasOS can open, start and stop. A project with a Procfile is added with one tap in its details (docs/APPS.md).",
       "items": {
         "type": "object",
         "required": ["id", "name"],
@@ -78,7 +78,8 @@
           "health": { "type": "string", "description": "Path appended to url for the health check. Default \"/\"." },
           "gpu": { "type": "boolean", "description": "Uses the GPU exclusively (ComfyUI, the local model); only one such app runs at a time." },
           "machine": { "type": "string", "description": "Id of the machine it runs on, if not this one." },
-          "project": { "type": "string", "description": "Project this app belongs to." },
+          "project": { "type": "string", "description": "Project this app belongs to. Without it: the project of the same name, if there is one." },
+          "procfile": { "type": "boolean", "default": false, "description": "The start command is the web line of the Procfile in cwd, as you confirmed it. The app gets PORT and HOST from its address, and you are asked when the Procfile says something else." },
           "keepRunning": { "type": "boolean", "default": true, "description": "An app started by AtlasOS keeps running when the server stops and is found again after a restart." }
         },
         "additionalProperties": false

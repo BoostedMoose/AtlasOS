@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const DAY_MS = 24 * 3600_000;
 const TIMEOUT_MS = 4000;
 const PAGE_MAX = 512 * 1024;
-const ICON_MAX = 512 * 1024;
+export const ICON_MAX = 512 * 1024;
 const MOVES = 3;
 const TYPES = ['png', 'jpg', 'gif', 'webp', 'ico', 'svg'];
 
@@ -122,10 +122,14 @@ export class AppIcons {
     this.asked.set(key, now);
     const icon = await fetchIcon(url).catch(() => undefined);
     if (!icon) return false;
+    this.keep(app, icon);
+    return true;
+  }
+
+  keep(app: string, icon: { type: string; body: Buffer }) {
     const name = `${app}.${icon.type}`, tmp = join(this.dir, `${name}.tmp`);
     writeFileSync(tmp, icon.body);
     renameSync(tmp, join(this.dir, name));
     this.note(app, name);
-    return true;
   }
 }

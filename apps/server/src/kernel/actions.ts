@@ -34,8 +34,8 @@ export type CoreLevel = 'yes' | 'ask' | 'no';
 
 /** How far the owner handed an owner-only action to Atlas: ask = every call waits for the owner's yes; yes = Atlas just does it. */
 export type Grant = 'ask' | 'yes';
-/** Actions that could widen Atlas's own rights (settings, rules, sign-in): Atlas never does these without the owner's yes. */
-const ALWAYS_ASK = (name: string) => name === 'config.set' || name === 'harness.set' || name.startsWith('access.');
+/** Actions that could widen Atlas's own rights (settings, commands that run later, rules, sign-in): Atlas never does these without the owner's yes. */
+const ALWAYS_ASK = (name: string) => name === 'config.set' || name === 'app.add' || name === 'harness.set' || name.startsWith('access.');
 /** Never put to the owner on Atlas's word, not even for one time: answering for the owner, lifting limits, and what only
  *  makes sense from the owner's own screen. The settings can still hand most of them over. */
 const NOT_ONCE = new Set(['attention.resolve', 'mandate.grant', 'harness.set', 'sheet.decide', 'access.changePassword', 'attachment.fromFile', 'push.subscribe', 'push.unsubscribe']);

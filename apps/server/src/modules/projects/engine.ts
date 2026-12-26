@@ -834,6 +834,8 @@ export class Engine {
         lastActivity, languages: p.languages, hasAtlas: p.hasAtlasDir, zone: p.place.zone,
         machine: p.machine, place: p.place.id, remote: remote ? (normalizeRemote(remote) ?? remote) : null,
         files: p.files.length, truncated: p.truncated, aliases: p.atlas.data.aliases ?? [],
+        // it says itself how it starts as an app (docs/APPS.md)
+        procfile: !p.remote && p.files.some((f) => f.rel === 'Procfile'),
       },
     });
     this.publishAreas(p);

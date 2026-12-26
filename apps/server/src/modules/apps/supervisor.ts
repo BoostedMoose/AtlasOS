@@ -3,9 +3,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, platform, release } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import type { Thing } from '@atlas/protocol';
+import type { Json, Thing } from '@atlas/protocol';
 import type { ModuleContext } from '../../kernel/module.ts';
-import type { Config } from '../../kernel/config.ts';
+import type { AppConfig, Config } from '../../kernel/config.ts';
 import { ActionError } from '../../kernel/actions.ts';
 import { slug } from '../../kernel/store.ts';
 import { launchOf } from '../local/managed.ts';
@@ -19,6 +19,7 @@ import { MachineSampler } from './stats.ts';
 import { OPEN } from './through.ts';
 import type { GuestApp } from './through.ts';
 import { AppIcons } from './icons.ts';
+import { commandIn, iconOnDisk, portEnv } from './procfile.ts';
 
 export const LOCAL_MODEL_ID = 'local-model';
 const SOURCE = 'apps';
@@ -50,6 +51,8 @@ export interface AppDef {
   machine: string;
   remote: boolean;
   project?: string;
+  /** the command comes from the project's Procfile */
+  procfile?: boolean;
   builtin?: 'local-model';
   /** AtlasOS runs it as a part of itself: it stays over a restart of the server, and ends when AtlasOS is stopped */
   own?: boolean;
@@ -117,6 +120,8 @@ export class AppSupervisor {
   private refreshing?: Promise<void>;
   private recordsFile: string;
   readonly icons: AppIcons;
+  /** apps whose folder was searched for a symbol */
+  private searched = new Set<string>();
   private logDir: string;
 
   constructor(ctx: ModuleContext) {
@@ -146,7 +151,7 @@ export class AppSupervisor {
       next.set(id, {
         id, thing: `app:${id}`, name: a.name || id, url: a.url?.trim() || undefined, start: a.start?.trim() || undefined,
         stop: a.stop?.trim() || undefined, cwd: a.cwd || undefined, healthPath: a.health || undefined, gpu: !!a.gpu,
-        keepRunning: a.keepRunning !== false, machine, remote: machine !== c.machine.id, project: a.project || undefined,
+        keepRunning: a.keepRunning !== false, machine, remote: machine !== c.machine.id, project: a.project || undefined, procfile: a.procfile === true,
       });
     }
     const lm = this.localModelDef(c, [...next.values()]);
@@ -292,6 +297,10 @@ export class AppSupervisor {
       if (p) return p.id;
       const id = d.project.startsWith('project:') ? d.project : `project:${slug(d.project)}`;
       if (!this.ctx.use('projects')?.missing?.(id)) return id;
+    } else if (!d.builtin) {
+      // an app and a project of the same name belong together
+      const p = this.ctx.use('projects')?.find?.(d.name);
+      if (p?.thing && p.tier === 'exact') return p.thing.id;
     }
     return `machine:${slug(d.machine)}`;
   }
@@ -302,7 +311,7 @@ export class AppSupervisor {
     const holds = d.gpu && this.gpuHolder() === d.thing;
     const reach = d.remote ? this.reach.get(d.machine) : undefined;
     let summary: string;
-    if (l.question || l.waiting) summary = 'waits for the GPU';
+    if (l.question || l.waiting) summary = l.question && !d.gpu ? 'waits for your answer' : 'waits for the GPU';
     else if (reach && !reach.reachable && l.state === 'stopped') summary = `${this.machineName(d.machine)} is not reachable`;
     else if (l.state === 'running') summary = [l.health === 'down' ? 'not answering' : 'running', holds ? 'holds the GPU' : '', rec || d.remote || !d.start ? '' : 'started outside AtlasOS'].filter(Boolean).join(' · ');
     else if (l.state === 'starting') summary = 'starting…';
@@ -328,6 +337,18 @@ export class AppSupervisor {
     this.store.upsert({ ...this.thingOf(d), kind: 'app', source: SOURCE });
   }
 
+  /** An app that has not run yet cannot be asked for its symbol; its project may have it. */
+  private symbolFromProject(d: AppDef) {
+    if (d.builtin || d.remote || this.searched.has(d.id) || this.icons.version(d.id)) return;
+    const dir = this.ctx.use('projects')?.pathOf(this.parentOf(d));
+    if (!dir) return;
+    this.searched.add(d.id);
+    try {
+      const icon = iconOnDisk(dir);
+      if (icon) this.icons.keep(d.id, icon);
+    } catch (e) { this.ctx.log.warn(`the symbol of ${d.name} could not be kept:`, (e as Error).message); }
+  }
+
   /** Work out state and health from the process record and the last probe; emit transitions. */
   private evaluate(d: AppDef) {
     const l = this.liveOf(d);
@@ -338,6 +359,7 @@ export class AppSupervisor {
       alive = this.runner.alive(rec) || l.running === rec;
       if (!alive) this.dropRecord(d, rec);
     }
+    this.symbolFromProject(d);
     const health: Health = d.url ? healthOf(l.probe) : 'unknown';
     const answers = !!d.url && !!l.probe?.answered;
     if (health === 'up') l.everUp = true;
@@ -467,10 +489,16 @@ export class AppSupervisor {
     const l = this.liveOf(d);
     if (l.busy) await l.busy.catch(() => {});
     if (l.question && this.store.attention.has(l.question)) {
-      return { status: 'asked', question: l.question, done: l.questionDone, message: `${d.name} is waiting for your answer about the GPU.` };
+      return { status: 'asked', question: l.question, done: l.questionDone, message: `${d.name} is waiting for your answer.` };
     }
     if (l.waiting) return { status: 'started', done: l.waiting, message: `${d.name} starts as soon as the local model sleeps.` };
     if (l.state === 'running' || l.state === 'starting') return { status: 'running', message: `${d.name} is already ${l.state}.` };
+
+    const now = d.procfile ? commandIn(this.defaultCwd(d)) : undefined;
+    if (now && now !== d.start) {
+      if (!ask) throw new ActionError(`The start command of ${d.name} has changed in its Procfile. The owner has to confirm it first.`);
+      return this.askForCommand(d, now, by);
+    }
 
     const holder = d.gpu ? this.holderDef(d.id) : undefined;
     if (holder && !ask) throw new ActionError(`${d.name} needs the GPU and ${holder.name} holds it, so it was not started.`);
@@ -537,6 +565,34 @@ export class AppSupervisor {
     return { status: 'asked', question: item.id, done, message: `${title} The question is waiting for the owner.` };
   }
 
+  /** The Procfile says something else than the owner confirmed. An agent can write that file, so it is asked. */
+  private askForCommand(d: AppDef, now: string, by: By): StartResult {
+    const l = this.liveOf(d);
+    const title = `${d.name} has a new start command. Use it?`;
+    const { item, answer } = this.store.ask({
+      kind: 'question', title, thing: d.thing,
+      detail: `Its Procfile was changed since you confirmed the command.\n\nSo far: ${d.start}\nNow: ${now}\nFolder: ${this.defaultCwd(d)}`,
+      options: [
+        { id: 'use', label: `Use it, start ${d.name}`, style: 'primary' },
+        { id: 'cancel', label: 'Do not start', style: 'plain' },
+      ],
+      data: { app: d.thing },
+    });
+    l.question = item.id;
+    this.show(d);
+    const done = answer.then(async (choice) => {
+      l.question = undefined;
+      this.show(d);
+      if (choice !== 'use') throw new ActionError(`${d.name} was not started.`);
+      const apps = (Array.isArray(this.ctx.config.file.apps) ? this.ctx.config.file.apps : []) as unknown as AppConfig[];
+      this.ctx.config.set('apps', apps.map((a) => (slug(String(a.id || a.name)) === d.id ? { ...a, start: now } : a)) as unknown as Json);
+      await (await this.start(d.id, by)).done;
+    });
+    l.questionDone = done;
+    this.reportFailure(d, done);
+    return { status: 'asked', question: item.id, done, message: `${title} The question is waiting for the owner.` };
+  }
+
   private defaultCwd(d: AppDef): string {
     if (d.cwd) return resolve(d.cwd.replace(/^~(?=$|[\\/])/, homedir()));
     if (d.project) {
@@ -564,7 +620,7 @@ export class AppSupervisor {
     this.evaluate(d);
     let started;
     try {
-      started = await this.runner.start({ app: d.id, command: d.start!, cwd, logFile: log, keepRunning: d.keepRunning });
+      started = await this.runner.start({ app: d.id, command: d.start!, cwd, logFile: log, keepRunning: d.keepRunning, ...(d.procfile ? { env: portEnv(d.url) } : {}) });
     } catch (e) {
       l.phase = undefined;
       this.evaluate(d);

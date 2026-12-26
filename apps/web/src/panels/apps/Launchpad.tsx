@@ -39,8 +39,9 @@ export const noApps = (
 export function Launchpad({ done }: { done: () => void }) {
   const all = useApps();
   const relations = useAtlas((s) => s.relations);
-  // in the order of the alphabet: a symbol keeps its place whatever state its app is in
-  const apps = [...all.apps].filter((a) => a.id !== 'app:atlasos').sort((a, b) => a.name.localeCompare(b.name));
+  // in the order of the alphabet: a symbol keeps its place whatever state its app is in. The model server is not an app
+  // to open; it has Settings → Models.
+  const apps = [...all.apps].filter((a) => a.id !== 'app:atlasos' && !attr(a, 'builtin')).sort((a, b) => a.name.localeCompare(b.name));
   if (!apps.length) return <div className="pb">{noApps}</div>;
   return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} project={projectOf(a, all.things, relations)?.name} done={done} />)}</div>;
 }

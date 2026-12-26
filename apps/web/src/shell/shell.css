@@ -50,7 +50,7 @@
 .crew { position: fixed; z-index: 5; top: calc(var(--top) + 2px); left: 16px; right: calc(16px + var(--colR) + 10px); height: 42px; display: flex; gap: 6px; pointer-events: none; transition: right .2s var(--ease); }
 .desktop:not(.aside) .crew { right: 16px; }
 .crew > * { pointer-events: auto; }
-.crew:has(.popb.on) { z-index: 8; }
+.crew:has(.popb.on), .mapctl:has(.popb.on) { z-index: 8; }
 .mate { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 9px; flex: 0 1 236px; min-width: 0; height: 42px; padding: 0 11px 0 10px; border-radius: 11px; border: 1px solid var(--l1); background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); text-align: left; transition: border-color .15s, background .15s; }
 .mate:hover { background: var(--c2); border-color: rgba(var(--rgb), .45); }
 .mate.on { border-color: rgb(var(--rgb)); background: color-mix(in srgb, rgb(var(--rgb)) 10%, var(--color-card)); }

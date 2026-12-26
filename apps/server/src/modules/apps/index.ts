@@ -4,9 +4,12 @@ import type { Json } from '@atlas/protocol';
 import { defineModule } from '../../kernel/module.ts';
 import type { ModuleContext } from '../../kernel/module.ts';
 import { ActionError } from '../../kernel/actions.ts';
+import type { Params } from '../../kernel/actions.ts';
 import type { Supervisor } from '../../kernel/services.ts';
 import { AppSupervisor } from './supervisor.ts';
 import { detectApps } from './detect.ts';
+import type { Suggestion } from './detect.ts';
+import { entryFor, withProcfile } from './procfile.ts';
 import { Through } from './through.ts';
 import { sendFile } from '../files/content.ts';
 
@@ -96,13 +99,65 @@ export default defineModule({
         return apps.test({ app: p.app ? String(p.app) : undefined, url: p.url ? String(p.url) : undefined, health: p.health ? String(p.health) : undefined });
       },
     });
+    /** projects that could be added; each gets a port of its own */
+    const fromProjects = async () => {
+      const out: Suggestion[] = [];
+      for (const t of withProcfile(ctx.store.things.values())) {
+        let port: number | undefined;
+        try {
+          let app = await entryFor(ctx, t.id);
+          const used = out.map((s) => Number(new URL(s.app.url!).port));
+          if (used.includes(Number(new URL(app.url!).port))) { port = Math.max(...used) + 1; app = await entryFor(ctx, t.id, { port }); }
+          out.push({ app, reason: `Project ${t.name}: ${app.start}`, configured: false, running: false });
+        } catch { /* is one already, or cannot be */ }
+      }
+      return out;
+    };
+    /** the command the owner was shown, by project: only that one is added on Atlas's word */
+    const seen = new Map<string, string>();
+    const wish = (p: Params) => ({ port: p.port === undefined || p.port === null ? undefined : Number(p.port), name: typeof p.name === 'string' ? p.name : undefined });
+    const plan = (p: Params) => entryFor(ctx, String(p.project ?? ''), wish(p));
+    ctx.action({
+      name: 'app.plan',
+      description: 'What a project would be as an app: name, start command from its Procfile, folder and address. Changes nothing.',
+      audience: 'owner',
+      handover: false,
+      params: { type: 'object', properties: { project: { type: 'string', description: 'project name or id' } }, required: ['project'] },
+      handler: async (p) => plan(p) as unknown as Json,
+    });
+    ctx.action({
+      name: 'app.add',
+      description: 'Add a project of the owner to the launchpad as an app. Its Procfile (line "web: <command>") says how it starts; it gets a port that stays. It is not started yet.',
+      audience: 'owner',
+      params: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'project name or id' },
+          port: { type: 'number', description: 'only when the owner names one; else a free one is taken' },
+          name: { type: 'string', description: 'name on the launchpad; else that of the project' },
+        },
+        required: ['project'],
+      },
+      preview: async (p) => {
+        const a = await plan(p);
+        seen.set(String(p.project), a.start!);
+        return `${a.name}\n\nCommand: ${a.start}\nFolder: ${a.cwd}\nAddress: ${a.url}\n\nAtlasOS runs this command whenever the app is started.`;
+      },
+      handler: async (p, caller) => {
+        const a = await plan(p);
+        if (caller.via === 'core' && seen.get(String(p.project)) !== a.start) throw new ActionError(`The Procfile of ${a.name} was changed while the owner was asked. Nothing was added; ask again.`);
+        const file = ctx.config.file.apps;
+        ctx.config.set('apps', [...(Array.isArray(file) ? file : []), a] as unknown as Json);
+        return { id: a.id, name: a.name, url: a.url!, start: a.start! };
+      },
+    });
     ctx.action({
       name: 'app.detect',
-      description: 'Look for well-known apps on this machine (ComfyUI folders, local model servers, Ollama) and suggest entries for the apps section.',
+      description: 'Look for apps on this machine (projects with a Procfile, ComfyUI folders, local model servers, Ollama) and suggest entries for the apps section.',
       audience: 'owner',
       handler: async () => {
         const c = ctx.config.value;
-        return (await detectApps({ apps: c.apps ?? [], localBaseUrl: c.providers.local.baseUrl, localEnabled: c.providers.local.enabled })) as unknown as Json;
+        return (await detectApps({ apps: c.apps ?? [], localBaseUrl: c.providers.local.baseUrl, localEnabled: c.providers.local.enabled, projects: fromProjects })) as unknown as Json;
       },
     });
     ctx.action({

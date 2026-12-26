@@ -131,7 +131,7 @@ const sameUrl = (a?: string, b?: string) => {
   }
 };
 
-export async function detectApps(input: { apps: AppConfig[]; localBaseUrl: string; localEnabled: boolean }): Promise<Suggestion[]> {
+export async function detectApps(input: { apps: AppConfig[]; localBaseUrl: string; localEnabled: boolean; /** projects of the owner that are apps */ projects: () => Promise<Suggestion[]> }): Promise<Suggestion[]> {
   const out: Suggestion[] = [];
   const configured = (s: AppConfig) => input.apps.some((a) => sameUrl(a.url, s.url) || (!!a.cwd && !!s.cwd && a.cwd.toLowerCase() === s.cwd.toLowerCase()));
 
@@ -166,5 +166,5 @@ export async function detectApps(input: { apps: AppConfig[]; localBaseUrl: strin
     const app: AppConfig = { id: 'ollama', name: 'Ollama', url: 'http://127.0.0.1:11434', start: `"${bin}" serve`, health: '/api/version', gpu: true, keepRunning: true };
     out.push({ app, reason: `Ollama is installed at ${bin}`, configured: configured(app), running: false });
   }
-  return out;
+  return [...await input.projects(), ...out];
 }

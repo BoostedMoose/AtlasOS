@@ -15,6 +15,8 @@ export interface PlaceCfg { id: string; name: string; path: string; kind: 'proje
 export interface AppCfg {
   id: string; name: string; url?: string; start?: string; stop?: string; cwd?: string; health?: string;
   gpu?: boolean; machine?: string; project?: string;
+  /** the start command comes from the project's Procfile */
+  procfile?: boolean;
   /** an app started by AtlasOS keeps running when the server stops; default true */
   keepRunning?: boolean;
 }

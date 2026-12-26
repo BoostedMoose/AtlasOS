@@ -351,6 +351,7 @@ function Project({ t }: { t: Thing }) {
 
         <AgentsHere project={t.id} />
         <div style={{ marginTop: 8 }}><DispatchForm project={t.id} compact /></div>
+        {attr<boolean>(t, 'procfile') === true && !apps.length && <AddAsApp key={t.id} project={t} />}
         <div className="acts" style={{ marginTop: 8 }}>
           {path && <Btn kind="ghost" onClick={() => fire('file.open', { path })}>Open in editor</Btn>}
           {path && <Btn kind="ghost" onClick={() => fire('file.reveal', { path })}>Reveal</Btn>}
@@ -363,6 +364,26 @@ function Project({ t }: { t: Thing }) {
         <ThingLog thing={t.id} limit={12} />
       </div>
     </>
+  );
+}
+
+/** A project with a Procfile can go on the launchpad: first what would run, then the owner's yes. */
+function AddAsApp({ project }: { project: Thing }) {
+  const [plan, setPlan] = useState<{ start: string; cwd: string; url: string }>();
+  const can = useAtlas((s) => s.actions.some((a) => a.name === 'app.add'));
+  if (!can) return null;
+  if (!plan) return <div className="acts" style={{ marginTop: 8 }}><Btn onClick={() => void call('app.plan', { project: project.id }).then((r) => setPlan(r as never)).catch(() => {})}>Add as app</Btn></div>;
+  return (
+    <div className="expo" style={{ marginTop: 8 }}>
+      <div className="hd"><span className="cap">Add as app</span><span className="r">from its Procfile</span></div>
+      <div className="erow"><span className="k">Command</span><span className="mono" style={{ overflowWrap: 'anywhere' }}>{plan.start}</span></div>
+      <div className="erow"><span className="k">Folder</span><span className="mono" style={{ overflowWrap: 'anywhere' }}>{plan.cwd}</span></div>
+      <div className="erow"><span className="k">Address</span><span className="mono">{plan.url}</span></div>
+      <div className="acts" style={{ marginTop: 8 }}>
+        <Btn onClick={() => void fire('app.add', { project: project.id, port: Number(new URL(plan.url).port) }, `${project.name} is on the launchpad`).then(() => setPlan(undefined))}>Add to the launchpad</Btn>
+        <Btn kind="ghost" onClick={() => setPlan(undefined)}>Cancel</Btn>
+      </div>
+    </div>
   );
 }
 

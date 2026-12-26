@@ -68,7 +68,7 @@ export function AppsPage() {
       </Card>
 
       <Card title="Detect" anchor="apps.detect" right={<ActionButton run={detect} label={found ? 'Detect again' : 'Detect'} busyLabel="Looking…" />}>
-        <p className="m-0 text-[13px] text-muted">Looks for apps on this machine (ComfyUI, local model servers, Ollama) and lists them to add with one tap.</p>
+        <p className="m-0 text-[13px] text-muted">Looks for apps on this machine (your projects with a Procfile, ComfyUI, local model servers, Ollama) and lists them to add with one tap.</p>
         {detect.error && <Note level="bad">{detect.error}</Note>}
         {found && !found.length && <p className="m-0 text-[13px] text-text-2">Nothing new found.</p>}
         {found && found.length > 0 && (
@@ -160,10 +160,14 @@ function AppEditor({ initial, seed, apps, onSave, onCancel, onRemove, saving }: 
         <TextInput value={a.url} onChange={(v) => set('url', v)} mono placeholder="http://127.0.0.1:8188" inputMode="url" />
       </Field>
       {(test.result || test.error) && <Outcome ok={test.error ? false : test.result?.ok}>{testText(test.result, test.error)}</Outcome>}
-      <Field label="Start command" help="Leave empty for an app that is only opened, not started by AtlasOS.">
-        <TextInput value={a.start} onChange={(v) => set('start', v)} mono placeholder="e.g. run_nvidia_gpu.bat" />
-      </Field>
-      {a.start?.trim() && (
+      {a.procfile ? (
+        <Note>Starts with <span className="mono">{a.start}</span> in <span className="mono">{a.cwd}</span>. This comes from the Procfile of its project; when it changes there, you are asked at the next start. The app gets the port of the address above. Keep that port: what a browser stores for the app hangs on it.</Note>
+      ) : (
+        <Field label="Start command" help="Leave empty for an app that is only opened, not started by AtlasOS.">
+          <TextInput value={a.start} onChange={(v) => set('start', v)} mono placeholder="e.g. run_nvidia_gpu.bat" />
+        </Field>
+      )}
+      {!a.procfile && a.start?.trim() && (
         <Field label="Working folder" help="The folder the start command runs in.">
           <FolderPicker value={a.cwd ?? ''} onChange={(v) => set('cwd', v)} />
         </Field>

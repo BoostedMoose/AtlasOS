@@ -18,7 +18,7 @@ const pill = (on: boolean) => cx(
 );
 
 /** The server never lets these go beyond "ask". */
-const ASK_ONLY = (name: string) => name === 'config.set' || name === 'harness.set' || name.startsWith('access.');
+const ASK_ONLY = (name: string) => name === 'config.set' || name === 'app.add' || name === 'harness.set' || name.startsWith('access.');
 
 const OPTIONS: { value: Level; label: string }[] = [
   { value: 'none', label: 'Owner only' },

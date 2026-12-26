@@ -39,6 +39,8 @@ export interface AppConfig {
   machine?: string;
   /** project this app belongs to */
   project?: string;
+  /** start is the `web:` line of the Procfile in cwd as the owner confirmed it; the app gets PORT and HOST from url */
+  procfile?: boolean;
   /** an app started by AtlasOS keeps running when the server stops (and is found again after a restart); default true */
   keepRunning?: boolean;
 }
