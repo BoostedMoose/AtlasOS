@@ -423,7 +423,6 @@ export function RunView({ session, bare = false, at = null }: { session: string;
   const tokens = (s.usage?.inputTokens ?? 0) + (s.usage?.outputTokens ?? 0);
   const elapsed = (live || s.state === 'idle' ? now : s.updatedAt) - s.startedAt;
   const reasons = s.provider !== 'local' || !!s.think;
-  const last = list.at(-1);
   const beat = live && s.state !== 'waiting' ? pulse(list, reasons) : undefined;
   const noReasoning = !live && reasons && list.some((i) => i.type === 'assistant') && !list.some((i) => i.type === 'thinking');
   const state = s.state === 'waiting' ? ['WAITING ON YOU', 'warn'] : live ? [s.state.toUpperCase(), 'teal'] : [s.state.toUpperCase(), s.state === 'failed' ? 'bad' : undefined];
