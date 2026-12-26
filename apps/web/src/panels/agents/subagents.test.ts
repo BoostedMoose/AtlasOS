@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Item, ItemType } from '@atlas/protocol';
-import { inOrder, splitRun, SUB_STATES } from './subagents.ts';
+import { atWork, inOrder, splitRun, SUB_STATES } from './subagents.ts';
 
 let n = 0;
 const item = (id: string, type: ItemType, more: Partial<Item> = {}): Item => ({ id, session: 's', turn: 1, ts: ++n * 1000, type, ...more });
@@ -64,4 +64,12 @@ test('Codex: a subagent has its path as name; other tools are none', () => {
 test('the overview: who works first, then the newest', () => {
   const { subs } = splitRun([agent('old', {}, 'running'), agent('mid', {}), agent('new', {})], true);
   assert.deepEqual(inOrder(subs.values()).map((s) => s.id), ['old', 'new', 'mid']);
+});
+
+test('what is at work is the oldest step of this turn that still runs, also behind newer ones', () => {
+  const bash = (id: string, status: 'running' | 'ok', turn = 2) => item(id, 'tool', { turn, tool: { name: 'Bash', status } });
+  assert.equal(atWork([]), undefined);
+  assert.equal(atWork([bash('a', 'ok'), item('t', 'thinking', { turn: 2 })]), undefined);
+  assert.equal(atWork([bash('a', 'ok'), bash('b', 'running'), bash('c', 'running'), bash('d', 'ok')])?.id, 'b');
+  assert.equal(atWork([bash('old', 'running', 1), item('u', 'user', { turn: 2 })]), undefined, 'cut off in an earlier turn');
 });

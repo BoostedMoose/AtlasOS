@@ -103,6 +103,13 @@ export function splitRun(items: Item[], works: boolean): { main: Item[]; subs: M
   return { main, subs };
 }
 
+/** The step that is still running, the oldest of several: a command, a tool, a subagent it waits for. One left over from
+ *  an earlier turn was cut off. */
+export const atWork = (steps: Item[]): Item | undefined => {
+  const turn = steps.at(-1)?.turn;
+  return steps.find((i) => i.turn === turn && i.type === 'tool' && i.tool?.status === 'running');
+};
+
 /** For the overview: who works first, then the newest. */
 export const inOrder = (subs: Iterable<Sub>): Sub[] =>
   [...subs].sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || b.start.ts - a.start.ts);
