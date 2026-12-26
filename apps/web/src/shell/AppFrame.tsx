@@ -7,8 +7,8 @@ import { act, useAtlas } from '../state.ts';
 import { canFrame } from '../ui/appaddress.ts';
 import { closeApp, minimizeApp, showApp, started, takeNext, useAppFrame } from '../ui/appframe.ts';
 import { openAttention } from '../ui/attention.ts';
-import { addressOf, attr, Btn, CloseIcon, cx, Icon, message, openWindow } from '../ui/index.tsx';
-import { AppSymbol, stateOf, ThingLog } from '../ui/things.tsx';
+import { addressOf, Btn, CloseIcon, cx, Icon, message, openWindow, stopApp } from '../ui/index.tsx';
+import { AppSymbol, startableApp, stateOf, ThingLog } from '../ui/things.tsx';
 import { useVisualViewport } from './common.tsx';
 import { setCovered } from './mapview.ts';
 import './appframe.css';
@@ -17,6 +17,7 @@ import './appframe.css';
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox';
 const I = {
   again: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6', out: 'M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5', down: 'M5 9l7 7 7-7',
+  stop: 'M12 3v8M7 6.3a8 8 0 1 0 10 0',
 };
 
 export function AppFrame({ phone }: { phone: boolean }) {
@@ -46,7 +47,9 @@ function Frame({ id, phone }: { id: string; phone: boolean }) {
   /** the start is on its way, and what the server says about it */
   const [asked, setAsked] = useState<string | null>(null);
   const [ran, setRan] = useState(false);
-  const name = t?.name ?? id.replace(/^app:/, ''), state = t ? stateOf(t) : 'gone', startable = !!t && attr<boolean>(t, 'startable') !== false;
+  /** Stop was tapped and waits for a yes */
+  const [ending, setEnding] = useState(false);
+  const name = t?.name ?? id.replace(/^app:/, ''), state = t ? stateOf(t) : 'gone', startable = !!t && startableApp(t);
 
   const run = async () => {
     setProblem(null);
@@ -95,6 +98,7 @@ function Frame({ id, phone }: { id: string; phone: boolean }) {
         : state === 'starting' || asked !== null ? say(`Starting ${name}…`, asked)
           : state === 'stopping' ? say(`Stopping ${name}…`)
             : state !== 'running' ? say(ran || problem ? `${name} stopped` : `${name} is not running`, problem?.text ?? (startable ? undefined : 'AtlasOS has no start command for it.'), startable && <Btn kind="pri" onClick={run}>Start</Btn>, ran || !!problem)
+              : ending ? say(`Stop ${name}?`, 'The app ends, also for other devices that have it open. What is not saved in it is lost.', <><Btn kind="danger" onClick={() => { setEnding(false); return stopApp(id); }}>Stop {name}</Btn><Btn onClick={() => setEnding(false)}>Keep it running</Btn></>)
               : problem ? say(`${name} cannot open here`, problem.text)
                 : page ? null : say(`Opening ${name}…`);
 
@@ -107,6 +111,7 @@ function Frame({ id, phone }: { id: string; phone: boolean }) {
         <b>{name}</b>
         {page && tool('Load again', <Icon d={I.again} size={18} />, () => setPage({ ...page, round: page.round + 1 }))}
         {tool('Open in the browser', <Icon d={I.out} size={18} />, () => void openWindow(id))}
+        {startable && state === 'running' && tool('Stop the app', <Icon d={I.stop} size={18} />, () => setEnding(true))}
         {tool(waits ? 'Back to the map. Something waits for you' : 'Back to the map', <Icon d={I.down} size={20} />, minimizeApp, waits)}
         {tool('Close. The app keeps running', <CloseIcon />, closeApp)}
       </header>

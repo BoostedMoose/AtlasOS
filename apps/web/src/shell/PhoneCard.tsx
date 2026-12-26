@@ -7,7 +7,7 @@ import { openArtifact } from '../artifact/store.ts';
 import { openSettings } from '../panels/settings/nav.ts';
 import { api, useAtlas } from '../state.ts';
 import { addPath } from '../ui/attachments.tsx';
-import { attr, Btn, Chevron, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fmtGb, fmtSize, go, Icon, openApp, openPanel, statsFor, useNow } from '../ui/index.tsx';
+import { attr, Btn, Chevron, CloseIcon, cx, FileIcon, fileKind, fire, fmtDur, fmtGb, fmtSize, go, Icon, openApp, openPanel, statsFor, stopApp, useNow } from '../ui/index.tsx';
 import { PROVIDER_NAMES, ProviderMark } from '../ui/marks.tsx';
 import { lastAsked, openRun, promptsOf, shortModel } from '../ui/talk.ts';
 import { stateOf } from '../ui/things.tsx';
@@ -102,7 +102,7 @@ export function ThingCard({ id, t, asks, onStart, onOpen, onClose }: { id: strin
     const st = stateOf(t), can = attr<boolean>(t, 'startable') !== false;
     facts = ['app', st];
     acts = st === 'running'
-      ? [<Btn key="open" kind="pri" onClick={() => openApp(t)}>Open</Btn>, can && <Btn key="stop" onClick={() => fire('app.stop', { app: t.id })}>Stop</Btn>]
+      ? [<Btn key="open" kind="pri" onClick={() => openApp(t)}>Open</Btn>, can && <Btn key="stop" onClick={() => stopApp(t.id)}>Stop</Btn>]
       : st === 'starting' || st === 'stopping' ? [<Btn key="wait" disabled>{st === 'starting' ? 'Starting…' : 'Stopping…'}</Btn>]
       : [can && <Btn key="start" kind="pri" onClick={() => fire('app.start', { app: t.id })}>Start</Btn>, !!attr(t, 'url') && <Btn key="open" onClick={() => openApp(t)}>{can ? 'Start and open' : 'Open'}</Btn>];
   } else if (t.kind === 'file' && path) {

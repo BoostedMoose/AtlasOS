@@ -1,11 +1,12 @@
 // The launchpad: every app as a symbol, those of a project with a ring around it. A tap starts and opens it, a long press or a right click has the rest (MapMenu).
+// Below the symbols, what runs and can be stopped here.
 import { useMemo, useRef } from 'react';
 import type { Thing } from '@atlas/protocol';
 import { useMapView } from '../../shell/mapview.ts';
 import { useAtlas } from '../../state.ts';
 import { attr, Btn, cx, Empty, openApp, toneOf } from '../../ui/index.tsx';
 import type { Tone } from '../../ui/index.tsx';
-import { AppSymbol, stateOf } from '../../ui/things.tsx';
+import { AppSymbol, startableApp, stateOf, StopApp } from '../../ui/things.tsx';
 import { openSettings } from '../settings/nav.ts';
 import { projectOf } from './project.ts';
 import './launchpad.css';
@@ -43,7 +44,18 @@ export function Launchpad({ done }: { done: () => void }) {
   // to open; it has Settings → Models.
   const apps = [...all.apps].filter((a) => a.id !== 'app:atlasos' && !attr(a, 'builtin')).sort((a, b) => a.name.localeCompare(b.name));
   if (!apps.length) return <div className="pb">{noApps}</div>;
-  return <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} project={projectOf(a, all.things, relations)?.name} done={done} />)}</div>;
+  const running = apps.filter((a) => startableApp(a) && ['running', 'stopping'].includes(stateOf(a)));
+  return (
+    <>
+      <div className="launchpad">{apps.map((a) => <Tile key={a.id} app={a} tone={toneOfApp(a, all.crashed)} project={projectOf(a, all.things, relations)?.name} done={done} />)}</div>
+      {running.length > 0 && (
+        <section className="lprun" aria-label="Running apps">
+          <h3>Running</h3>
+          {running.map((a) => <div key={a.id}><AppSymbol app={a} /><span>{a.name}</span><StopApp app={a} /></div>)}
+        </section>
+      )}
+    </>
+  );
 }
 
 /** A tap, and a long press or right click. iOS knows no context menu event: the press is measured here. */

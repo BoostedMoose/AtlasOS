@@ -6,7 +6,7 @@ import { openArtifact } from '../artifact/store.ts';
 import { openSettings } from '../panels/settings/nav.ts';
 import { useAtlas } from '../state.ts';
 import { DispatchForm, hasTask } from '../ui/dispatch.tsx';
-import { attr, CloseIcon, copyText, cx, fire, go, Icon, openApp, openPanel } from '../ui/index.tsx';
+import { attr, CloseIcon, copyText, cx, fire, go, Icon, openApp, openPanel, stopApp } from '../ui/index.tsx';
 import { openConversation, openRun } from '../ui/talk.ts';
 import { stateOf } from '../ui/things.tsx';
 import { currentView, follow, useMapView } from './mapview.ts';
@@ -62,7 +62,7 @@ function entriesFor(t: Thing, startAgent: () => void): Entry[] {
       ...(startable && (st === 'stopped' || st === 'bad') ? [{ label: 'Start', icon: I.start, run: () => fire('app.start', { app: t.id }) }] : []),
       { label: 'Details and log', icon: I.info, run: () => go(t.id) },
       ...(url ? [{ label: 'Copy address', icon: I.copy, run: () => copy(url) }] : []),
-      ...(startable && st === 'running' ? [{ label: 'Stop', sure: 'Stop it now?', icon: I.stop, part: true, run: () => fire('app.stop', { app: t.id }) }] : []),
+      ...(startable && st === 'running' ? [{ label: 'Stop', sure: 'Stop it now?', icon: I.stop, part: true, run: () => stopApp(t.id) }] : []),
     ];
   }
   const folder = folderOf(t), path = folder ?? attr(t, 'path');

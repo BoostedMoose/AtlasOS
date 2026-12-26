@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AtlasEvent, Thing } from '@atlas/protocol';
 import { isDetail } from '@atlas/protocol';
 import { act, api, useAtlas } from '../state.ts';
-import { attr, Btn, Empty, fire, hms, message, openApp } from './index.tsx';
+import { attr, Btn, Empty, fire, hms, message, openApp, stopApp } from './index.tsx';
 
 export function where(app: Thing, things: Record<string, Thing>) {
   const url = attr<string>(app, 'url');
@@ -25,16 +25,31 @@ export function AppSymbol({ app }: { app: Thing }) {
 
 export const stateOf = (a: Thing) => a.state ?? (attr<string>(a, 'health') === 'up' ? 'running' : 'stopped');
 
+/** AtlasOS can start and stop it: it runs on this machine and is set up with a command. */
+export const startableApp = (a: Thing) => attr<boolean>(a, 'startable') !== false;
+
+/** Stop for a running app. The first tap asks, the second one stops it; without that it forgets the first. */
+export function StopApp({ app }: { app: Thing }) {
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const t = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(t);
+  }, [sure]);
+  if (stateOf(app) === 'stopping') return <Btn sm disabled>Stopping…</Btn>;
+  return <Btn sm kind={sure ? 'danger' : 'plain'} aria-label={sure ? `Stop ${app.name} now?` : `Stop ${app.name}`} onClick={() => { setSure(!sure); if (sure) return stopApp(app.id); }}>{sure ? 'Stop it now?' : 'Stop'}</Btn>;
+}
+
 /** Start / Open / Stop for one app, as the state allows. */
 export function AppButtons({ app, full }: { app: Thing; full?: boolean }) {
   const st = stateOf(app);
-  const startable = attr<boolean>(app, 'startable') !== false;
+  const startable = startableApp(app);
   if (st === 'starting' || st === 'stopping') return <Btn sm disabled>{st === 'starting' ? 'Starting…' : 'Stopping…'}</Btn>;
   if (st === 'running') {
     return (
       <div className="acts">
         <Btn sm kind={full ? 'pri' : 'ghost'} onClick={() => openApp(app)}>Open</Btn>
-        {full && startable && <Btn sm kind="ghost" onClick={() => fire('app.stop', { app: app.id })}>Stop</Btn>}
+        {full && startable && <Btn sm kind="ghost" onClick={() => stopApp(app.id)}>Stop</Btn>}
       </div>
     );
   }

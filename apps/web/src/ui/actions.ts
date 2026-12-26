@@ -61,6 +61,12 @@ export function openApp(app: Thing | string) {
   showApp(id, true);
 }
 
+/** End an app. Its window over the map goes with it, once it has really ended. */
+export async function stopApp(id: string) {
+  try { await call('app.stop', { app: id }); } catch { return; }
+  if (useAppFrame.getState().app === id) closeApp();
+}
+
 /** The window opens right away (browsers block those opened later) and gets its address once the app runs. */
 export async function openWindow(id: string) {
   const win = window.open('about:blank', '_blank');
