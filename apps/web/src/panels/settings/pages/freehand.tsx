@@ -1,5 +1,5 @@
 // Autonomous Loop, "free" in the code (a card on the Rules page): what an agent may do without asking once the owner let its run go on alone,
-// in general and per project. Kept in harness/policy.json; every change is saved at once.
+// in general and per project. Kept in harness/policy.local.json; every change is saved at once.
 import { useMemo, useState } from 'react';
 import { FREE_ACTIONS, type FreeCommand, type FreeLevel, type FreeRules } from '@atlas/protocol';
 import { act, useAtlas } from '../../../state.ts';

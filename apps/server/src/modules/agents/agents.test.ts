@@ -2,7 +2,7 @@
 // steering a mandate; only the owner's own task text opens an "on request" place for the agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { AttentionItem, Json, Mandate, Thing } from '@atlas/protocol';
@@ -738,6 +738,21 @@ async function ruled(freeHand: Record<string, unknown>) {
     return { ...w, stop: async () => { try { await w.stop(); } finally { back(); } } };
   } catch (err) { back(); throw err; }
 }
+test('the owner\'s own policy lies beside the one that comes with AtlasOS and takes its place; Settings leaves the other alone', async () => {
+  const [shipped, own] = ['policy.json', 'policy.local.json'].map((n) => join(base, 'harness', n));
+  const owner: Caller = { kind: 'owner' };
+  type Got = { policy: { freeHand: { byAtlas: string; rules: Record<string, string> } }; files: { policy: string } };
+  const w = await world({ harness: true });
+  try {
+    const before = await w.call('harness.get', {}, owner) as unknown as Got;
+    assert.deepEqual([before.files.policy, before.policy.freeHand.byAtlas], [shipped, 'steps']);
+    await w.call('harness.set', { policy: { version: 1, freeHand: { rules: { unknown: 'allow' } } } }, owner);
+    const after = await w.call('harness.get', {}, owner) as unknown as Got;
+    assert.deepEqual([after.files.policy, after.policy.freeHand.byAtlas, after.policy.freeHand.rules], [own, 'ask', { unknown: 'allow' }]);
+    assert.equal(readFileSync(shipped, 'utf8'), STEPS);
+  } finally { await w.stop(); rmSync(own, { force: true }); }
+});
+
 const start = (w: World, by: Caller, more: Record<string, Json> = {}) => w.call('agent.dispatch', { project: 'proj', provider: 'claude', task: 'go', ...more }, by) as Promise<{ session: string; freeHand?: boolean; note?: string }>;
 const rest = (w: World, session: string) => { const s = w.store.sessions.get(session)!; s.state = 'idle'; w.store.saveSession(s); };
 

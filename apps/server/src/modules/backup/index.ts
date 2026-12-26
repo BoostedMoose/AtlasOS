@@ -17,9 +17,10 @@ export default defineModule({
   name: 'Backups',
   description: 'Backs up the database, the settings and the rules once a day.',
   setup(ctx) {
+    const harness = process.env.ATLAS_HARNESS ?? join(ROOT, 'harness');
     const files = [
       { name: 'atlas.config.json', from: CONFIG_FILE },
-      { name: 'policy.json', from: join(process.env.ATLAS_HARNESS ?? join(ROOT, 'harness'), 'policy.json') },
+      ...['policy.json', 'policy.local.json'].map((name) => ({ name, from: join(harness, name) })),
     ];
     let going: ReturnType<typeof makeBackup> | undefined;
     const make = () => going ??= makeBackup(DATA_DIR, files).then((b) => {

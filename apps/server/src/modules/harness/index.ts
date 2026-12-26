@@ -42,7 +42,10 @@ function setup(ctx: ModuleContext) {
   setGitPath(config.value.git);
   config.onChange((c, changed) => { if (changed.includes('git')) setGitPath(c.git); });
   const charterFile = join(HARNESS_DIR, 'charter.md');
-  const policyFile = join(HARNESS_DIR, 'policy.json');
+  /** policy.json comes with AtlasOS and is in Git; the owner's own rules lie in policy.local.json, which is not, and takes
+   *  its place as a whole. Settings writes only there. */
+  const ownPolicyFile = join(HARNESS_DIR, 'policy.local.json');
+  const policyFileNow = () => (existsSync(ownPolicyFile) ? ownPolicyFile : join(HARNESS_DIR, 'policy.json'));
 
   // ───────── harness files ─────────
   let charter = '';
@@ -62,8 +65,10 @@ function setup(ctx: ModuleContext) {
       if (!charter) { charter = ''; store.notice('Agents start without the charter', `The charter ${charterFile} is missing. Agents start without rules text; the policy is still enforced.`, undefined, { level: 2, key: 'harness:charter' }); }
     }
     let text = '';
+    const policyFile = policyFileNow();
+    const called = basename(policyFile);
     try { text = readFileSync(policyFile, 'utf8'); } catch {
-      if (!lastPolicyText) { policyProblems = [`${policyFile} is missing; the default rules apply.`]; policyNotice('policy.json is missing'); }
+      if (!lastPolicyText) { policyProblems = [`${policyFile} is missing or cannot be read; the default rules apply.`]; policyNotice(`${called} is missing`); }
       return;
     }
     if (text === lastPolicyText) return;
@@ -72,19 +77,19 @@ function setup(ctx: ModuleContext) {
       const next = normalizePolicy(JSON.parse(text.replace(/^\uFEFF/, '')));
       policy = next.policy;
       policyProblems = next.problems;
-      if (next.problems.length) policyNotice(`policy.json: ${next.problems.length === 1 ? 'one rule does' : `${next.problems.length} rules do`} not apply`);
+      if (next.problems.length) policyNotice(`${called}: ${next.problems.length === 1 ? 'one rule does' : `${next.problems.length} rules do`} not apply`);
       else store.clear('harness:policy');
-      if (report) store.emit('harness.changed', { text: 'policy.json reloaded' });
+      if (report) store.emit('harness.changed', { text: `${called} reloaded` });
     } catch (e) {
-      policyProblems = [`policy.json could not be read (${(e as Error).message}); the last valid rules stay in force.`];
-      policyNotice('policy.json could not be read');
+      policyProblems = [`${called} could not be read (${(e as Error).message}); the last valid rules stay in force.`];
+      policyNotice(`${called} could not be read`);
     }
   }
   loadHarness(false);
   try {
     let timer: NodeJS.Timeout | undefined;
     const watcher = watch(HARNESS_DIR, (_e, name) => {
-      if (name && name !== 'charter.md' && name !== 'policy.json') return;
+      if (name && name !== 'charter.md' && name !== 'policy.json' && name !== 'policy.local.json') return;
       clearTimeout(timer);
       timer = setTimeout(() => loadHarness(true), 200);
     });
@@ -508,7 +513,7 @@ Answer {"entries":[]} when nothing qualifies.`;
   ctx.action({
     name: 'harness.get',
     description: 'Read the harness: the charter every agent receives and the policy the server enforces.',
-    handler: () => ({ charter, policy: policy as unknown as Json, problems: policyProblems, files: { charter: charterFile, policy: policyFile } }),
+    handler: () => ({ charter, policy: policy as unknown as Json, problems: policyProblems, files: { charter: charterFile, policy: policyFileNow() } }),
   });
   ctx.action({
     name: 'harness.set',
@@ -518,7 +523,7 @@ Answer {"entries":[]} when nothing qualifies.`;
       type: 'object',
       properties: {
         charter: { type: 'string', description: 'new Markdown text of the charter' },
-        policy: { type: 'object', description: 'new policy (the content of harness/policy.json)' },
+        policy: { type: 'object', description: 'the whole new policy; saved in harness/policy.local.json' },
       },
     },
     handler: (p) => {
@@ -537,7 +542,7 @@ Answer {"entries":[]} when nothing qualifies.`;
         if (!p.charter.trim()) throw new ActionError('The charter cannot be empty.');
         writeFileSync(charterFile, p.charter.endsWith('\n') ? p.charter : p.charter + '\n');
       }
-      if (policyText) writeFileSync(policyFile, policyText);
+      if (policyText) writeFileSync(ownPolicyFile, policyText);
       loadHarness(true);
       return { charter, policy: policy as unknown as Json, problems: policyProblems };
     },
